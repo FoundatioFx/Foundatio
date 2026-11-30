@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
@@ -47,7 +48,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         _lazySubscription = new AsyncLazy<bool>(async () =>
         {
             await _messageBus.SubscribeAsync<InvalidateCache>(
-                OnRemoteCacheInvalidatedAsync, _disposedCancellationTokenSource.Token).AnyContext();
+                OnRemoteCacheItemExpiredAsync, _disposedCancellationTokenSource.Token).AnyContext();
             return true;
         }, AsyncLazyFlags.RetryOnFailure | AsyncLazyFlags.ExecuteOnCallingThread);
         localCacheOptions ??= new InMemoryCacheClientOptions
@@ -73,15 +74,13 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         return _lazySubscription.Task;
     }
 
-    private Task OnRemoteCacheInvalidatedAsync(InvalidateCache message)
+    private Task OnRemoteCacheItemExpiredAsync(InvalidateCache message)
     {
         if (String.Equals(_cacheId, message.CacheId, StringComparison.Ordinal))
             return Task.CompletedTask;
 
         var keys = message.Keys ?? [];
-        if (_logger.IsEnabled(LogLevel.Trace))
-            _logger.LogTrace("Invalidating local cache from {CacheId}, expired={Expired}, keys={Keys}, prefixes={Prefixes}", message.CacheId, message.Expired, String.Join(",", keys), String.Join(",", message.Prefixes ?? []));
-
+        _logger.LogTrace("Invalidating local cache from remote: id={CacheId} expired={Expired} keys={Keys} prefixes={Prefixes}", message.CacheId, message.Expired, String.Join(",", keys), String.Join(",", message.Prefixes ?? []));
         Interlocked.Increment(ref _invalidateCacheCalls);
         if (message.FlushAll)
         {
@@ -186,7 +185,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         // Only notify other nodes if keys were actually removed from distributed cache.
         if (removed > 0)
-            await PublishInvalidationAsync(items).AnyContext();
+            await PublishInvalidationAsync(localKeys).AnyContext();
 
         return removed;
     }
@@ -210,7 +209,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         // Only notify other nodes if keys were actually removed from distributed cache.
         if (removed > 0)
-            await PublishInvalidationAsync(prefixes: [prefix]).AnyContext();
+            await PublishInvalidationAsync(prefix: prefix).AnyContext();
 
         return removed;
     }
@@ -905,7 +904,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             _logger.LogError(ex, "Error removing prefix {Prefix} from the local cache after a failed distributed removal: {Message}", prefix, ex.Message);
         }
 
-        await TryPublishInvalidationAsync(prefixes: [prefix]).AnyContext();
+        await TryPublishInvalidationAsync(prefix: prefix).AnyContext();
     }
 
     internal static string[] GetBatchKeys(IEnumerable<string> keys)
@@ -941,11 +940,11 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             await TryPublishInvalidationAsync(keys).AnyContext();
     }
 
-    private async Task TryPublishInvalidationAsync(string[]? keys = null, string[]? prefixes = null)
+    private async Task TryPublishInvalidationAsync(string[]? keys = null, string? prefix = null)
     {
         try
         {
-            await PublishInvalidationAsync(keys, prefixes).AnyContext();
+            await PublishInvalidationAsync(keys, prefix).AnyContext();
         }
         catch (Exception ex)
         {
@@ -953,8 +952,8 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         }
     }
 
-    private Task PublishInvalidationAsync(string[]? keys = null, string[]? prefixes = null) =>
-        _messageBus.PublishAsync(InvalidateCache.Create(_cacheId, keys, prefixes));
+    private Task PublishInvalidationAsync(string[]? keys = null, string? prefix = null) =>
+        _messageBus.PublishAsync(InvalidateCache.Create(_cacheId, keys, prefix));
 
     /// <summary>
     /// A string binds <typeparamref name="T"/> to <see cref="char"/> but is one list member. It is passed through
@@ -996,40 +995,26 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         public string[]? Prefixes { get; set; }
 
         /// <summary>Omits an absent prefix list when writing with Json.NET or Utf8Json.</summary>
+        [EditorBrowsable(EditorBrowsableState.Never)]
         public bool ShouldSerializePrefixes() => Prefixes is not null;
 
-        internal static InvalidateCache Create(string cacheId, string[]? keys, string[]? prefixes)
+        /// <summary>
+        /// Evicts every entry starting with <paramref name="prefix"/>, else each of <paramref name="keys"/>, else everything.
+        /// A prefix keeps the legacy trailing-asterisk encoding. <see cref="Prefixes"/> is sent only to keep a key
+        /// ending in an asterisk literal, so every other message stays readable by strict older readers.
+        /// </summary>
+        internal static InvalidateCache Create(string cacheId, string[]? keys, string? prefix = null)
         {
-            string[]? wireKeys = keys;
-            if (prefixes is { Length: > 0 })
-                wireKeys = [.. keys ?? [], .. prefixes.Select(static prefix => prefix + "*")];
+            if (prefix is not null)
+                return new InvalidateCache { CacheId = cacheId, Keys = [prefix + "*"] };
 
-            var message = new InvalidateCache { CacheId = cacheId, Keys = wireKeys, FlushAll = wireKeys is null or { Length: 0 } };
-            foreach (string key in keys ?? [])
+            return new InvalidateCache
             {
-                if (NeedsExplicitPrefixes(key, prefixes))
-                {
-                    message.Prefixes = prefixes ?? [];
-                    break;
-                }
-            }
-
-            return message;
-        }
-
-        private static bool NeedsExplicitPrefixes(string key, string[]? prefixes)
-        {
-            if (!key.EndsWith('*'))
-                return false;
-
-            var legacyPrefix = key.AsSpan(0, key.Length - 1);
-            foreach (string prefix in prefixes ?? [])
-            {
-                if (legacyPrefix.StartsWith(prefix.AsSpan(), StringComparison.Ordinal))
-                    return false;
-            }
-
-            return true;
+                CacheId = cacheId,
+                Keys = keys,
+                FlushAll = keys is null,
+                Prefixes = keys is not null && Array.Exists(keys, static key => key.EndsWith('*')) ? [] : null
+            };
         }
     }
 }

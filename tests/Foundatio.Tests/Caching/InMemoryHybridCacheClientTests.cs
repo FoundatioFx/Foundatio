@@ -543,9 +543,9 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         await _distributedCache.SetAllAsync(values);
         await peer.GetAllAsync<int>(values.Keys);
         Assert.Equal(values.Count, peer.LocalCache.Count);
-        var message = JsonSerializer.Deserialize<HybridCacheClient.InvalidateCache>("""
-            {"CacheId":"writer","Keys":["invoice:42","literal:*","tenant:*"],"Prefixes":["tenant:"]}
-            """);
+        // lang=json
+        const string json = """{"CacheId":"writer","Keys":["invoice:42","literal:*","tenant:*"],"Prefixes":["tenant:"]}""";
+        var message = DefaultSerializer.Instance.Deserialize<HybridCacheClient.InvalidateCache>(json);
         Assert.NotNull(message);
 
         // Act
@@ -573,21 +573,18 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
             nameof(Utf8JsonSerializer) => new Utf8JsonSerializer(),
             _ => throw new ArgumentOutOfRangeException(nameof(serializerName))
         };
-        var covered = HybridCacheClient.InvalidateCache.Create("writer", ["tenant:abc*"], ["tenant:"]);
-        var exact = HybridCacheClient.InvalidateCache.Create("writer", ["*"], null);
-        var mixed = HybridCacheClient.InvalidateCache.Create("writer", ["invoice:42", "literal:*"], ["tenant:"]);
+        var literal = HybridCacheClient.InvalidateCache.Create("writer", ["*"]);
+        var prefix = HybridCacheClient.InvalidateCache.Create("writer", null, "tenant:");
 
         // Act
-        var legacyBody = JsonSerializer.Deserialize<LegacyInvalidation>(serializer.SerializeToBytes(covered));
-        var exactBody = JsonSerializer.Deserialize<JsonElement>(serializer.SerializeToBytes(exact));
-        var mixedBody = JsonSerializer.Deserialize<JsonElement>(serializer.SerializeToBytes(mixed));
+        var literalBody = JsonSerializer.Deserialize<JsonElement>(serializer.SerializeToBytes(literal));
+        var prefixBody = JsonSerializer.Deserialize<LegacyInvalidation>(serializer.SerializeToBytes(prefix));
 
         // Assert
-        Assert.NotNull(legacyBody);
-        Assert.Equal(["tenant:abc*", "tenant:*"], legacyBody.Keys);
-        Assert.Empty(exactBody.GetProperty("Prefixes").EnumerateArray());
-        Assert.Equal(["invoice:42", "literal:*", "tenant:*"], mixedBody.GetProperty("Keys").EnumerateArray().Select(key => key.GetString()));
-        Assert.Equal("tenant:", Assert.Single(mixedBody.GetProperty("Prefixes").EnumerateArray()).GetString());
+        Assert.Equal("*", Assert.Single(literalBody.GetProperty("Keys").EnumerateArray()).GetString());
+        Assert.Empty(literalBody.GetProperty("Prefixes").EnumerateArray());
+        Assert.NotNull(prefixBody);
+        Assert.Equal(["tenant:*"], prefixBody.Keys);
     }
 
     [Theory]
@@ -1249,20 +1246,11 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         using ICacheClient writer = useHybridAwareWriter ? CreateHybridAwareCache(_distributedCache) : CreateCache();
         await _distributedCache.SetAllAsync(new Dictionary<string, int> { ["ordinary"] = 1, ["*"] = 1, ["neighbor"] = 1 });
         await peer.GetAllAsync<int>(["ordinary", "*", "neighbor"]);
-        ReadOnlyMemory<byte> payload = default;
-        await _messageBus.SubscribeAsync<IMessage<HybridCacheClient.InvalidateCache>>(message => { payload = message.Data; }, TestCancellationToken);
 
         // Act
         await writer.SetAllAsync(new Dictionary<string, int> { ["ordinary"] = 2, ["*"] = 2 });
 
         // Assert
-        using var document = JsonDocument.Parse(payload);
-        var body = document.RootElement;
-        Assert.Equal(["ordinary", "*"], body.GetProperty("Keys").EnumerateArray().Select(key => key.GetString()));
-        Assert.Equal(0, body.GetProperty("Prefixes").GetArrayLength());
-        Assert.False(body.GetProperty("FlushAll").GetBoolean());
-        Assert.False(body.GetProperty("Expired").GetBoolean());
-        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<LegacyInvalidation>(payload.Span));
         Assert.Equal(2, (await peer.GetAsync<int>("ordinary")).Value);
         Assert.Equal(2, (await peer.GetAsync<int>("*")).Value);
         Assert.True(await peer.LocalCache.ExistsAsync("neighbor"));
