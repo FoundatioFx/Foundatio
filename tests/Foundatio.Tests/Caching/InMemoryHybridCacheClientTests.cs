@@ -574,18 +574,22 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
             nameof(Utf8JsonSerializer) => new Utf8JsonSerializer(),
             _ => throw new ArgumentOutOfRangeException(nameof(serializerName))
         };
-        var literal = HybridCacheClient.InvalidateCache.Create("writer", ["*"]);
-        var prefix = HybridCacheClient.InvalidateCache.Create("writer", null, "tenant:");
+        var literal = HybridCacheClient.InvalidateCache.ForKeys("writer", ["*"]);
+        var prefix = HybridCacheClient.InvalidateCache.ForPrefix("writer", "tenant:");
+        var emptyPrefix = HybridCacheClient.InvalidateCache.ForPrefix("writer", "");
 
         // Act
         using var literalBody = JsonDocument.Parse(serializer.SerializeToBytes(literal));
         using var prefixBody = JsonDocument.Parse(serializer.SerializeToBytes(prefix));
+        using var emptyPrefixBody = JsonDocument.Parse(serializer.SerializeToBytes(emptyPrefix));
 
         // Assert
         Assert.Equal("*", Assert.Single(literalBody.RootElement.GetProperty("Keys").EnumerateArray()).GetString());
         Assert.Empty(literalBody.RootElement.GetProperty("Prefixes").EnumerateArray());
         Assert.Equal(JsonValueKind.Null, prefixBody.RootElement.GetProperty("Keys").ValueKind);
         Assert.Equal("tenant:", Assert.Single(prefixBody.RootElement.GetProperty("Prefixes").EnumerateArray()).GetString());
+        Assert.True(emptyPrefixBody.RootElement.GetProperty("FlushAll").GetBoolean());
+        Assert.False(emptyPrefixBody.RootElement.TryGetProperty("Prefixes", out _));
     }
 
     [Fact]

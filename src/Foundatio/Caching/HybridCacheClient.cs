@@ -211,7 +211,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         // Only notify other nodes if keys were actually removed from distributed cache.
         if (removed > 0)
-            await PublishInvalidationAsync(prefix: prefix).AnyContext();
+            await _messageBus.PublishAsync(InvalidateCache.ForPrefix(_cacheId, prefix)).AnyContext();
 
         return removed;
     }
@@ -892,7 +892,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             _logger.LogError(ex, "Error clearing the local cache after a failed distributed removal: {Message}", ex.Message);
         }
 
-        await TryPublishInvalidationAsync(null).AnyContext();
+        await TryPublishInvalidationAsync(InvalidateCache.ForKeys(_cacheId, null)).AnyContext();
     }
 
     private async Task InvalidatePrefixAfterDistributedFailureAsync(string prefix)
@@ -906,7 +906,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             _logger.LogError(ex, "Error removing prefix {Prefix} from the local cache after a failed distributed removal: {Message}", prefix, ex.Message);
         }
 
-        await TryPublishInvalidationAsync(prefix: prefix).AnyContext();
+        await TryPublishInvalidationAsync(InvalidateCache.ForPrefix(_cacheId, prefix)).AnyContext();
     }
 
     internal static string[] GetBatchKeys(IEnumerable<string> keys)
@@ -939,14 +939,14 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         }
 
         if (notify)
-            await TryPublishInvalidationAsync(keys).AnyContext();
+            await TryPublishInvalidationAsync(InvalidateCache.ForKeys(_cacheId, keys)).AnyContext();
     }
 
-    private async Task TryPublishInvalidationAsync(string[]? keys = null, string? prefix = null)
+    private async Task TryPublishInvalidationAsync(InvalidateCache message)
     {
         try
         {
-            await PublishInvalidationAsync(keys, prefix).AnyContext();
+            await _messageBus.PublishAsync(message).AnyContext();
         }
         catch (Exception ex)
         {
@@ -954,8 +954,8 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         }
     }
 
-    private Task PublishInvalidationAsync(string[]? keys = null, string? prefix = null) =>
-        _messageBus.PublishAsync(InvalidateCache.Create(_cacheId, keys, prefix));
+    private Task PublishInvalidationAsync(string[]? keys) =>
+        _messageBus.PublishAsync(InvalidateCache.ForKeys(_cacheId, keys));
 
     /// <summary>
     /// A string binds <typeparamref name="T"/> to <see cref="char"/> but is one list member. It is passed through
@@ -1001,22 +1001,24 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         public bool ShouldSerializePrefixes() => Prefixes is not null;
 
         /// <summary>
-        /// Evicts every entry starting with <paramref name="prefix"/>, else each of <paramref name="keys"/>, else everything.
-        /// A prefix travels only in <see cref="Prefixes"/>. A key batch sends an empty <see cref="Prefixes"/> only when a
-        /// key ends in an asterisk, since every other key reads the same under the legacy trailing-asterisk rule.
+        /// Evicts each of <paramref name="keys"/> literally, or every entry when <paramref name="keys"/> is null.
+        /// <see cref="Prefixes"/> is sent empty only when a key ends in an asterisk. Every other key reads the same
+        /// under the legacy trailing-asterisk rule, so the message stays identical to what older versions send.
         /// </summary>
-        internal static InvalidateCache Create(string cacheId, string[]? keys, string? prefix = null)
+        internal static InvalidateCache ForKeys(string cacheId, string[]? keys) => new()
         {
-            if (prefix is not null)
-                return new InvalidateCache { CacheId = cacheId, Prefixes = [prefix] };
+            CacheId = cacheId,
+            Keys = keys,
+            FlushAll = keys is null,
+            Prefixes = keys is not null && Array.Exists(keys, static key => key.EndsWith('*')) ? [] : null
+        };
 
-            return new InvalidateCache
-            {
-                CacheId = cacheId,
-                Keys = keys,
-                FlushAll = keys is null,
-                Prefixes = keys is not null && Array.Exists(keys, static key => key.EndsWith('*')) ? [] : null
-            };
-        }
+        /// <summary>
+        /// Evicts every entry starting with <paramref name="prefix"/>. A null or empty prefix matches every entry, as in
+        /// <see cref="ICacheClient.RemoveByPrefixAsync"/>, so it is sent as a flush.
+        /// </summary>
+        internal static InvalidateCache ForPrefix(string cacheId, string? prefix) => String.IsNullOrEmpty(prefix)
+            ? new InvalidateCache { CacheId = cacheId, FlushAll = true }
+            : new InvalidateCache { CacheId = cacheId, Prefixes = [prefix] };
     }
 }
