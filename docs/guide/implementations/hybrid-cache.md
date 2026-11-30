@@ -114,7 +114,7 @@ Bulk writes take one snapshot of the supplied dictionary. The provider and the p
 
 `HybridCacheClient.InvalidateCache` has an optional `Prefixes` array. When present, peers evict each entry in `Keys` literally and each group named in `Prefixes` by prefix. An empty array means every key is literal. When the field is absent or null, a trailing `*` marks a prefix. `FlushAll` takes precedence over both arrays. Expiration notifications always expire only the literal entries in `Keys`.
 
-**Rolling upgrades and rollbacks.** The built-in writers send `Prefixes` only as an empty array, and only when a key ends in `*`. Every other message is unchanged. Older readers on the default serializer settings ignore the field and evict the broader prefix, which reloads on the next read. Older writers keep that broader eviction until they are upgraded. A reader whose serializer is configured to reject unknown members drops a message that carries `Prefixes`, so its local entries stay stale until they expire.
+**Rolling upgrades and rollbacks.** `RemoveByPrefixAsync` sends the prefix in `Prefixes` and also as a trailing-`*` entry in `Keys`, so older readers evict the same group. A key batch sends an empty `Prefixes` only when a key ends in `*`. Every other message is unchanged. Older readers on the default serializer settings ignore the field. For a literal key ending in `*`, they evict the broader prefix, which reloads on the next read. Older writers keep that broader eviction until they are upgraded. A reader whose serializer is configured to reject unknown members drops a message that carries `Prefixes`, so its local entries stay stale until they expire.
 
 ### Smart Cache Invalidation
 
