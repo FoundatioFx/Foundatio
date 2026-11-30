@@ -1002,14 +1002,13 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         /// <summary>
         /// Evicts every entry starting with <paramref name="prefix"/>, else each of <paramref name="keys"/>, else everything.
-        /// <see cref="Prefixes"/> carries the prefix explicitly. The matching trailing-asterisk key lets older readers,
-        /// which ignore <see cref="Prefixes"/>, evict the same group. A key batch sends an empty <see cref="Prefixes"/>
-        /// only when a key ends in an asterisk, since every other key reads the same under both rules.
+        /// A prefix travels only in <see cref="Prefixes"/>. A key batch sends an empty <see cref="Prefixes"/> only when a
+        /// key ends in an asterisk, since every other key reads the same under the legacy trailing-asterisk rule.
         /// </summary>
         internal static InvalidateCache Create(string cacheId, string[]? keys, string? prefix = null)
         {
             if (prefix is not null)
-                return new InvalidateCache { CacheId = cacheId, Keys = [prefix + "*"], Prefixes = [prefix] };
+                return new InvalidateCache { CacheId = cacheId, Prefixes = [prefix] };
 
             return new InvalidateCache
             {

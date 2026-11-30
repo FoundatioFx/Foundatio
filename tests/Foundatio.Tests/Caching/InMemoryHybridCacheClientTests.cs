@@ -584,7 +584,7 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         // Assert
         Assert.Equal("*", Assert.Single(literalBody.RootElement.GetProperty("Keys").EnumerateArray()).GetString());
         Assert.Empty(literalBody.RootElement.GetProperty("Prefixes").EnumerateArray());
-        Assert.Equal("tenant:*", Assert.Single(prefixBody.RootElement.GetProperty("Keys").EnumerateArray()).GetString());
+        Assert.Equal(JsonValueKind.Null, prefixBody.RootElement.GetProperty("Keys").ValueKind);
         Assert.Equal("tenant:", Assert.Single(prefixBody.RootElement.GetProperty("Prefixes").EnumerateArray()).GetString());
     }
 
