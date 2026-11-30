@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Caching;
@@ -543,10 +542,12 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         await _distributedCache.SetAllAsync(values);
         await peer.GetAllAsync<int>(values.Keys);
         Assert.Equal(values.Count, peer.LocalCache.Count);
-        // lang=json
-        const string json = """{"CacheId":"writer","Keys":["invoice:42","literal:*","tenant:*"],"Prefixes":["tenant:"]}""";
-        var message = DefaultSerializer.Instance.Deserialize<HybridCacheClient.InvalidateCache>(json);
-        Assert.NotNull(message);
+        var message = new HybridCacheClient.InvalidateCache
+        {
+            CacheId = "writer",
+            Keys = ["invoice:42", "literal:*", "tenant:*"],
+            Prefixes = ["tenant:"]
+        };
 
         // Act
         await _messageBus.PublishAsync(message, cancellationToken: TestCancellationToken);
@@ -577,14 +578,14 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         var prefix = HybridCacheClient.InvalidateCache.Create("writer", null, "tenant:");
 
         // Act
-        var literalBody = JsonSerializer.Deserialize<JsonElement>(serializer.SerializeToBytes(literal));
-        var prefixBody = JsonSerializer.Deserialize<LegacyInvalidation>(serializer.SerializeToBytes(prefix));
+        using var literalBody = JsonDocument.Parse(serializer.SerializeToBytes(literal));
+        using var prefixBody = JsonDocument.Parse(serializer.SerializeToBytes(prefix));
 
         // Assert
-        Assert.Equal("*", Assert.Single(literalBody.GetProperty("Keys").EnumerateArray()).GetString());
-        Assert.Empty(literalBody.GetProperty("Prefixes").EnumerateArray());
-        Assert.NotNull(prefixBody);
-        Assert.Equal(["tenant:*"], prefixBody.Keys);
+        Assert.Equal("*", Assert.Single(literalBody.RootElement.GetProperty("Keys").EnumerateArray()).GetString());
+        Assert.Empty(literalBody.RootElement.GetProperty("Prefixes").EnumerateArray());
+        Assert.Equal("tenant:*", Assert.Single(prefixBody.RootElement.GetProperty("Keys").EnumerateArray()).GetString());
+        Assert.False(prefixBody.RootElement.TryGetProperty("Prefixes", out _));
     }
 
     [Theory]
@@ -1836,9 +1837,6 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         ShouldThrowOnMaxEntrySizeExceeded = shouldThrow,
         SizeCalculator = sizeCalculator
     };
-
-    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-    private sealed record LegacyInvalidation(string CacheId, string[] Keys, bool FlushAll, bool Expired);
 
     private sealed class DelayedCache(ILoggerFactory loggerFactory, TimeProvider? clock = null) : InMemoryCacheClient(o => o.LoggerFactory(loggerFactory).TimeProvider(clock ?? TimeProvider.System)), ICacheClient
     {

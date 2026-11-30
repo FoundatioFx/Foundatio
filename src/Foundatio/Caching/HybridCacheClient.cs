@@ -80,7 +80,9 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             return Task.CompletedTask;
 
         var keys = message.Keys ?? [];
-        _logger.LogTrace("Invalidating local cache from remote: id={CacheId} expired={Expired} keys={Keys} prefixes={Prefixes}", message.CacheId, message.Expired, String.Join(",", keys), String.Join(",", message.Prefixes ?? []));
+        if (_logger.IsEnabled(LogLevel.Trace))
+            _logger.LogTrace("Invalidating local cache from remote: id={CacheId} expired={Expired} keys={Keys} prefixes={Prefixes}", message.CacheId, message.Expired, String.Join(",", keys), String.Join(",", message.Prefixes ?? []));
+
         Interlocked.Increment(ref _invalidateCacheCalls);
         if (message.FlushAll)
         {
@@ -1001,7 +1003,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         /// <summary>
         /// Evicts every entry starting with <paramref name="prefix"/>, else each of <paramref name="keys"/>, else everything.
         /// A prefix keeps the legacy trailing-asterisk encoding. <see cref="Prefixes"/> is sent only to keep a key
-        /// ending in an asterisk literal, so every other message stays readable by strict older readers.
+        /// ending in an asterisk literal, so every other message is identical to what older versions send.
         /// </summary>
         internal static InvalidateCache Create(string cacheId, string[]? keys, string? prefix = null)
         {
