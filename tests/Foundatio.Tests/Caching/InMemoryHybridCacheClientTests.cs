@@ -527,6 +527,13 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
     }
 
     [Fact]
+    public void InvalidateCache_WithKeysAndPrefix_Throws()
+    {
+        // Act & Assert
+        Assert.Throws<ArgumentException>(() => HybridCacheClient.InvalidateCache.Create("writer", ["invoice:42"], "tenant:"));
+    }
+
+    [Fact]
     public async Task InvalidateCache_WithMixedKeysAndPrefixes_EvictsOnlyMatchingEntries()
     {
         // Arrange
@@ -558,6 +565,25 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         Assert.True(await peer.LocalCache.ExistsAsync("literal:sibling"));
         Assert.False(await peer.LocalCache.ExistsAsync("tenant:*"));
         Assert.False(await peer.LocalCache.ExistsAsync("tenant:7"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvalidateCache_WithNothingToEvict_FlushesLocalCache(bool flushAll)
+    {
+        // Arrange
+        using var peer = CreateCache();
+        await _distributedCache.SetAsync("invoice:42", 1);
+        await peer.GetAsync<int>("invoice:42");
+        Assert.Equal(1, peer.LocalCache.Count);
+        var message = new HybridCacheClient.InvalidateCache { CacheId = "writer", Keys = [], FlushAll = flushAll };
+
+        // Act
+        await _messageBus.PublishAsync(message, cancellationToken: TestCancellationToken);
+
+        // Assert
+        Assert.Equal(0, peer.LocalCache.Count);
     }
 
     [Theory]
@@ -595,32 +621,6 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         Assert.False(emptyPrefixBody.RootElement.TryGetProperty("Prefixes", out _));
         Assert.False(ordinaryBody.RootElement.GetProperty("FlushAll").GetBoolean());
         Assert.False(ordinaryBody.RootElement.TryGetProperty("Prefixes", out _));
-    }
-
-    [Fact]
-    public void InvalidateCache_WithKeysAndPrefix_Throws()
-    {
-        // Act & Assert
-        Assert.Throws<ArgumentException>(() => HybridCacheClient.InvalidateCache.Create("writer", ["invoice:42"], "tenant:"));
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task InvalidateCache_WithNothingToEvict_FlushesLocalCache(bool flushAll)
-    {
-        // Arrange
-        using var peer = CreateCache();
-        await _distributedCache.SetAsync("invoice:42", 1);
-        await peer.GetAsync<int>("invoice:42");
-        Assert.Equal(1, peer.LocalCache.Count);
-        var message = new HybridCacheClient.InvalidateCache { CacheId = "writer", Keys = [], FlushAll = flushAll };
-
-        // Act
-        await _messageBus.PublishAsync(message, cancellationToken: TestCancellationToken);
-
-        // Assert
-        Assert.Equal(0, peer.LocalCache.Count);
     }
 
     [Fact]
