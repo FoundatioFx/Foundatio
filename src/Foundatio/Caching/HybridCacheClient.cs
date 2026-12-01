@@ -84,46 +84,40 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             _logger.LogTrace("Invalidating local cache from remote: id={CacheId} expired={Expired} keys={Keys} prefixes={Prefixes}", message.CacheId, message.Expired, String.Join(",", keys), String.Join(",", message.Prefixes ?? []));
 
         Interlocked.Increment(ref _invalidateCacheCalls);
-        if (message.FlushAll)
+        string[] prefixes = message.Expired ? [] : message.Prefixes ?? [];
+
+        // With a prefix list, FlushAll is only the fallback for older readers. A message with nothing to evict flushes.
+        if ((message.FlushAll && message.Prefixes is null) || (keys.Length == 0 && prefixes.Length == 0))
         {
             _fence.InvalidateAll();
             _logger.LogTrace("Flushed local cache");
             return _localCache.RemoveAllAsync();
         }
 
-        if (keys.Length > 0 || (!message.Expired && message.Prefixes is { Length: > 0 }))
+        var tasks = new List<Task>(prefixes.Length + 1);
+        var keysToRemove = new List<string>(keys.Length);
+        foreach (string key in keys)
         {
-            var tasks = new List<Task>();
-            var keysToRemove = new List<string>(keys.Length);
-            foreach (string key in keys)
+            if (!message.Expired && message.Prefixes is null && key.EndsWith('*'))
             {
-                if (!message.Expired && message.Prefixes is null && key.EndsWith('*'))
-                {
-                    tasks.Add(InvalidateLocalPrefixAsync(key[..^1]));
-                    continue;
-                }
-
-                _fence.Invalidate(key);
-                if (message.Expired)
-                    _localCache.RemoveExpiredKey(key, false);
-                else
-                    keysToRemove.Add(key);
+                tasks.Add(InvalidateLocalPrefixAsync(key[..^1]));
+                continue;
             }
 
-            if (keysToRemove.Count > 0)
-                tasks.Add(_localCache.RemoveAllAsync(keysToRemove));
-
-            if (!message.Expired && message.Prefixes is not null)
-            {
-                foreach (string prefix in message.Prefixes)
-                    tasks.Add(InvalidateLocalPrefixAsync(prefix));
-            }
-
-            return Task.WhenAll(tasks);
+            _fence.Invalidate(key);
+            if (message.Expired)
+                _localCache.RemoveExpiredKey(key, false);
+            else
+                keysToRemove.Add(key);
         }
 
-        _logger.LogWarning("Unknown invalidate cache message");
-        return Task.CompletedTask;
+        if (keysToRemove.Count > 0)
+            tasks.Add(_localCache.RemoveAllAsync(keysToRemove));
+
+        foreach (string prefix in prefixes)
+            tasks.Add(InvalidateLocalPrefixAsync(prefix));
+
+        return Task.WhenAll(tasks);
     }
 
     public async Task<bool> RemoveAsync(string key)
@@ -187,7 +181,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         // Only notify other nodes if keys were actually removed from distributed cache.
         if (removed > 0)
-            await PublishInvalidationAsync(localKeys).AnyContext();
+            await PublishInvalidationAsync(items).AnyContext();
 
         return removed;
     }
@@ -211,7 +205,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         // Only notify other nodes if keys were actually removed from distributed cache.
         if (removed > 0)
-            await _messageBus.PublishAsync(InvalidateCache.ForPrefix(_cacheId, prefix)).AnyContext();
+            await PublishInvalidationAsync(prefix: prefix).AnyContext();
 
         return removed;
     }
@@ -892,7 +886,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             _logger.LogError(ex, "Error clearing the local cache after a failed distributed removal: {Message}", ex.Message);
         }
 
-        await TryPublishInvalidationAsync(InvalidateCache.ForKeys(_cacheId, null)).AnyContext();
+        await TryPublishInvalidationAsync(null).AnyContext();
     }
 
     private async Task InvalidatePrefixAfterDistributedFailureAsync(string prefix)
@@ -906,7 +900,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             _logger.LogError(ex, "Error removing prefix {Prefix} from the local cache after a failed distributed removal: {Message}", prefix, ex.Message);
         }
 
-        await TryPublishInvalidationAsync(InvalidateCache.ForPrefix(_cacheId, prefix)).AnyContext();
+        await TryPublishInvalidationAsync(prefix: prefix).AnyContext();
     }
 
     internal static string[] GetBatchKeys(IEnumerable<string> keys)
@@ -939,14 +933,14 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         }
 
         if (notify)
-            await TryPublishInvalidationAsync(InvalidateCache.ForKeys(_cacheId, keys)).AnyContext();
+            await TryPublishInvalidationAsync(keys).AnyContext();
     }
 
-    private async Task TryPublishInvalidationAsync(InvalidateCache message)
+    private async Task TryPublishInvalidationAsync(string[]? keys = null, string? prefix = null)
     {
         try
         {
-            await _messageBus.PublishAsync(message).AnyContext();
+            await PublishInvalidationAsync(keys, prefix).AnyContext();
         }
         catch (Exception ex)
         {
@@ -954,8 +948,8 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         }
     }
 
-    private Task PublishInvalidationAsync(string[]? keys) =>
-        _messageBus.PublishAsync(InvalidateCache.ForKeys(_cacheId, keys));
+    private Task PublishInvalidationAsync(string[]? keys = null, string? prefix = null) =>
+        _messageBus.PublishAsync(InvalidateCache.Create(_cacheId, keys, prefix));
 
     /// <summary>
     /// A string binds <typeparamref name="T"/> to <see cref="char"/> but is one list member. It is passed through
@@ -1001,24 +995,26 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         public bool ShouldSerializePrefixes() => Prefixes is not null;
 
         /// <summary>
-        /// Evicts each of <paramref name="keys"/> literally, or every entry when <paramref name="keys"/> is null.
-        /// <see cref="Prefixes"/> is sent empty only when a key ends in an asterisk. Every other key reads the same
-        /// under the legacy trailing-asterisk rule, so the message stays identical to what older versions send.
+        /// Evicts each of <paramref name="keys"/>, every entry starting with <paramref name="prefix"/>, or everything when
+        /// both are null or empty, as in <see cref="ICacheClient.RemoveAllAsync"/> and <see cref="ICacheClient.RemoveByPrefixAsync"/>.
+        /// A prefix also sets <see cref="FlushAll"/>, so older readers that ignore <see cref="Prefixes"/> flush instead.
+        /// An empty <see cref="Prefixes"/> keeps keys ending in an asterisk literal on updated readers.
         /// </summary>
-        internal static InvalidateCache ForKeys(string cacheId, string[]? keys) => new()
+        internal static InvalidateCache Create(string cacheId, string[]? keys = null, string? prefix = null)
         {
-            CacheId = cacheId,
-            Keys = keys,
-            FlushAll = keys is null,
-            Prefixes = keys is not null && Array.Exists(keys, static key => key.EndsWith('*')) ? [] : null
-        };
+            if (keys is not null && prefix is not null)
+                throw new ArgumentException("Pass keys or a prefix, not both.", nameof(prefix));
 
-        /// <summary>
-        /// Evicts every entry starting with <paramref name="prefix"/>. A null or empty prefix matches every entry, as in
-        /// <see cref="ICacheClient.RemoveByPrefixAsync"/>, so it is sent as a flush.
-        /// </summary>
-        internal static InvalidateCache ForPrefix(string cacheId, string? prefix) => String.IsNullOrEmpty(prefix)
-            ? new InvalidateCache { CacheId = cacheId, FlushAll = true }
-            : new InvalidateCache { CacheId = cacheId, Prefixes = [prefix] };
+            if (!String.IsNullOrEmpty(prefix))
+                return new InvalidateCache { CacheId = cacheId, FlushAll = true, Prefixes = [prefix] };
+
+            return new InvalidateCache
+            {
+                CacheId = cacheId,
+                Keys = keys,
+                FlushAll = keys is not { Length: > 0 },
+                Prefixes = keys is { Length: > 0 } && Array.Exists(keys, static key => key.EndsWith('*')) ? [] : null
+            };
+        }
     }
 }

@@ -574,22 +574,53 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
             nameof(Utf8JsonSerializer) => new Utf8JsonSerializer(),
             _ => throw new ArgumentOutOfRangeException(nameof(serializerName))
         };
-        var literal = HybridCacheClient.InvalidateCache.ForKeys("writer", ["*"]);
-        var prefix = HybridCacheClient.InvalidateCache.ForPrefix("writer", "tenant:");
-        var emptyPrefix = HybridCacheClient.InvalidateCache.ForPrefix("writer", "");
+        var literal = HybridCacheClient.InvalidateCache.Create("writer", ["*"]);
+        var prefix = HybridCacheClient.InvalidateCache.Create("writer", prefix: "tenant:");
+        var emptyPrefix = HybridCacheClient.InvalidateCache.Create("writer", prefix: "");
+        var ordinary = HybridCacheClient.InvalidateCache.Create("writer", ["invoice:42"]);
 
         // Act
         using var literalBody = JsonDocument.Parse(serializer.SerializeToBytes(literal));
         using var prefixBody = JsonDocument.Parse(serializer.SerializeToBytes(prefix));
         using var emptyPrefixBody = JsonDocument.Parse(serializer.SerializeToBytes(emptyPrefix));
+        using var ordinaryBody = JsonDocument.Parse(serializer.SerializeToBytes(ordinary));
 
         // Assert
         Assert.Equal("*", Assert.Single(literalBody.RootElement.GetProperty("Keys").EnumerateArray()).GetString());
         Assert.Empty(literalBody.RootElement.GetProperty("Prefixes").EnumerateArray());
-        Assert.Equal(JsonValueKind.Null, prefixBody.RootElement.GetProperty("Keys").ValueKind);
+        Assert.False(literalBody.RootElement.GetProperty("FlushAll").GetBoolean());
         Assert.Equal("tenant:", Assert.Single(prefixBody.RootElement.GetProperty("Prefixes").EnumerateArray()).GetString());
+        Assert.True(prefixBody.RootElement.GetProperty("FlushAll").GetBoolean());
         Assert.True(emptyPrefixBody.RootElement.GetProperty("FlushAll").GetBoolean());
         Assert.False(emptyPrefixBody.RootElement.TryGetProperty("Prefixes", out _));
+        Assert.False(ordinaryBody.RootElement.GetProperty("FlushAll").GetBoolean());
+        Assert.False(ordinaryBody.RootElement.TryGetProperty("Prefixes", out _));
+    }
+
+    [Fact]
+    public void InvalidateCache_WithKeysAndPrefix_Throws()
+    {
+        // Act & Assert
+        Assert.Throws<ArgumentException>(() => HybridCacheClient.InvalidateCache.Create("writer", ["invoice:42"], "tenant:"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvalidateCache_WithNothingToEvict_FlushesLocalCache(bool flushAll)
+    {
+        // Arrange
+        using var peer = CreateCache();
+        await _distributedCache.SetAsync("invoice:42", 1);
+        await peer.GetAsync<int>("invoice:42");
+        Assert.Equal(1, peer.LocalCache.Count);
+        var message = new HybridCacheClient.InvalidateCache { CacheId = "writer", Keys = [], FlushAll = flushAll };
+
+        // Act
+        await _messageBus.PublishAsync(message, cancellationToken: TestCancellationToken);
+
+        // Assert
+        Assert.Equal(0, peer.LocalCache.Count);
     }
 
     [Fact]
@@ -1129,6 +1160,28 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
     public override Task RemoveByPrefixAsync_WithWildcardPattern_TreatsAsLiteral(string pattern)
     {
         return base.RemoveByPrefixAsync_WithWildcardPattern_TreatsAsLiteral(pattern);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemoveByPrefixAsync_WithWarmPeer_EvictsOnlyMatchingEntries(bool useHybridAwareWriter)
+    {
+        // Arrange
+        using var peer = CreateCache();
+        using ICacheClient writer = useHybridAwareWriter ? CreateHybridAwareCache(_distributedCache) : CreateCache();
+        var values = new Dictionary<string, int> { ["tenant:*"] = 1, ["tenant:7"] = 2, ["other"] = 3 };
+        await _distributedCache.SetAllAsync(values);
+        await peer.GetAllAsync<int>(values.Keys);
+        Assert.Equal(values.Count, peer.LocalCache.Count);
+
+        // Act
+        Assert.Equal(2, await writer.RemoveByPrefixAsync("tenant:"));
+
+        // Assert
+        Assert.False(await peer.LocalCache.ExistsAsync("tenant:*"));
+        Assert.False(await peer.LocalCache.ExistsAsync("tenant:7"));
+        Assert.True(await peer.LocalCache.ExistsAsync("other"));
     }
 
     [Fact]
