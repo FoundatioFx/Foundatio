@@ -84,10 +84,11 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             _logger.LogTrace("Invalidating local cache from remote: id={CacheId} expired={Expired} keys={Keys} prefixes={Prefixes}", message.CacheId, message.Expired, String.Join(",", keys), String.Join(",", message.Prefixes ?? []));
 
         Interlocked.Increment(ref _invalidateCacheCalls);
+        // Expiration names the exact keys that expired, so prefixes never apply to it.
         string[] prefixes = message.Expired ? [] : message.Prefixes ?? [];
 
         // With a prefix list, FlushAll is only the fallback for older readers. A message with nothing to evict flushes.
-        if ((message.FlushAll && message.Prefixes is null) || (keys.Length == 0 && prefixes.Length == 0))
+        if ((message.FlushAll && message.Prefixes is null) || (keys.Length is 0 && prefixes.Length is 0))
         {
             _fence.InvalidateAll();
             _logger.LogTrace("Flushed local cache");
@@ -1005,6 +1006,8 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             if (keys is not null && prefix is not null)
                 throw new ArgumentException("Pass keys or a prefix, not both.", nameof(prefix));
 
+            // Older readers ignore Prefixes and would see an empty message, so FlushAll makes them clear everything
+            // instead of keeping stale entries. Updated readers ignore FlushAll when Prefixes is present.
             if (!String.IsNullOrEmpty(prefix))
                 return new InvalidateCache { CacheId = cacheId, FlushAll = true, Prefixes = [prefix] };
 
@@ -1013,7 +1016,9 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
                 CacheId = cacheId,
                 Keys = keys,
                 FlushAll = keys is not { Length: > 0 },
-                Prefixes = keys is { Length: > 0 } && Array.Exists(keys, static key => key.EndsWith('*')) ? [] : null
+                // Without Prefixes, readers treat a trailing asterisk as a prefix. An empty list keeps such keys literal.
+                // Other keys read the same either way, so their message stays identical to what older versions send.
+                Prefixes = keys is not null && Array.Exists(keys, static key => key.EndsWith('*')) ? [] : null
             };
         }
     }
