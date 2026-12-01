@@ -98,19 +98,23 @@ dotnet add package Foundatio.Redis
 
 ### Key-Specific Invalidation
 
-Invalidation is **surgical** - only the affected keys are cleared on other instances, not the entire cache:
+A hybrid writer tells peers which local entries to evict.
 
 | Operation | Invalidation Scope |
 |-----------|-------------------|
 | `SetAsync("user:123", ...)` | Clears `user:123` on other instances |
+| `SetAsync("*", ...)` | Clears the single key `*` on updated peers |
 | `SetAllAsync(dict)` | Clears all specified keys |
 | `RemoveAsync("user:123")` | Clears `user:123` on other instances |
-| `RemoveByPrefixAsync("user:")` | Clears `user:*` pattern on other instances |
+| `RemoveByPrefixAsync("user:")` | Clears every key starting with `user:` |
+| `RemoveByPrefixAsync("*")` | Clears every key starting with a literal asterisk |
 | `RemoveAllAsync()` (no keys) | Clears **entire** local cache on all instances |
 
 Bulk writes take one snapshot of the supplied dictionary. The provider and the peer notification use those same entries even if the caller changes the dictionary while the write is pending.
 
-A trailing `*` in an invalidation message marks a prefix. A write to a literal key ending in `*` can also evict other matching entries from peer caches, including during lost-response recovery.
+`HybridCacheClient.InvalidateCache` has an optional `Prefixes` array. When present, peers evict each entry in `Keys` literally and each group named in `Prefixes` by prefix, and `FlushAll` is ignored. An empty array means every key is literal. When the field is absent or null, `FlushAll` clears everything and a trailing `*` in `Keys` marks a prefix. A message with no keys and no prefixes clears everything. Expiration notifications always expire only the literal entries in `Keys`.
+
+**Rolling upgrades and rollbacks.** Older readers ignore `Prefixes`. A prefix removal also sets `FlushAll`, so an older reader clears its whole local cache instead of missing the removal. For a literal key ending in `*`, an older reader evicts the broader prefix. Both over-evict, and the entries reload from the distributed cache on the next read. Messages from older writers still use the trailing-`*` rule. A reader whose serializer is configured to reject unknown members drops any message that carries `Prefixes`, so its affected local entries stay stale until they expire.
 
 ### Smart Cache Invalidation
 

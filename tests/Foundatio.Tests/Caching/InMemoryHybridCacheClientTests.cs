@@ -2,10 +2,12 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Caching;
 using Foundatio.Messaging;
+using Foundatio.Serializer;
 using Foundatio.Utility;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -59,9 +61,11 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
     public async Task AddAsync_WithWarmPeer_InvalidatesOnlyWhenExpirationRemovesKey(int milliseconds, bool shouldExist)
     {
         // Arrange
-        const string key = "warm";
+        const string key = "warm:*";
+        const string sibling = "warm:sibling";
         using var writer = GetDistributedHybridCacheClient();
         using var peer = GetDistributedHybridCacheClient();
+        Assert.True(await peer.SetAsync(sibling, 1));
         Assert.True(await peer.SetAsync(key, 1));
         Assert.True(await peer.LocalCache.ExistsAsync(key));
         var expired = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -74,6 +78,7 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         Assert.False(added);
         Assert.Equal(shouldExist, await _distributedCache.ExistsAsync(key));
         Assert.Equal(shouldExist, await peer.LocalCache.ExistsAsync(key));
+        Assert.True(await peer.LocalCache.ExistsAsync(sibling));
         Assert.Equal(shouldExist, (await peer.GetAsync<int>(key)).HasValue);
         if (!shouldExist)
             Assert.Equal(key, await expired.Task.WaitAsync(TimeSpan.FromSeconds(5), TestCancellationToken));
@@ -521,6 +526,123 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         return base.IncrementAsync_WithMultipleInstances_InvalidatesOtherClientLocalCache();
     }
 
+    [Fact]
+    public void InvalidateCache_WithKeysAndPrefix_Throws()
+    {
+        // Act & Assert
+        Assert.Throws<ArgumentException>(() => HybridCacheClient.InvalidateCache.Create("writer", ["invoice:42"], "tenant:"));
+    }
+
+    [Fact]
+    public async Task InvalidateCache_WithMixedKeysAndPrefixes_EvictsOnlyMatchingEntries()
+    {
+        // Arrange
+        using var peer = CreateCache();
+        var values = new Dictionary<string, int>
+        {
+            ["invoice:42"] = 1,
+            ["literal:*"] = 2,
+            ["literal:sibling"] = 3,
+            ["tenant:*"] = 4,
+            ["tenant:7"] = 5
+        };
+        await _distributedCache.SetAllAsync(values);
+        await peer.GetAllAsync<int>(values.Keys);
+        Assert.Equal(values.Count, peer.LocalCache.Count);
+        var message = new HybridCacheClient.InvalidateCache
+        {
+            CacheId = "writer",
+            Keys = ["invoice:42", "literal:*", "tenant:*"],
+            Prefixes = ["tenant:"]
+        };
+
+        // Act
+        await _messageBus.PublishAsync(message, cancellationToken: TestCancellationToken);
+
+        // Assert
+        Assert.False(await peer.LocalCache.ExistsAsync("invoice:42"));
+        Assert.False(await peer.LocalCache.ExistsAsync("literal:*"));
+        Assert.True(await peer.LocalCache.ExistsAsync("literal:sibling"));
+        Assert.False(await peer.LocalCache.ExistsAsync("tenant:*"));
+        Assert.False(await peer.LocalCache.ExistsAsync("tenant:7"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvalidateCache_WithNothingToEvict_FlushesLocalCache(bool flushAll)
+    {
+        // Arrange
+        using var peer = CreateCache();
+        await _distributedCache.SetAsync("invoice:42", 1);
+        await peer.GetAsync<int>("invoice:42");
+        Assert.Equal(1, peer.LocalCache.Count);
+        var message = new HybridCacheClient.InvalidateCache { CacheId = "writer", Keys = [], FlushAll = flushAll };
+
+        // Act
+        await _messageBus.PublishAsync(message, cancellationToken: TestCancellationToken);
+
+        // Assert
+        Assert.Equal(0, peer.LocalCache.Count);
+    }
+
+    [Theory]
+    [InlineData(nameof(SystemTextJsonSerializer))]
+    [InlineData(nameof(JsonNetSerializer))]
+    [InlineData(nameof(Utf8JsonSerializer))]
+    public void InvalidateCache_WithOptionalPrefixes_PreservesJsonWireCompatibility(string serializerName)
+    {
+        // Arrange
+        ITextSerializer serializer = serializerName switch
+        {
+            nameof(SystemTextJsonSerializer) => new SystemTextJsonSerializer(),
+            nameof(JsonNetSerializer) => new JsonNetSerializer(),
+            nameof(Utf8JsonSerializer) => new Utf8JsonSerializer(),
+            _ => throw new ArgumentOutOfRangeException(nameof(serializerName))
+        };
+        var literal = HybridCacheClient.InvalidateCache.Create("writer", ["*"]);
+        var prefix = HybridCacheClient.InvalidateCache.Create("writer", prefix: "tenant:");
+        var emptyPrefix = HybridCacheClient.InvalidateCache.Create("writer", prefix: "");
+        var ordinary = HybridCacheClient.InvalidateCache.Create("writer", ["invoice:42"]);
+
+        // Act
+        using var literalBody = JsonDocument.Parse(serializer.SerializeToBytes(literal));
+        using var prefixBody = JsonDocument.Parse(serializer.SerializeToBytes(prefix));
+        using var emptyPrefixBody = JsonDocument.Parse(serializer.SerializeToBytes(emptyPrefix));
+        using var ordinaryBody = JsonDocument.Parse(serializer.SerializeToBytes(ordinary));
+
+        // Assert
+        Assert.Equal("*", Assert.Single(literalBody.RootElement.GetProperty("Keys").EnumerateArray()).GetString());
+        Assert.Empty(literalBody.RootElement.GetProperty("Prefixes").EnumerateArray());
+        Assert.False(literalBody.RootElement.GetProperty("FlushAll").GetBoolean());
+        Assert.Equal("tenant:", Assert.Single(prefixBody.RootElement.GetProperty("Prefixes").EnumerateArray()).GetString());
+        Assert.True(prefixBody.RootElement.GetProperty("FlushAll").GetBoolean());
+        Assert.True(emptyPrefixBody.RootElement.GetProperty("FlushAll").GetBoolean());
+        Assert.False(emptyPrefixBody.RootElement.TryGetProperty("Prefixes", out _));
+        Assert.False(ordinaryBody.RootElement.GetProperty("FlushAll").GetBoolean());
+        Assert.False(ordinaryBody.RootElement.TryGetProperty("Prefixes", out _));
+    }
+
+    [Fact]
+    public async Task InvalidateCache_WithoutPrefixes_TreatsTrailingAsteriskAsPrefix()
+    {
+        // Arrange
+        using var peer = CreateCache();
+        var values = new Dictionary<string, int> { ["invoice:42"] = 1, ["tenant:7"] = 2, ["other"] = 3 };
+        await _distributedCache.SetAllAsync(values);
+        await peer.GetAllAsync<int>(values.Keys);
+        Assert.Equal(values.Count, peer.LocalCache.Count);
+        var message = new HybridCacheClient.InvalidateCache { CacheId = "older-writer", Keys = ["invoice:42", "tenant:*"] };
+
+        // Act
+        await _messageBus.PublishAsync(message, cancellationToken: TestCancellationToken);
+
+        // Assert
+        Assert.False(await peer.LocalCache.ExistsAsync("invoice:42"));
+        Assert.False(await peer.LocalCache.ExistsAsync("tenant:7"));
+        Assert.True(await peer.LocalCache.ExistsAsync("other"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -799,8 +921,8 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
     public async Task RemoveAllAsync_WhenRemovalResponseIsLost_EvictsOnlyAffectedEntries(string scope, bool useHybridAwareWriter)
     {
         // Arrange
-        const string removed = "remove:one";
-        const string other = "keep";
+        const string removed = "remove:*";
+        const string other = "remove:other";
         using var distributed = new DelayedCache(Log);
         using var cache = CreateCache(distributedCache: distributed);
         using var peer = CreateCache(distributedCache: distributed);
@@ -815,7 +937,7 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         var thrown = await Assert.ThrowsAsync<TimeoutException>(() => scope switch
         {
             "keys" => writer.RemoveAllAsync([removed]),
-            "prefix" => writer.RemoveByPrefixAsync("remove:"),
+            "prefix" => writer.RemoveByPrefixAsync("remove:*"),
             "flush" => writer.RemoveAllAsync(),
             _ => throw new ArgumentOutOfRangeException(nameof(scope))
         });
@@ -1040,6 +1162,28 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         return base.RemoveByPrefixAsync_WithWildcardPattern_TreatsAsLiteral(pattern);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemoveByPrefixAsync_WithWarmPeer_EvictsOnlyMatchingEntries(bool useHybridAwareWriter)
+    {
+        // Arrange
+        using var peer = CreateCache();
+        using ICacheClient writer = useHybridAwareWriter ? CreateHybridAwareCache(_distributedCache) : CreateCache();
+        var values = new Dictionary<string, int> { ["tenant:*"] = 1, ["tenant:7"] = 2, ["other"] = 3 };
+        await _distributedCache.SetAllAsync(values);
+        await peer.GetAllAsync<int>(values.Keys);
+        Assert.Equal(values.Count, peer.LocalCache.Count);
+
+        // Act
+        Assert.Equal(2, await writer.RemoveByPrefixAsync("tenant:"));
+
+        // Assert
+        Assert.False(await peer.LocalCache.ExistsAsync("tenant:*"));
+        Assert.False(await peer.LocalCache.ExistsAsync("tenant:7"));
+        Assert.True(await peer.LocalCache.ExistsAsync("other"));
+    }
+
     [Fact]
     public override Task RemoveIfEqualAsync_WithInvalidKey_ThrowsArgumentException()
     {
@@ -1168,6 +1312,26 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         Assert.Equal("new", (await distributed.GetAsync<string>(key)).Value);
         Assert.Equal("new", (await cache.GetAsync<string>(key)).Value);
         Assert.Equal("new", (await peer.GetAsync<string>(key)).Value);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SetAllAsync_WhenKeysIncludeLiteralAsterisk_EvictsOnlyThoseKeys(bool useHybridAwareWriter)
+    {
+        // Arrange
+        using var peer = CreateCache();
+        using ICacheClient writer = useHybridAwareWriter ? CreateHybridAwareCache(_distributedCache) : CreateCache();
+        await _distributedCache.SetAllAsync(new Dictionary<string, int> { ["ordinary"] = 1, ["*"] = 1, ["neighbor"] = 1 });
+        await peer.GetAllAsync<int>(["ordinary", "*", "neighbor"]);
+
+        // Act
+        await writer.SetAllAsync(new Dictionary<string, int> { ["ordinary"] = 2, ["*"] = 2 });
+
+        // Assert
+        Assert.Equal(2, (await peer.GetAsync<int>("ordinary")).Value);
+        Assert.Equal(2, (await peer.GetAsync<int>("*")).Value);
+        Assert.True(await peer.LocalCache.ExistsAsync("neighbor"));
     }
 
     [Fact]
@@ -1351,13 +1515,17 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
     public async Task SetAsync_WhenProviderCommitsAndLosesResponse_InvalidatesWarmClients(bool useHybridAwareWriter)
     {
         // Arrange
-        const string key = "uncertain-write";
+        const string key = "*";
+        const string other = "*neighbor";
         using var distributed = new DelayedCache(Log);
         using var cache = CreateCache(distributedCache: distributed);
         using var peer = CreateCache(distributedCache: distributed);
         using var awareWriter = useHybridAwareWriter ? CreateHybridAwareCache(distributed) : null;
         var writer = awareWriter ?? cache;
-        Assert.True(await cache.SetAsync(key, 1));
+        Assert.True(await distributed.SetAsync(other, 7));
+        Assert.Equal(7, (await peer.GetAsync<int>(other)).Value);
+        Assert.True(await distributed.SetAsync(key, 1));
+        Assert.Equal(1, (await cache.GetAsync<int>(key)).Value);
         Assert.Equal(1, (await peer.GetAsync<int>(key)).Value);
         var error = new TimeoutException("Write response lost");
         distributed.AfterNextWrite(() => Task.FromException(error));
@@ -1370,6 +1538,7 @@ public class InMemoryHybridCacheClientTests : HybridCacheClientTestBase
         Assert.Equal(2, (await distributed.GetAsync<int>(key)).Value);
         Assert.Equal(2, (await cache.GetAsync<int>(key)).Value);
         Assert.Equal(2, (await peer.GetAsync<int>(key)).Value);
+        Assert.True(await peer.LocalCache.ExistsAsync(other));
     }
 
     [Fact]

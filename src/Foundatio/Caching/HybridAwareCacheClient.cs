@@ -90,7 +90,7 @@ public class HybridAwareCacheClient : IHybridAwareCacheClient, IHaveTimeProvider
 
         // Only notify other nodes if keys were actually removed from distributed cache.
         if (removed > 0)
-            await _messagePublisher.PublishAsync(new HybridCacheClient.InvalidateCache { CacheId = _cacheId, FlushAll = flushAll, Keys = items }).AnyContext();
+            await PublishInvalidationAsync(items).AnyContext();
 
         return removed;
     }
@@ -104,13 +104,13 @@ public class HybridAwareCacheClient : IHybridAwareCacheClient, IHaveTimeProvider
         }
         catch
         {
-            await PublishAfterDistributedFailureAsync([prefix + "*"]).AnyContext();
+            await PublishAfterDistributedFailureAsync(prefix: prefix).AnyContext();
             throw;
         }
 
         // Only notify other nodes if keys were actually removed from distributed cache.
         if (removed > 0)
-            await _messagePublisher.PublishAsync(new HybridCacheClient.InvalidateCache { CacheId = _cacheId, Keys = [prefix + "*"] }).AnyContext();
+            await PublishInvalidationAsync(prefix: prefix).AnyContext();
 
         return removed;
     }
@@ -360,18 +360,18 @@ public class HybridAwareCacheClient : IHybridAwareCacheClient, IHaveTimeProvider
         }
     }
 
-    private Task PublishInvalidationAsync(string[]? keys) =>
-        _messagePublisher.PublishAsync(new HybridCacheClient.InvalidateCache { CacheId = _cacheId, Keys = keys, FlushAll = keys is null });
+    private Task PublishInvalidationAsync(string[]? keys = null, string? prefix = null) =>
+        _messagePublisher.PublishAsync(HybridCacheClient.InvalidateCache.Create(_cacheId, keys, prefix));
 
     /// <summary>
-    /// Asks hybrid clients to evict the keys, or every entry when <paramref name="keys"/> is null. A publish failure is
+    /// Asks hybrid clients to evict the keys or prefix, or every entry when both are null. A publish failure is
     /// logged so the caller still receives the provider's exception.
     /// </summary>
-    private async Task PublishAfterDistributedFailureAsync(string[]? keys)
+    private async Task PublishAfterDistributedFailureAsync(string[]? keys = null, string? prefix = null)
     {
         try
         {
-            await PublishInvalidationAsync(keys).AnyContext();
+            await PublishInvalidationAsync(keys, prefix).AnyContext();
         }
         catch (Exception ex)
         {
