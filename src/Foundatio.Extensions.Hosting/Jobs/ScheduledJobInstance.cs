@@ -79,7 +79,12 @@ internal class ScheduledJobInstance
 
         try
         {
-            _cronExpression = CronExpression.Parse(_jobOptions.CronSchedule);
+            // 6 fields means the first field is seconds; 5 fields is the standard layout (macros like @hourly work with either format)
+            var format = _jobOptions.CronSchedule.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length == 6
+                ? CronFormat.IncludeSeconds
+                : CronFormat.Standard;
+
+            _cronExpression = CronExpression.Parse(_jobOptions.CronSchedule, format);
         }
         catch (Exception)
         {
@@ -190,7 +195,7 @@ internal class ScheduledJobInstance
             // using lock provider in a cluster with a distributed cache implementation keeps cron jobs from running duplicates
             try
             {
-                // hold this lock for 1 hour to prevent duplicates
+                // the scheduled-time lock is released after the run completes; the 1 hour expiration is a safety net for crashed instances
                 scheduledTimeLock = await _lockProvider.TryAcquireAsync(GetLockKey(scheduledTime), TimeSpan.FromHours(1), TimeSpan.Zero).AnyContext();
 
                 if (scheduledTimeLock is not null)
@@ -228,6 +233,12 @@ internal class ScheduledJobInstance
         }
 
         // start running the job in a thread
+        if (!isManual)
+        {
+            LastRun = NextRun;
+            NextRun = GetNextScheduledRun();
+        }
+
         RunTask = Task.Factory.StartNew(async () =>
         {
             await using (jobRunningLock)
@@ -257,8 +268,8 @@ internal class ScheduledJobInstance
                     var job = Options.JobFactory(scope.ServiceProvider);
 
                     Running = true;
-                    LastRun = isManual ? utcNow : NextRun;
-                    NextRun = GetNextScheduledRun();
+                    if (isManual)
+                        LastRun = utcNow;
 
                     await UpdateDistributedStateAsync(true).AnyContext();
 
@@ -305,7 +316,7 @@ internal class ScheduledJobInstance
 
                     await UpdateDistributedStateAsync();
 
-                    if (isManual && scheduledTimeLock is not null)
+                    if (scheduledTimeLock is not null)
                         await scheduledTimeLock.ReleaseAsync();
                 }
             }
@@ -413,9 +424,9 @@ internal class ScheduledJobInstance
 
     private string GetLockKey(DateTime date)
     {
-        long minute = (long)date.Subtract(_baseDate).TotalMinutes;
+        long seconds = (long)date.Subtract(_baseDate).TotalSeconds;
 
-        return CacheKey + ":" + minute;
+        return CacheKey + ":" + seconds;
     }
 }
 
