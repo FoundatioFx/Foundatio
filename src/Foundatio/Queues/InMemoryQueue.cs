@@ -24,7 +24,6 @@ public class InMemoryQueue<T> : QueueBase<T, InMemoryQueueOptions<T>> where T : 
     private int _dequeuedCount;
     private int _completedCount;
     private int _abandonedCount;
-    private int _workerErrorCount;
     private int _workerItemTimeoutCount;
     private int _pendingRetryCount;
 
@@ -59,7 +58,7 @@ public class InMemoryQueue<T> : QueueBase<T, InMemoryQueueOptions<T>> where T : 
             Dequeued = _dequeuedCount,
             Completed = _completedCount,
             Abandoned = _abandonedCount,
-            Errors = _workerErrorCount,
+            Errors = WorkerErrorCount,
             Timeouts = _workerItemTimeoutCount
         };
     }
@@ -129,69 +128,7 @@ public class InMemoryQueue<T> : QueueBase<T, InMemoryQueueOptions<T>> where T : 
     {
         ArgumentNullException.ThrowIfNull(handler);
 
-        _logger.LogTrace("Queue {QueueName} start working", _options.Name);
-
-        var linkedCancellationTokenSource = GetLinkedDisposableCancellationTokenSource(cancellationToken);
-        _workers.Add(Task.Run(async () =>
-        {
-            using var _ = new DisposableAction(linkedCancellationTokenSource.Dispose);
-            _logger.LogTrace("WorkerLoop Start {QueueName}", _options.Name);
-
-            while (!linkedCancellationTokenSource.IsCancellationRequested)
-            {
-                _logger.LogTrace("WorkerLoop Signaled {QueueName}", _options.Name);
-
-                IQueueEntry<T>? queueEntry = null;
-                try
-                {
-                    queueEntry = await DequeueImplAsync(linkedCancellationTokenSource.Token).AnyContext();
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Error on Dequeue: {Message}", ex.Message);
-                }
-
-                if (linkedCancellationTokenSource.IsCancellationRequested || queueEntry is null)
-                    return;
-
-                try
-                {
-                    await handler(queueEntry, linkedCancellationTokenSource.Token).AnyContext();
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Worker error: {Message}", ex.Message);
-
-                    if (!queueEntry.IsAbandoned && !queueEntry.IsCompleted)
-                    {
-                        try
-                        {
-                            await _resiliencePolicy.ExecuteAsync(async _ => await queueEntry.AbandonAsync(), linkedCancellationTokenSource.Token).AnyContext();
-                        }
-                        catch (Exception abandonEx)
-                        {
-                            _logger.LogError(abandonEx, "Worker error abandoning queue entry: {Message}", abandonEx.Message);
-                        }
-                    }
-
-                    Interlocked.Increment(ref _workerErrorCount);
-                }
-
-                if (autoComplete && !queueEntry.IsAbandoned && !queueEntry.IsCompleted)
-                {
-                    try
-                    {
-                        await _resiliencePolicy.ExecuteAsync(async _ => await queueEntry.CompleteAsync(), linkedCancellationTokenSource.Token).AnyContext();
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogError(ex, "Worker error attempting to auto complete entry: {Message}", ex.Message);
-                    }
-                }
-            }
-
-            _logger.LogTrace("Worker exiting: {QueueName} Cancel Requested: {IsCancellationRequested}", _options.Name, linkedCancellationTokenSource.IsCancellationRequested);
-        }, linkedCancellationTokenSource.Token).ContinueWith(_ => linkedCancellationTokenSource.Dispose()));
+        _workers.Add(StartWorker(handler, autoComplete, cancellationToken));
     }
 
     protected override async Task<IQueueEntry<T>?> DequeueImplAsync(CancellationToken linkedCancellationToken)
@@ -315,7 +252,6 @@ public class InMemoryQueue<T> : QueueBase<T, InMemoryQueueOptions<T>> where T : 
 
         queueEntry.MarkAbandoned();
         Interlocked.Increment(ref _abandonedCount);
-        _logger.LogTrace("Abandon complete: {QueueEntryId}", queueEntry.Id);
 
         try
         {
@@ -323,40 +259,52 @@ public class InMemoryQueue<T> : QueueBase<T, InMemoryQueueOptions<T>> where T : 
         }
         finally
         {
-            if (targetEntry.Attempts < _options.Retries + 1)
+            try
             {
-                var retryEntry = targetEntry.CreateRetryEntry();
-                if (_options.RetryDelay > TimeSpan.Zero)
-                {
-                    Interlocked.Decrement(ref _pendingRetryCount);
-                    _logger.LogTrace("Adding item to wait list for future retry: {QueueEntryId} Attempts: {QueueEntryAttempts}", queueEntry.Id, queueEntry.Attempts);
-                    _ = Run.DelayedAsync(GetRetryDelay(targetEntry.Attempts), () =>
-                    {
-                        Retry(retryEntry);
-                        return Task.CompletedTask;
-                    }, _timeProvider, DisposedCancellationToken);
-                }
-                else
-                {
-                    _logger.LogTrace("Adding item back to queue for retry: {QueueEntryId} Attempts: {QueueEntryAttempts}", queueEntry.Id, queueEntry.Attempts);
-                    Retry(retryEntry);
-                    Interlocked.Decrement(ref _pendingRetryCount);
-                }
+                RetryOrDeadLetter(targetEntry);
             }
-            else
+            finally
             {
-                _logger.LogInformation("Exceeded retry limit ({Attempts}/{Retries}), moving message {QueueEntryId} to dead letter", targetEntry.Attempts, _options.Retries, queueEntry.Id);
                 Interlocked.Decrement(ref _pendingRetryCount);
-                _deadletterQueue.Enqueue(targetEntry);
             }
+        }
+
+        _logger.LogTrace("Abandon complete: {QueueEntryId}", queueEntry.Id);
+    }
+
+    private void RetryOrDeadLetter(QueueEntry<T> entry)
+    {
+        if (entry.Attempts >= _options.Retries + 1)
+        {
+            _deadletterQueue.Enqueue(entry);
+            _logger.LogInformation("Exceeded retry limit ({Attempts}/{Retries}), moving message {QueueEntryId} to dead letter", entry.Attempts, _options.Retries, entry.Id);
+            return;
+        }
+
+        var retryEntry = entry.CreateRetryEntry();
+        if (_options.RetryDelay > TimeSpan.Zero)
+        {
+            _ = Run.DelayedAsync(GetRetryDelay(entry.Attempts), () =>
+            {
+                Retry(retryEntry);
+                return Task.CompletedTask;
+            }, _timeProvider, DisposedCancellationToken);
+
+            _logger.LogTrace("Adding item to wait list for future retry: {QueueEntryId} Attempts: {QueueEntryAttempts}", entry.Id, entry.Attempts);
+        }
+        else
+        {
+            Retry(retryEntry);
+            _logger.LogTrace("Adding item back to queue for retry: {QueueEntryId} Attempts: {QueueEntryAttempts}", entry.Id, entry.Attempts);
         }
     }
 
     private void Retry(QueueEntry<T> entry)
     {
-        _logger.LogTrace("Queue {QueueName} retrying item: {QueueEntryId} Attempts: {QueueEntryAttempts}", _options.Name, entry.Id, entry.Attempts);
+        int attempts = entry.Attempts;
         _queue.Enqueue(entry);
         _autoResetEvent.Set();
+        _logger.LogTrace("Queue {QueueName} retrying item: {QueueEntryId} Attempts: {QueueEntryAttempts}", _options.Name, entry.Id, attempts);
     }
 
     private TimeSpan GetRetryDelay(int attempts)
@@ -380,7 +328,7 @@ public class InMemoryQueue<T> : QueueBase<T, InMemoryQueueOptions<T>> where T : 
         _dequeuedCount = 0;
         _completedCount = 0;
         _abandonedCount = 0;
-        _workerErrorCount = 0;
+        ResetWorkerErrorCount();
         _pendingRetryCount = 0;
 
         return Task.CompletedTask;

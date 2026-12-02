@@ -1,3 +1,4 @@
+using System;
 using System.Threading.Tasks;
 using Foundatio.Caching;
 using Xunit;
@@ -26,6 +27,12 @@ public class InMemoryHybridAwareCacheClientTests : HybridCacheClientTestBase
     }
 
     [Fact]
+    public override Task AddAsync_WithConcurrentAcquireAndRelease_OnlyOneOwnerAtATime()
+    {
+        return base.AddAsync_WithConcurrentAcquireAndRelease_OnlyOneOwnerAtATime();
+    }
+
+    [Fact]
     public override Task AddAsync_WithConcurrentRequests_OnlyOneSucceeds()
     {
         return base.AddAsync_WithConcurrentRequests_OnlyOneSucceeds();
@@ -41,6 +48,47 @@ public class InMemoryHybridAwareCacheClientTests : HybridCacheClientTestBase
     public override Task AddAsync_WithExpiration_SetsExpirationCorrectly()
     {
         return base.AddAsync_WithExpiration_SetsExpirationCorrectly();
+    }
+
+    [Fact]
+    public void AddAsync_WithInvalidKey_ThrowsSynchronously()
+    {
+        // Arrange
+        using var writer = GetCacheClient();
+
+        // Act & Assert
+        Assert.Throws<ArgumentNullException>("key", () => { _ = writer.AddAsync(null!, 1); });
+        Assert.Throws<ArgumentException>("key", () => { _ = writer.AddAsync(String.Empty, 1); });
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(4, false)]
+    [InlineData(5, true)]
+    public async Task AddAsync_WithWarmPeer_InvalidatesOnlyWhenExpirationRemovesKey(int milliseconds, bool shouldExist)
+    {
+        // Arrange
+        const string key = "warm:*";
+        const string sibling = "warm:sibling";
+        using var writer = GetCacheClient();
+        using var peer = GetDistributedHybridCacheClient();
+        Assert.True(await peer.SetAsync(sibling, 1));
+        Assert.True(await peer.SetAsync(key, 1));
+        Assert.True(await peer.LocalCache.ExistsAsync(key));
+        var expired = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var subscription = ((InMemoryCacheClient)_distributedCache).ItemExpired.AddSyncHandler((_, args) => expired.TrySetResult(args.Key));
+
+        // Act
+        bool added = await writer.AddAsync(key, 2, TimeSpan.FromMilliseconds(milliseconds));
+
+        // Assert
+        Assert.False(added);
+        Assert.Equal(shouldExist, await _distributedCache.ExistsAsync(key));
+        Assert.Equal(shouldExist, await peer.LocalCache.ExistsAsync(key));
+        Assert.True(await peer.LocalCache.ExistsAsync(sibling));
+        Assert.Equal(shouldExist, (await peer.GetAsync<int>(key)).HasValue);
+        if (!shouldExist)
+            Assert.Equal(key, await expired.Task.WaitAsync(TimeSpan.FromSeconds(5), TestCancellationToken));
     }
 
     [Fact]
@@ -199,6 +247,12 @@ public class InMemoryHybridAwareCacheClientTests : HybridCacheClientTestBase
     }
 
     [Fact]
+    public override Task IncrementAsync_WithConcurrentRequests_DoesNotLoseUpdates()
+    {
+        return base.IncrementAsync_WithConcurrentRequests_DoesNotLoseUpdates();
+    }
+
+    [Fact]
     public override Task IncrementAsync_WithExpiration_SetsExpirationCorrectly()
     {
         return base.IncrementAsync_WithExpiration_SetsExpirationCorrectly();
@@ -226,6 +280,12 @@ public class InMemoryHybridAwareCacheClientTests : HybridCacheClientTestBase
     public override Task IncrementAsync_WithMultipleInstances_InvalidatesOtherClientLocalCache()
     {
         return base.IncrementAsync_WithMultipleInstances_InvalidatesOtherClientLocalCache();
+    }
+
+    [Fact]
+    public override Task ListAddAsync_WithConcurrentRequests_DoesNotLoseValues()
+    {
+        return base.ListAddAsync_WithConcurrentRequests_DoesNotLoseValues();
     }
 
     [Fact]
@@ -280,6 +340,24 @@ public class InMemoryHybridAwareCacheClientTests : HybridCacheClientTestBase
     public override Task ListRemoveAsync_WithMultipleItems_RemovesCorrectly()
     {
         return base.ListRemoveAsync_WithMultipleItems_RemovesCorrectly();
+    }
+
+    [Fact]
+    public async Task RemoveAllAsync_WithInvalidKeyAfterWarmKey_LeavesBothCachesIntact()
+    {
+        // Arrange
+        const string key = "warm";
+        using var writer = GetCacheClient();
+        using var peer = GetDistributedHybridCacheClient();
+        await peer.SetAsync(key, 1);
+
+        // Act
+        await Assert.ThrowsAsync<ArgumentNullException>(() => writer.RemoveAllAsync([key, null!]));
+
+        // Assert
+        Assert.Equal(1, (await _distributedCache.GetAsync<int>(key)).Value);
+        Assert.Equal(1, (await peer.GetAsync<int>(key)).Value);
+        Assert.Equal(0, peer.InvalidateCacheCalls);
     }
 
     [Fact]
@@ -639,6 +717,12 @@ public class InMemoryHybridAwareCacheClientTests : HybridCacheClientTestBase
     }
 
     [Fact]
+    public override Task SetIfHigherAsync_WithConcurrentRequests_DifferencesSumToMaximum()
+    {
+        return base.SetIfHigherAsync_WithConcurrentRequests_DifferencesSumToMaximum();
+    }
+
+    [Fact]
     public override Task SetIfHigherAsync_WithDateTime_UpdatesWhenHigher()
     {
         return base.SetIfHigherAsync_WithDateTime_UpdatesWhenHigher();
@@ -657,9 +741,27 @@ public class InMemoryHybridAwareCacheClientTests : HybridCacheClientTestBase
     }
 
     [Fact]
+    public override Task SetIfHigherAsync_WithLowerOrEqualValue_LeavesValueAndExpirationUnchanged()
+    {
+        return base.SetIfHigherAsync_WithLowerOrEqualValue_LeavesValueAndExpirationUnchanged();
+    }
+
+    [Fact]
+    public override Task SetIfLowerAsync_WithConcurrentRequests_DifferencesSumToDecrease()
+    {
+        return base.SetIfLowerAsync_WithConcurrentRequests_DifferencesSumToDecrease();
+    }
+
+    [Fact]
     public override Task SetIfLowerAsync_WithDateTime_UpdatesWhenLower()
     {
         return base.SetIfLowerAsync_WithDateTime_UpdatesWhenLower();
+    }
+
+    [Fact]
+    public override Task SetIfLowerAsync_WithHigherOrEqualValue_LeavesValueAndExpirationUnchanged()
+    {
+        return base.SetIfLowerAsync_WithHigherOrEqualValue_LeavesValueAndExpirationUnchanged();
     }
 
     [Fact]
