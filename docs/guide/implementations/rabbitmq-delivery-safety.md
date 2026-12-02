@@ -5,7 +5,7 @@ title: RabbitMQ Delivery Safety
 # Delivery safety on RabbitMQ 4.2.5
 
 ::: warning Companion implementation
-This guide describes the delivery/recovery behavior in [Foundatio.RabbitMQ PR #105](https://github.com/FoundatioFx/Foundatio.RabbitMQ/pull/105), part of the [provider review stack](./rabbitmq.md). Publish/adopt these contracts only with the matching implementation. The delivery-safety baseline remains **4.2.5**; the separate 4.3.6 broker verifies priority scenarios and bounded-source classic retries, without establishing the complete delivery/recovery contract on 4.3. Aggregate implementation reference: [`9e20a4c`](https://github.com/FoundatioFx/Foundatio.RabbitMQ/tree/9e20a4c6c115e75837cd028dd4dbc626635d39e6). Executed verification remains in the companion PRs; a linked candidate is not a released provider version.
+The three `Require...` options below are unavailable in the published 13.0.5 package. This guide follows the [provider candidate](./rabbitmq.md#overview) on RabbitMQ 4.2.5. See [verification coverage](./rabbitmq-verification.md) for the scenarios exercised on 4.3.6.
 :::
 
 ::: info Automatic exhaustion and strict opt-in
@@ -133,7 +133,7 @@ Required dispatch snapshots matching live handlers, validates the typed body bef
 
 A removed local subscription does not block other matching live handlers. Cancellation removes its local registration and signals coordinated consumer cleanup rather than waiting only for the periodic health check. When no local subscribers remain, the consumer closes and unacknowledged work can return to a retained queue. An unmatched type while unrelated handlers remain is a strict-dispatch terminal failure. Ephemeral queue deletion and unsafe broker policies can still destroy that work.
 
-A handler's own `OperationCanceledException`, while the delivery's transport lifetime remains active, is a handler failure. With `AcknowledgementStrategy.Automatic` it follows the configured retry/terminal policy, including strict dispatch, rather than entering indefinite retention solely because the handler timed out. `FireAndForget` cannot retry work that the broker already auto-acknowledged. Subscription cancellation and transport shutdown are different: they invalidate the relevant handling lifetime and must not acknowledge a replacement transport generation.
+With Automatic acknowledgements, a handler timeout follows the configured retry and terminal policy. If the channel drops instead, the provider cancels the in-flight handler’s token and RabbitMQ can redeliver the message. Honor the token and make side effects safe to repeat. In `FireAndForget` mode the broker has already acknowledged the delivery, so its handler can continue after channel loss.
 
 Multiple matching handlers in one bus share a broker delivery. A failed delivery can repeat a local handler that already succeeded; use idempotency or separate durable queues for independent retry boundaries. Return a task covering actual side effects. Async-void and internal fire-and-forget work cannot be protected by awaiting the handler task, and cancellation does not undo an external side effect already performed.
 
@@ -143,7 +143,7 @@ A caller cancelling `SubscribeAsync` stops its own wait without cancelling share
 
 Delivery-generation invalidation prevents late completion from settling a replacement generation. Raw payloads are owned copies because a handler may outlive its transport callback. Shutdown signals cancellation and bounds individual cleanup waits, including transport-lock acquisition. Owned cleanup can continue after a wait expires; returning from disposal does not prove every transport has closed or arbitrary application code has stopped. Apply the host's overall shutdown deadline separately.
 
-`IsSubscriptionReady` reflects local registration, transport/consumer state, and retained-delivery blockage, not a proof of business progress. `LastSubscriptionError` reports setup/recovery errors; `LastDeliveryError` reports retained-delivery/handoff errors, not queue depth. Monitor ready/unacknowledged counts, quarantine growth, alarms, and actual completion. Do not endlessly restart a blocked consumer: redelivery can exhaust a broker budget.
+While a rejected classic retry or a failed strict terminal transfer blocks delivery, `IsSubscriptionReady` is false and `LastDeliveryError` records the failure. Successful processing or completed terminal handling clears the delivery error. Inspect `LastSubscriptionError` for setup failures. Monitor queue depth, quarantine growth and actual completions separately. Restarting a blocked consumer can use up its broker redelivery budget.
 
 ## Delayed publication
 

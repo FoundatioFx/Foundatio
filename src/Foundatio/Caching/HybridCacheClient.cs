@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.AsyncEx;
@@ -29,6 +32,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
     private readonly IResiliencePolicyProvider _resiliencePolicyProvider;
     private readonly CancellationTokenSource _disposedCancellationTokenSource = new();
     private readonly AsyncLazy<bool> _lazySubscription;
+    private readonly LocalCacheFence _fence = new();
     private long _localCacheHits;
     private long _invalidateCacheCalls;
     private bool _isDisposed;
@@ -72,39 +76,49 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
     private Task OnRemoteCacheItemExpiredAsync(InvalidateCache message)
     {
-        if (!String.IsNullOrEmpty(message.CacheId) && String.Equals(_cacheId, message.CacheId))
+        if (String.Equals(_cacheId, message.CacheId, StringComparison.Ordinal))
             return Task.CompletedTask;
 
-        _logger.LogTrace("Invalidating local cache from remote: id={CacheId} expired={Expired} keys={Keys}", message.CacheId, message.Expired, String.Join(",", message.Keys ?? []));
+        var keys = message.Keys ?? [];
+        if (_logger.IsEnabled(LogLevel.Trace))
+            _logger.LogTrace("Invalidating local cache from remote: id={CacheId} expired={Expired} keys={Keys} prefixes={Prefixes}", message.CacheId, message.Expired, String.Join(",", keys), String.Join(",", message.Prefixes ?? []));
+
         Interlocked.Increment(ref _invalidateCacheCalls);
-        if (message.FlushAll)
+        // Expiration names the exact keys that expired, so prefixes never apply to it.
+        string[] prefixes = message.Expired ? [] : message.Prefixes ?? [];
+
+        // With a prefix list, FlushAll is only the fallback for older readers. A message with nothing to evict flushes.
+        if ((message.FlushAll && message.Prefixes is null) || (keys.Length is 0 && prefixes.Length is 0))
         {
+            _fence.InvalidateAll();
             _logger.LogTrace("Flushed local cache");
             return _localCache.RemoveAllAsync();
         }
 
-        if (message.Keys is { Length: > 0 })
+        var tasks = new List<Task>(prefixes.Length + 1);
+        var keysToRemove = new List<string>(keys.Length);
+        foreach (string key in keys)
         {
-            var tasks = new List<Task>(message.Keys.Length);
-            var keysToRemove = new List<string>(message.Keys.Length);
-            foreach (string key in message.Keys)
+            if (!message.Expired && message.Prefixes is null && key.EndsWith('*'))
             {
-                if (message.Expired)
-                    _localCache.RemoveExpiredKey(key, false);
-                else if (key.EndsWith('*'))
-                    tasks.Add(_localCache.RemoveByPrefixAsync(key.Substring(0, key.Length - 1)));
-                else
-                    keysToRemove.Add(key);
+                tasks.Add(InvalidateLocalPrefixAsync(key[..^1]));
+                continue;
             }
 
-            if (keysToRemove.Count > 0)
-                tasks.Add(_localCache.RemoveAllAsync(keysToRemove));
-
-            return Task.WhenAll(tasks);
+            _fence.Invalidate(key);
+            if (message.Expired)
+                _localCache.RemoveExpiredKey(key, false);
+            else
+                keysToRemove.Add(key);
         }
 
-        _logger.LogWarning("Unknown invalidate cache message");
-        return Task.CompletedTask;
+        if (keysToRemove.Count > 0)
+            tasks.Add(_localCache.RemoveAllAsync(keysToRemove));
+
+        foreach (string prefix in prefixes)
+            tasks.Add(InvalidateLocalPrefixAsync(prefix));
+
+        return Task.WhenAll(tasks);
     }
 
     public async Task<bool> RemoveAsync(string key)
@@ -113,13 +127,13 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         await EnsureSubscribedAsync().AnyContext();
 
-        bool removed = await _distributedCache.RemoveAsync(key).AnyContext();
-        await _localCache.RemoveAsync(key).AnyContext();
+        bool removed = await WriteDistributedAsync(key, key, static (c, k) => c.RemoveAsync(k)).AnyContext();
+        await InvalidateLocalAsync(key).AnyContext();
 
         // Only notify other nodes if the key actually existed and was removed from distributed cache.
         // If removed == false, the key didn't exist, so no other node needs to be notified.
         if (removed)
-            await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
+            await PublishInvalidationAsync([key]).AnyContext();
 
         return removed;
     }
@@ -130,16 +144,16 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         await EnsureSubscribedAsync().AnyContext();
 
-        bool removed = await _distributedCache.RemoveIfEqualAsync(key, expected).AnyContext();
+        bool removed = await WriteDistributedAsync(key, (key, expected), static (c, s) => c.RemoveIfEqualAsync(s.key, s.expected)).AnyContext();
 
         // Always remove from local cache unconditionally. We use RemoveAsync (not RemoveIfEqualAsync)
         // because the local cache might have a stale value that doesn't match 'expected'.
-        await _localCache.RemoveAsync(key).AnyContext();
+        await InvalidateLocalAsync(key).AnyContext();
 
         // Only notify other nodes if the key was actually removed from distributed cache.
         // If removed == false, either the key didn't exist or the value didn't match.
         if (removed)
-            await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
+            await PublishInvalidationAsync([key]).AnyContext();
 
         return removed;
     }
@@ -148,14 +162,27 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
     {
         await EnsureSubscribedAsync().AnyContext();
 
-        string[]? items = keys?.ToArray();
-        bool flushAll = items is null || items.Length == 0;
-        int removed = await _distributedCache.RemoveAllAsync(items).AnyContext();
-        await _localCache.RemoveAllAsync(items).AnyContext();
+        string[]? items = keys is null ? null : GetBatchKeys(keys);
+        int removed;
+        try
+        {
+            removed = await _distributedCache.RemoveAllAsync(items).AnyContext();
+        }
+        catch
+        {
+            // A provider can treat an empty collection as a flush.
+            await InvalidateAfterDistributedFailureAsync(items is { Length: > 0 } ? items : null).AnyContext();
+            throw;
+        }
+
+        // A provider that removed entries for an empty collection treated it as a flush.
+        string[]? localKeys = items is { Length: 0 } && removed > 0 ? null : items;
+        _fence.Invalidate(localKeys);
+        await _localCache.RemoveAllAsync(localKeys).AnyContext();
 
         // Only notify other nodes if keys were actually removed from distributed cache.
         if (removed > 0)
-            await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, FlushAll = flushAll, Keys = items }).AnyContext();
+            await PublishInvalidationAsync(items).AnyContext();
 
         return removed;
     }
@@ -164,12 +191,22 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
     {
         await EnsureSubscribedAsync().AnyContext();
 
-        int removed = await _distributedCache.RemoveByPrefixAsync(prefix).AnyContext();
-        await _localCache.RemoveByPrefixAsync(prefix).AnyContext();
+        int removed;
+        try
+        {
+            removed = await _distributedCache.RemoveByPrefixAsync(prefix).AnyContext();
+        }
+        catch
+        {
+            await InvalidatePrefixAfterDistributedFailureAsync(prefix).AnyContext();
+            throw;
+        }
+
+        await InvalidateLocalPrefixAsync(prefix).AnyContext();
 
         // Only notify other nodes if keys were actually removed from distributed cache.
         if (removed > 0)
-            await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [$"{prefix}*"] }).AnyContext();
+            await PublishInvalidationAsync(prefix: prefix).AnyContext();
 
         return removed;
     }
@@ -189,17 +226,8 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         }
 
         _logger.LogTrace("Local cache miss: {Key}", key);
-        cacheValue = await _distributedCache.GetAsync<T>(key).AnyContext();
-        if (cacheValue.HasValue)
-        {
-            var expiration = await _distributedCache.GetExpirationAsync(key).AnyContext();
-            _logger.LogTrace("Setting Local cache key: {Key} with expiration: {Expiration}", key, expiration);
-
-            await _localCache.SetAsync(key, cacheValue.Value, expiration).AnyContext();
-            return cacheValue;
-        }
-
-        return cacheValue.HasValue ? cacheValue : CacheValue<T>.NoValue;
+        return await ReadThroughAsync<T>(key, static (cache, k) => cache.GetAsync<T>(k),
+            static (cache, k, entry) => cache.SetAsync(k, entry.Value, entry.Expiration)).AnyContext();
     }
 
     public async Task<IDictionary<string, CacheValue<T>>> GetAllAsync<T>(IEnumerable<string> keys)
@@ -214,8 +242,7 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         var localValues = await _localCache.GetAllAsync<T>(keysCollection).AnyContext();
 
-        // Collect keys that weren't found in local cache.
-        var missedKeys = new List<string>(keysCollection.Count);
+        Dictionary<string, LocalCacheFence.Ticket>? misses = null;
         foreach (var kvp in localValues)
         {
             if (kvp.Value.HasValue)
@@ -225,17 +252,19 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             else
             {
                 _logger.LogTrace("Local cache miss: {Key}", kvp.Key);
-                missedKeys.Add(kvp.Key);
+                misses ??= new Dictionary<string, LocalCacheFence.Ticket>(StringComparer.Ordinal);
+                misses.Add(kvp.Key, _fence.BeginRead(kvp.Key));
             }
         }
-        Interlocked.Add(ref _localCacheHits, keysCollection.Count - missedKeys.Count);
+
+        Interlocked.Add(ref _localCacheHits, localValues.Count - (misses?.Count ?? 0));
 
         // All keys found in local cache.
-        if (missedKeys.Count is 0)
+        if (misses is null)
             return localValues;
 
         var result = new Dictionary<string, CacheValue<T>>(localValues);
-        var distributedResults = await _distributedCache.GetAllAsync<T>(missedKeys).AnyContext();
+        var distributedResults = await _distributedCache.GetAllAsync<T>(misses.Keys).AnyContext();
 
         // Get all expirations in a single bulk operation.
         var keysWithValues = distributedResults.Where(kvp => kvp.Value.HasValue).Select(kvp => kvp.Key).ToList();
@@ -246,12 +275,11 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         foreach (var kvp in distributedResults)
         {
             result[kvp.Key] = kvp.Value;
-            if (!kvp.Value.HasValue)
+            if (!kvp.Value.HasValue || !expirations.TryGetValue(kvp.Key, out var expiration) || !misses.TryGetValue(kvp.Key, out var ticket))
                 continue;
 
-            var expiration = expirations.TryGetValue(kvp.Key, out var exp) ? exp : null;
-            _logger.LogTrace("Setting Local cache key: {Key} with expiration: {Expiration}", kvp.Key, expiration);
-            await _localCache.SetAsync(kvp.Key, kvp.Value.Value, expiration).AnyContext();
+            LogLocalCacheFill(ticket, kvp.Key, expiration);
+            await UpdateLocalValueAsync(ticket, kvp.Key, kvp.Value.Value, expiration).AnyContext();
         }
 
         return result.AsReadOnly();
@@ -265,14 +293,21 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         if (expiresIn < CacheClientExtensions.MinimumExpiration)
         {
-            await RemoveAsync(key).AnyContext();
-            return false;
+            // Below the TTL floor the provider removes any existing key and returns false without saying whether one existed.
+            // Forward the add so provider behavior such as ItemExpired is kept, then always tell peers.
+            bool expiredAdd = await WriteDistributedAsync(key, (key, value, expiresIn), static (c, s) => c.AddAsync(s.key, s.value, s.expiresIn)).AnyContext();
+            await InvalidateLocalAsync(key).AnyContext();
+            await PublishInvalidationAsync([key]).AnyContext();
+            return expiredAdd;
         }
 
         _logger.LogTrace("Adding key {Key} to local cache with expiration: {Expiration}", key, expiresIn);
-        bool added = await _distributedCache.AddAsync(key, value, expiresIn).AnyContext();
+        using var ticket = _fence.BeginWrite(key);
+        bool added = await WriteDistributedAsync(key, (key, value, expiresIn), static (c, s) => c.AddAsync(s.key, s.value, s.expiresIn)).AnyContext();
         if (added)
-            await _localCache.SetAsync(key, value, expiresIn).AnyContext();
+        {
+            await UpdateLocalValueAsync(ticket, key, value, expiresIn, notify: false).AnyContext();
+        }
 
         return added;
     }
@@ -290,18 +325,9 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         }
 
         _logger.LogTrace("Setting key {Key} with expiration: {Expiration}", key, expiresIn);
-        bool updated = await _distributedCache.SetAsync(key, value, expiresIn).AnyContext();
-        if (updated)
-        {
-            await _localCache.SetAsync(key, value, expiresIn).AnyContext();
-        }
-        else
-        {
-            // Remove from local cache when set fails (e.g., past expiration removes the key)
-            await _localCache.RemoveAsync(key).AnyContext();
-        }
-
-        await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
+        using var ticket = _fence.BeginWrite(key);
+        bool updated = await WriteDistributedAsync(key, (key, value, expiresIn), static (c, s) => c.SetAsync(s.key, s.value, s.expiresIn)).AnyContext();
+        await UpdateLocalValueAsync(ticket, key, value, expiresIn, storeLocally: updated).AnyContext();
 
         return updated;
     }
@@ -312,30 +338,18 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         await EnsureSubscribedAsync().AnyContext();
 
-        if (values.Count is 0)
+        var (batch, keys) = SnapshotBatch(values);
+        if (keys.Length is 0)
             return 0;
 
         if (expiresIn < CacheClientExtensions.MinimumExpiration)
         {
-            await RemoveAllAsync(values.Keys).AnyContext();
+            await RemoveAllAsync(keys).AnyContext();
             return 0;
         }
 
-        _logger.LogTrace("Setting keys {Keys} with expiration: {Expiration}", values.Keys, expiresIn);
-        int setCount = await _distributedCache.SetAllAsync(values, expiresIn).AnyContext();
-        if (setCount == values.Count)
-        {
-            await _localCache.SetAllAsync(values, expiresIn).AnyContext();
-        }
-        else
-        {
-            // Remove all keys from local cache when set fails or partially succeeds.
-            // We don't know which specific keys succeeded, so remove all to force re-fetch.
-            await _localCache.RemoveAllAsync(values.Keys).AnyContext();
-        }
-
-        await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = values.Keys.ToArray() }).AnyContext();
-        return setCount;
+        _logger.LogTrace("Setting keys {Keys} with expiration: {Expiration}", keys, expiresIn);
+        return await WriteBatchAsync(keys, cache => cache.SetAllAsync(batch, expiresIn)).AnyContext();
     }
 
     public async Task<bool> ReplaceAsync<T>(string key, T value, TimeSpan? expiresIn = null)
@@ -350,18 +364,9 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             return false;
         }
 
-        bool replaced = await _distributedCache.ReplaceAsync(key, value, expiresIn).AnyContext();
-        if (replaced)
-        {
-            await _localCache.SetAsync(key, value, expiresIn).AnyContext();
-        }
-        else
-        {
-            // Remove from local cache when replace fails (e.g., past expiration removes the key)
-            await _localCache.RemoveAsync(key).AnyContext();
-        }
-
-        await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
+        using var ticket = _fence.BeginWrite(key);
+        bool replaced = await WriteDistributedAsync(key, (key, value, expiresIn), static (c, s) => c.ReplaceAsync(s.key, s.value, s.expiresIn)).AnyContext();
+        await UpdateLocalValueAsync(ticket, key, value, expiresIn, storeLocally: replaced).AnyContext();
         return replaced;
     }
 
@@ -377,20 +382,10 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             return false;
         }
 
-        bool replaced = await _distributedCache.ReplaceIfEqualAsync(key, value, expected, expiresIn).AnyContext();
-        if (replaced)
-        {
-            // Use SetAsync instead of ReplaceIfEqualAsync for local cache because we know the
-            // distributed cache now has this exact value, and we need local cache to be in sync.
-            await _localCache.SetAsync(key, value, expiresIn).AnyContext();
-        }
-        else
-        {
-            // Remove from local cache when replace fails (e.g., past expiration removes the key)
-            await _localCache.RemoveAsync(key).AnyContext();
-        }
-
-        await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
+        using var ticket = _fence.BeginWrite(key);
+        bool replaced = await WriteDistributedAsync(key, (key, value, expected, expiresIn), static (c, s) => c.ReplaceIfEqualAsync(s.key, s.value, s.expected, s.expiresIn)).AnyContext();
+        // A successful compare-and-set establishes the new value even if L1 held a different one.
+        await UpdateLocalValueAsync(ticket, key, value, expiresIn, storeLocally: replaced).AnyContext();
         return replaced;
     }
 
@@ -406,23 +401,11 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             return 0;
         }
 
-        double newValue = await _distributedCache.IncrementAsync(key, amount, expiresIn).AnyContext();
-        if (newValue is 0)
-        {
-            // When the result is 0, we remove from local cache rather than caching the value.
-            // This handles the edge case where 0 could indicate either a legitimate zero value
-            // or an error condition. Removing is conservative - the next read will fetch from
-            // distributed cache if the key exists there.
-            await _localCache.RemoveAsync(key).AnyContext();
-        }
-        else
-        {
-            // IncrementAsync with null expiration removes TTL (consistent with SetAsync),
-            // so we can safely cache the new value locally with the same expiration
-            await _localCache.SetAsync(key, newValue, expiresIn).AnyContext();
-        }
-
-        await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
+        using var ticket = _fence.BeginWrite(key);
+        double newValue = await WriteDistributedAsync(key, (key, amount, expiresIn), static (c, s) => c.IncrementAsync(s.key, s.amount, s.expiresIn)).AnyContext();
+        // Zero can also mean the increment failed. Evict it so the next read checks L2.
+        // A successful nonzero result uses the requested expiration, including null to remove its TTL.
+        await UpdateLocalValueAsync(ticket, key, newValue, expiresIn, storeLocally: newValue != 0).AnyContext();
         return newValue;
     }
 
@@ -438,23 +421,11 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             return 0;
         }
 
-        long newValue = await _distributedCache.IncrementAsync(key, amount, expiresIn).AnyContext();
-        if (newValue is 0)
-        {
-            // When the result is 0, we remove from local cache rather than caching the value.
-            // This handles the edge case where 0 could indicate either a legitimate zero value
-            // or an error condition. Removing is conservative - the next read will fetch from
-            // distributed cache if the key exists there.
-            await _localCache.RemoveAsync(key).AnyContext();
-        }
-        else
-        {
-            // IncrementAsync with null expiration removes TTL (consistent with SetAsync),
-            // so we can safely cache the new value locally with the same expiration
-            await _localCache.SetAsync(key, newValue, expiresIn).AnyContext();
-        }
-
-        await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
+        using var ticket = _fence.BeginWrite(key);
+        long newValue = await WriteDistributedAsync(key, (key, amount, expiresIn), static (c, s) => c.IncrementAsync(s.key, s.amount, s.expiresIn)).AnyContext();
+        // Zero can also mean the increment failed. Evict it so the next read checks L2.
+        // A successful nonzero result uses the requested expiration, including null to remove its TTL.
+        await UpdateLocalValueAsync(ticket, key, newValue, expiresIn, storeLocally: newValue != 0).AnyContext();
         return newValue;
     }
 
@@ -537,9 +508,22 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         await EnsureSubscribedAsync().AnyContext();
 
-        await _distributedCache.SetExpirationAsync(key, expiresIn).AnyContext();
-        await _localCache.SetExpirationAsync(key, expiresIn).AnyContext();
-        await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
+        using var ticket = _fence.BeginWrite(key);
+        try
+        {
+            await _distributedCache.SetExpirationAsync(key, expiresIn).AnyContext();
+        }
+        catch
+        {
+            await InvalidateAfterDistributedFailureAsync([key]).AnyContext();
+            throw;
+        }
+
+        await UpdateLocalAsync(ticket, key, expiresIn, static async (cache, k, expiration) =>
+        {
+            await cache.SetExpirationAsync(k, expiration).AnyContext();
+            return true;
+        }).AnyContext();
     }
 
     public async Task SetAllExpirationAsync(IDictionary<string, TimeSpan?> expirations)
@@ -548,12 +532,15 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         await EnsureSubscribedAsync().AnyContext();
 
-        if (expirations.Count is 0)
+        var (batch, keys) = SnapshotBatch(expirations);
+        if (keys.Length is 0)
             return;
 
-        await _distributedCache.SetAllExpirationAsync(expirations).AnyContext();
-        await _localCache.SetAllExpirationAsync(expirations).AnyContext();
-        await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = expirations.Keys.ToArray() }).AnyContext();
+        await WriteBatchAsync(keys, async cache =>
+        {
+            await cache.SetAllExpirationAsync(batch).AnyContext();
+            return keys.Length;
+        }).AnyContext();
     }
 
     public async Task<double> SetIfHigherAsync(string key, double value, TimeSpan? expiresIn = null)
@@ -568,21 +555,10 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             return 0;
         }
 
-        double difference = await _distributedCache.SetIfHigherAsync(key, value, expiresIn).AnyContext();
-
-        if (Math.Abs(difference) > double.Epsilon)
-        {
-            // Value was updated - we know the new value is exactly what we passed in
-            await _localCache.SetAsync(key, value, expiresIn).AnyContext();
-        }
-        else
-        {
-            // Value was not updated (existing value was higher or equal) - remove from local cache
-            // since we don't know what the actual current value is
-            await _localCache.RemoveAsync(key).AnyContext();
-        }
-
-        await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
+        using var ticket = _fence.BeginWrite(key);
+        double difference = await WriteDistributedAsync(key, (key, value, expiresIn), static (c, s) => c.SetIfHigherAsync(s.key, s.value, s.expiresIn)).AnyContext();
+        // An unchanged result does not tell us which value is stored in L2.
+        await UpdateLocalValueAsync(ticket, key, value, expiresIn, storeLocally: Math.Abs(difference) > double.Epsilon).AnyContext();
         return difference;
     }
 
@@ -598,21 +574,10 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             return 0;
         }
 
-        long difference = await _distributedCache.SetIfHigherAsync(key, value, expiresIn).AnyContext();
-
-        if (difference != 0)
-        {
-            // Value was updated - we know the new value is exactly what we passed in
-            await _localCache.SetAsync(key, value, expiresIn).AnyContext();
-        }
-        else
-        {
-            // Value was not updated (existing value was higher or equal) - remove from local cache
-            // since we don't know what the actual current value is
-            await _localCache.RemoveAsync(key).AnyContext();
-        }
-
-        await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
+        using var ticket = _fence.BeginWrite(key);
+        long difference = await WriteDistributedAsync(key, (key, value, expiresIn), static (c, s) => c.SetIfHigherAsync(s.key, s.value, s.expiresIn)).AnyContext();
+        // An unchanged result does not tell us which value is stored in L2.
+        await UpdateLocalValueAsync(ticket, key, value, expiresIn, storeLocally: difference != 0).AnyContext();
         return difference;
     }
 
@@ -628,21 +593,10 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             return 0;
         }
 
-        double difference = await _distributedCache.SetIfLowerAsync(key, value, expiresIn).AnyContext();
-
-        if (Math.Abs(difference) > double.Epsilon)
-        {
-            // Value was updated - we know the new value is exactly what we passed in
-            await _localCache.SetAsync(key, value, expiresIn).AnyContext();
-        }
-        else
-        {
-            // Value was not updated (existing value was lower or equal) - remove from local cache
-            // since we don't know what the actual current value is
-            await _localCache.RemoveAsync(key).AnyContext();
-        }
-
-        await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
+        using var ticket = _fence.BeginWrite(key);
+        double difference = await WriteDistributedAsync(key, (key, value, expiresIn), static (c, s) => c.SetIfLowerAsync(s.key, s.value, s.expiresIn)).AnyContext();
+        // An unchanged result does not tell us which value is stored in L2.
+        await UpdateLocalValueAsync(ticket, key, value, expiresIn, storeLocally: Math.Abs(difference) > double.Epsilon).AnyContext();
         return difference;
     }
 
@@ -658,21 +612,10 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
             return 0;
         }
 
-        long difference = await _distributedCache.SetIfLowerAsync(key, value, expiresIn).AnyContext();
-
-        if (difference != 0)
-        {
-            // Value was updated - we know the new value is exactly what we passed in
-            await _localCache.SetAsync(key, value, expiresIn).AnyContext();
-        }
-        else
-        {
-            // Value was not updated (existing value was lower or equal) - remove from local cache
-            // since we don't know what the actual current value is
-            await _localCache.RemoveAsync(key).AnyContext();
-        }
-
-        await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
+        using var ticket = _fence.BeginWrite(key);
+        long difference = await WriteDistributedAsync(key, (key, value, expiresIn), static (c, s) => c.SetIfLowerAsync(s.key, s.value, s.expiresIn)).AnyContext();
+        // An unchanged result does not tell us which value is stored in L2.
+        await UpdateLocalValueAsync(ticket, key, value, expiresIn, storeLocally: difference != 0).AnyContext();
         return difference;
     }
 
@@ -683,39 +626,15 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         await EnsureSubscribedAsync().AnyContext();
 
-        // Handle string specially to avoid treating it as IEnumerable<char>
-        if (values is string stringValue)
-        {
-            long added = await _distributedCache.ListAddAsync(key, stringValue, expiresIn).AnyContext();
-            if (added == 1)
-            {
-                // String added successfully - update local cache
-                await _localCache.ListAddAsync(key, stringValue, expiresIn).AnyContext();
-            }
-            else
-            {
-                // Failed - remove to force re-fetch
-                await _localCache.RemoveAsync(key).AnyContext();
-            }
-
-            await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
-            return added;
-        }
-
-        var items = values.ToArray();
-        long addedCount = await _distributedCache.ListAddAsync(key, items, expiresIn).AnyContext();
-        if (addedCount == items.Length)
-        {
-            // All items added successfully - update local cache
-            await _localCache.ListAddAsync(key, items, expiresIn).AnyContext();
-        }
-        else
-        {
-            // Partial success - remove to force re-fetch
-            await _localCache.RemoveAsync(key).AnyContext();
-        }
-
-        await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
+        var (items, expectedCount) = MaterializeListValues(values);
+        using var ticket = _fence.BeginWrite(key);
+        // A cold writer can seed a complete local list only if the distributed key was also missing.
+        bool hasLocalEntry = await _localCache.ExistsAsync(key).AnyContext();
+        bool canUpdate = hasLocalEntry || (ticket.IsCurrent && await TryGetDistributedKeyExistenceAsync(key).AnyContext() is false);
+        long addedCount = await WriteDistributedAsync(key, (key, items, expiresIn), static (c, s) => c.ListAddAsync(s.key, s.items, s.expiresIn)).AnyContext();
+        await UpdateLocalAsync(ticket, key, (items, expectedCount, expiresIn, requireExistingList: hasLocalEntry),
+            static async (cache, k, state) => await cache.ListAddAsync(k, state.items, state.expiresIn, state.requireExistingList).AnyContext() == state.expectedCount,
+            canUpdate: canUpdate && addedCount == expectedCount).AnyContext();
         return addedCount;
     }
 
@@ -726,45 +645,12 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
 
         await EnsureSubscribedAsync().AnyContext();
 
-        // Handle string specially to avoid treating it as IEnumerable<char>
-        if (values is string stringValue)
-        {
-            long removed = await _distributedCache.ListRemoveAsync(key, stringValue).AnyContext();
-            if (removed == 1)
-            {
-                // String removed successfully - update local cache
-                await _localCache.ListRemoveAsync(key, stringValue).AnyContext();
-            }
-            else
-            {
-                // Failed - remove to force re-fetch
-                await _localCache.RemoveAsync(key).AnyContext();
-            }
-
-            // Only notify other nodes if the item was actually removed from distributed cache.
-            if (removed > 0)
-                await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
-
-            return removed;
-        }
-
-        var items = values.ToArray();
-        long removedCount = await _distributedCache.ListRemoveAsync(key, items).AnyContext();
-        if (removedCount == items.Length)
-        {
-            // All items removed successfully - update local cache.
-            await _localCache.ListRemoveAsync(key, items).AnyContext();
-        }
-        else
-        {
-            // Partial success - remove to force re-fetch
-            await _localCache.RemoveAsync(key).AnyContext();
-        }
-
-        // Only notify other nodes if items were actually removed from distributed cache.
-        if (removedCount > 0)
-            await _messageBus.PublishAsync(new InvalidateCache { CacheId = _cacheId, Keys = [key] }).AnyContext();
-
+        var (items, expectedCount) = MaterializeListValues(values);
+        using var ticket = _fence.BeginWrite(key);
+        long removedCount = await WriteDistributedAsync(key, (key, items), static (c, s) => c.ListRemoveAsync(s.key, s.items)).AnyContext();
+        await UpdateLocalAsync(ticket, key, (items, expectedCount),
+            static async (cache, k, state) => await cache.ListRemoveAsync(k, state.items).AnyContext() == state.expectedCount,
+            canUpdate: removedCount == expectedCount, notify: removedCount > 0).AnyContext();
         return removedCount;
     }
 
@@ -786,16 +672,297 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         }
 
         _logger.LogTrace("Local cache miss: {Key}", key);
-        cacheValue = await _distributedCache.GetListAsync<T>(key, page, pageSize).AnyContext();
-        if (cacheValue.HasValue)
-        {
-            var expiration = await _distributedCache.GetExpirationAsync(key).AnyContext();
-            _logger.LogTrace("Setting Local cache key: {Key} with expiration: {Expiration}", key, expiration);
+        if (page.HasValue)
+            return await _distributedCache.GetListAsync<T>(key, page, pageSize).AnyContext();
 
-            await _localCache.ListAddAsync(key, cacheValue.Value, expiration).AnyContext();
+        return await ReadThroughAsync<ICollection<T>>(key, static (cache, k) => cache.GetListAsync<T>(k),
+            static async (cache, k, entry) => await cache.ListAddAsync(k, entry.Value, entry.Expiration).AnyContext() == entry.Value.Count).AnyContext();
+    }
+
+    private async Task<CacheValue<T>> ReadThroughAsync<T>(string key, Func<ICacheClient, string, Task<CacheValue<T>>> read,
+        Func<InMemoryCacheClient, string, (T Value, TimeSpan? Expiration), Task<bool>> store)
+    {
+        var ticket = _fence.BeginRead(key);
+        var result = await ReadAndStoreAsync(ticket).AnyContext();
+        if (!result.HasValue || ticket.IsCurrent || await _localCache.ExistsAsync(key).AnyContext())
+            return result;
+
+        // A delayed peer notification can invalidate a read even when L2 already returned the new value.
+        // Fetch once more to warm L1 without reinstalling a snapshot that may have been invalidated.
+        var retry = _fence.BeginRead(key);
+        if (!retry.IsCurrent)
+            return result;
+
+        try
+        {
+            await ReadAndStoreAsync(retry).AnyContext();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Unable to refresh {Key} after an overlapping cache invalidation", key);
         }
 
-        return cacheValue;
+        return result;
+
+        async Task<CacheValue<T>> ReadAndStoreAsync(LocalCacheFence.Ticket observation)
+        {
+            var value = await read(_distributedCache, key).AnyContext();
+            if (value.HasValue && observation.IsCurrent)
+            {
+                TimeSpan? expiration;
+                try
+                {
+                    expiration = await _distributedCache.GetExpirationAsync(key).AnyContext();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Unable to get the expiration of {Key}, skipping the local update", key);
+                    return value;
+                }
+
+                // A null TTL can also mean the key expired after the value was read.
+                if (expiration.HasValue || await TryGetDistributedKeyExistenceAsync(key).AnyContext() is true)
+                {
+                    LogLocalCacheFill(observation, key, expiration);
+                    await UpdateLocalAsync(observation, key, (value.Value, expiration), store).AnyContext();
+                }
+            }
+
+            return value;
+        }
+    }
+
+    private void LogLocalCacheFill(LocalCacheFence.Ticket ticket, string key, TimeSpan? expiration)
+    {
+        if (_logger.IsEnabled(LogLevel.Trace) && ticket.IsCurrent)
+            _logger.LogTrace("Setting Local cache key: {Key} with expiration: {Expiration}", key, expiration);
+    }
+
+    private async ValueTask<bool?> TryGetDistributedKeyExistenceAsync(string key)
+    {
+        try
+        {
+            return await _distributedCache.ExistsAsync(key).AnyContext();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Unable to check whether {Key} exists in the distributed cache, skipping the local update", key);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Stores a value learned from the distributed cache, or evicts the key if the ticket no longer allows it.
+    /// </summary>
+    private Task UpdateLocalValueAsync<T>(LocalCacheFence.Ticket ticket, string key, T value, TimeSpan? expiresIn, bool storeLocally = true, bool notify = true)
+    {
+        return UpdateLocalAsync(ticket, key, (value, expiresIn), static (cache, k, state) =>
+            cache.SetAsync(k, state.value, state.expiresIn), canUpdate: storeLocally, notify: notify);
+    }
+
+    /// <summary>
+    /// Applies a local update when the ticket is current, then evicts the key if the update was rejected or the key
+    /// was invalidated while it ran. A committed write still notifies peers if the local update fails.
+    /// </summary>
+    private async Task UpdateLocalAsync<TState>(LocalCacheFence.Ticket ticket, string key, TState state,
+        Func<InMemoryCacheClient, string, TState, Task<bool>> update, bool canUpdate = true, bool notify = true)
+    {
+        bool notifyPeers = notify && !ticket.IsRead;
+        try
+        {
+            bool stored = false;
+            if (canUpdate && ticket.IsCurrent)
+                stored = await update(_localCache, key, state).AnyContext();
+            else if (ticket.IsRead)
+                return;
+
+            if (!stored || !ticket.IsCurrent)
+                await _localCache.RemoveAsync(key).AnyContext();
+        }
+        catch (Exception ex)
+        {
+            await InvalidateAfterFailureAsync([key], notifyPeers).AnyContext();
+            if (!ticket.IsRead)
+                throw;
+
+            _logger.LogWarning(ex, "Unable to store {Key} in the local cache after a distributed read", key);
+        }
+
+        if (notifyPeers)
+            await PublishInvalidationAsync([key]).AnyContext();
+    }
+
+    private async Task<int> WriteBatchAsync(string[] keys, Func<ICacheClient, Task<int>> write)
+    {
+        int count;
+        using (var tickets = _fence.BeginWrites(keys))
+        {
+            try
+            {
+                count = await write(_distributedCache).AnyContext();
+                int localCount = 0;
+                if (count == keys.Length && tickets.AreAllCurrent())
+                    localCount = await write(_localCache).AnyContext();
+
+                if (localCount != keys.Length)
+                {
+                    await _localCache.RemoveAllAsync(keys).AnyContext();
+                }
+                else
+                {
+                    foreach (string key in keys)
+                    {
+                        if (!tickets.IsCurrent(key))
+                            await _localCache.RemoveAsync(key).AnyContext();
+                    }
+                }
+            }
+            catch
+            {
+                // Either cache can commit some keys before throwing. The result doesn't identify them.
+                await InvalidateAfterFailureAsync(keys, notify: true).AnyContext();
+                throw;
+            }
+        }
+
+        await PublishInvalidationAsync(keys).AnyContext();
+        return count;
+    }
+
+    /// <summary>
+    /// Invalidates in-flight local updates for the key, then removes it from the local cache.
+    /// </summary>
+    private Task<bool> InvalidateLocalAsync(string key)
+    {
+        _fence.Invalidate(key);
+        return _localCache.RemoveAsync(key);
+    }
+
+    private Task<int> InvalidateLocalPrefixAsync(string prefix)
+    {
+        // The fence stores hash slots without key names, so a prefix must invalidate every in-flight ticket.
+        // The local cache still removes only matching entries.
+        _fence.InvalidateAll();
+        return _localCache.RemoveByPrefixAsync(prefix);
+    }
+
+    /// <summary>
+    /// Runs a single-key distributed write once. The provider can commit before it throws, so a failure evicts the
+    /// key locally and notifies peers before the original exception propagates. The pooled builder keeps the success
+    /// path from allocating when the provider completes asynchronously.
+    /// </summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<TResult> WriteDistributedAsync<TState, TResult>(string key, TState state, Func<ICacheClient, TState, Task<TResult>> write)
+    {
+        try
+        {
+            return await write(_distributedCache, state).AnyContext();
+        }
+        catch
+        {
+            await InvalidateAfterDistributedFailureAsync([key]).AnyContext();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Evicts the keys, or every local entry when <paramref name="keys"/> is null, after a distributed write whose
+    /// outcome is unknown. Local and publish failures are logged so the caller receives the provider's exception.
+    /// </summary>
+    private async Task InvalidateAfterDistributedFailureAsync(string[]? keys)
+    {
+        _fence.Invalidate(keys);
+        if (keys is not null)
+        {
+            await InvalidateAfterFailureAsync(keys, notify: true).AnyContext();
+            return;
+        }
+
+        try
+        {
+            await _localCache.RemoveAllAsync().AnyContext();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error clearing the local cache after a failed distributed removal: {Message}", ex.Message);
+        }
+
+        await TryPublishInvalidationAsync(null).AnyContext();
+    }
+
+    private async Task InvalidatePrefixAfterDistributedFailureAsync(string prefix)
+    {
+        try
+        {
+            await InvalidateLocalPrefixAsync(prefix).AnyContext();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error removing prefix {Prefix} from the local cache after a failed distributed removal: {Message}", prefix, ex.Message);
+        }
+
+        await TryPublishInvalidationAsync(prefix: prefix).AnyContext();
+    }
+
+    internal static string[] GetBatchKeys(IEnumerable<string> keys)
+    {
+        string[] items = keys.ToArray();
+        foreach (string key in items)
+            ArgumentException.ThrowIfNullOrEmpty(key, nameof(keys));
+
+        return items;
+    }
+
+    internal static (Dictionary<string, T> Batch, string[] Keys) SnapshotBatch<T>(IDictionary<string, T> entries)
+    {
+        var batch = new Dictionary<string, T>(entries, StringComparer.Ordinal);
+        return (batch, GetBatchKeys(batch.Keys));
+    }
+
+    private async Task InvalidateAfterFailureAsync(string[] keys, bool notify)
+    {
+        foreach (string key in keys)
+        {
+            try
+            {
+                await _localCache.RemoveAsync(key).AnyContext();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error removing {Key} from the local cache after a failed update: {Message}", key, ex.Message);
+            }
+        }
+
+        if (notify)
+            await TryPublishInvalidationAsync(keys).AnyContext();
+    }
+
+    private async Task TryPublishInvalidationAsync(string[]? keys = null, string? prefix = null)
+    {
+        try
+        {
+            await PublishInvalidationAsync(keys, prefix).AnyContext();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error publishing cache invalidation after a failed cache update: {Message}", ex.Message);
+        }
+    }
+
+    private Task PublishInvalidationAsync(string[]? keys = null, string? prefix = null) =>
+        _messageBus.PublishAsync(InvalidateCache.Create(_cacheId, keys, prefix));
+
+    /// <summary>
+    /// A string binds <typeparamref name="T"/> to <see cref="char"/> but is one list member. It is passed through
+    /// unchanged, as providers store it as a single value.
+    /// </summary>
+    private static (IEnumerable<T> Items, int Count) MaterializeListValues<T>(IEnumerable<T> values) where T : notnull
+    {
+        if (values is string)
+            return (values, 1);
+
+        var items = values.ToArray();
+        return (items, items.Length);
     }
 
     public virtual void Dispose()
@@ -815,5 +982,44 @@ public class HybridCacheClient : IHybridCacheClient, IHaveTimeProvider, IHaveLog
         public string[]? Keys { get; set; }
         public bool FlushAll { get; set; }
         public bool Expired { get; set; }
+
+        /// <summary>
+        /// Literal prefixes to invalidate in addition to the exact entries in <see cref="Keys"/>.
+        /// An empty array makes every key literal. When omitted, a trailing asterisk in a non-expiration
+        /// message marks a prefix for compatibility with older senders.
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string[]? Prefixes { get; set; }
+
+        /// <summary>Omits an absent prefix list when writing with Json.NET or Utf8Json.</summary>
+        [EditorBrowsable(EditorBrowsableState.Never)]
+        public bool ShouldSerializePrefixes() => Prefixes is not null;
+
+        /// <summary>
+        /// Evicts each of <paramref name="keys"/>, every entry starting with <paramref name="prefix"/>, or everything when
+        /// both are null or empty, as in <see cref="ICacheClient.RemoveAllAsync"/> and <see cref="ICacheClient.RemoveByPrefixAsync"/>.
+        /// A prefix also sets <see cref="FlushAll"/>, so older readers that ignore <see cref="Prefixes"/> flush instead.
+        /// An empty <see cref="Prefixes"/> keeps keys ending in an asterisk literal on updated readers.
+        /// </summary>
+        internal static InvalidateCache Create(string cacheId, string[]? keys = null, string? prefix = null)
+        {
+            if (keys is not null && prefix is not null)
+                throw new ArgumentException("Pass keys or a prefix, not both.", nameof(prefix));
+
+            // Older readers ignore Prefixes and would see an empty message, so FlushAll makes them clear everything
+            // instead of keeping stale entries. Updated readers ignore FlushAll when Prefixes is present.
+            if (!String.IsNullOrEmpty(prefix))
+                return new InvalidateCache { CacheId = cacheId, FlushAll = true, Prefixes = [prefix] };
+
+            return new InvalidateCache
+            {
+                CacheId = cacheId,
+                Keys = keys,
+                FlushAll = keys is not { Length: > 0 },
+                // Without Prefixes, readers treat a trailing asterisk as a prefix. An empty list keeps such keys literal.
+                // Other keys read the same either way, so their message stays identical to what older versions send.
+                Prefixes = keys is not null && Array.Exists(keys, static key => key.EndsWith('*')) ? [] : null
+            };
+        }
     }
 }

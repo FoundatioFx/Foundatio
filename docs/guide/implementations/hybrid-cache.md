@@ -45,7 +45,7 @@ dotnet add package Foundatio.Redis
 
 1. Check local in-memory cache first (zero network latency)
 2. On miss, check distributed cache (Redis, etc.)
-3. If found in distributed cache, store in local cache for future requests
+3. If found in distributed cache, store in local cache for future requests, unless an overlapping write or invalidation made the result stale. Paged list reads are never stored locally
 4. Return value to caller
 
 ### Write Flow
@@ -91,22 +91,30 @@ dotnet add package Foundatio.Redis
 ```
 
 1. Write to distributed cache first (L2 is the source of truth)
-2. Only update local cache (L1) if distributed write succeeds
+2. Only update local cache (L1) if distributed write succeeds and no overlapping operation on the key is still in flight; otherwise evict the key from L1
 3. Publish invalidation message via message bus
 4. **Other instances** receive message and clear **only the affected keys** from their local cache
 5. Current instance ignores its own invalidation messages (filtered by `CacheId`)
 
 ### Key-Specific Invalidation
 
-Invalidation is **surgical** - only the affected keys are cleared on other instances, not the entire cache:
+A hybrid writer tells peers which local entries to evict.
 
 | Operation | Invalidation Scope |
 |-----------|-------------------|
 | `SetAsync("user:123", ...)` | Clears `user:123` on other instances |
+| `SetAsync("*", ...)` | Clears the single key `*` on updated peers |
 | `SetAllAsync(dict)` | Clears all specified keys |
 | `RemoveAsync("user:123")` | Clears `user:123` on other instances |
-| `RemoveByPrefixAsync("user:")` | Clears `user:*` pattern on other instances |
+| `RemoveByPrefixAsync("user:")` | Clears every key starting with `user:` |
+| `RemoveByPrefixAsync("*")` | Clears every key starting with a literal asterisk |
 | `RemoveAllAsync()` (no keys) | Clears **entire** local cache on all instances |
+
+Bulk writes take one snapshot of the supplied dictionary. The provider and the peer notification use those same entries even if the caller changes the dictionary while the write is pending.
+
+`HybridCacheClient.InvalidateCache` has an optional `Prefixes` array. When present, peers evict each entry in `Keys` literally and each group named in `Prefixes` by prefix, and `FlushAll` is ignored. An empty array means every key is literal. When the field is absent or null, `FlushAll` clears everything and a trailing `*` in `Keys` marks a prefix. A message with no keys and no prefixes clears everything. Expiration notifications always expire only the literal entries in `Keys`.
+
+**Rolling upgrades and rollbacks.** Older readers ignore `Prefixes`. A prefix removal also sets `FlushAll`, so an older reader clears its whole local cache instead of missing the removal. For a literal key ending in `*`, an older reader evicts the broader prefix. Both over-evict, and the entries reload from the distributed cache on the next read. Messages from older writers still use the trailing-`*` rule. A reader whose serializer is configured to reject unknown members drops any message that carries `Prefixes`, so its affected local entries stay stale until they expire.
 
 ### Smart Cache Invalidation
 
@@ -150,8 +158,20 @@ This architecture is similar to Microsoft's `HybridCache` (.NET 9+) and other di
 
 This ensures that:
 - L2 is always the **source of truth**
-- L1 never contains data that doesn't exist in L2
-- Failed distributed writes don't leave stale data in local cache
+- An operation that overlaps a write or invalidation on the same client never leaves an older value in L1; the key is evicted instead
+
+If a distributed write throws, its outcome may be unknown. The hybrid client evicts the affected local entries and attempts to notify peers before rethrowing the provider error. The hybrid-aware client sends the same notification. Neither client retries the write. Once a peer receives the notification, its next read reloads from L2.
+
+This favors correctness over availability. During an L2 outage, a failed write evicts the key, so later reads of that key go to L2 and fail instead of returning an L1 value that may be stale. The provider error also reaches the caller only after the invalidation publish completes or fails under the message bus resilience policy, so a write fails more slowly when the bus is also unavailable.
+
+Other clients can serve an existing local value until their invalidation arrives. A missed notification, a write that commits after a client has already refilled, or a read routed to a lagging replica can leave an old value in L1. Set a finite TTL when that window must be bounded. For a read that must observe writes already committed on the primary, use the distributed cache directly with primary reads.
+
+::: info Consistency trade-offs
+- **Cold reads with a null TTL** check whether the key still exists before filling L1. If a writer changes L2 directly between the value, TTL and existence reads, L1 can cache the previous value with the wrong expiration. Use a hybrid or hybrid-aware client for writes that should invalidate L1.
+- **An invalidation from another instance during a cold read** discards that read's local fill. The client returns the value it read and reads L2 once more to fill L1, so later reads can be served locally. It retries only once and skips the retry while a write on the key is in flight.
+- **In-flight operations are tracked in 4,096 hash slots per client.** Keys that share a slot, and any prefix removal or flush, can skip a local fill and cause an extra L2 read later. They never leave a stale entry.
+- **A read that finishes as a write lands on the same client** can briefly store its older value before evicting it.
+:::
 
 ::: info TTL Skew Between L1 and L2
 When setting expiration times, there is a small timing skew between L1 and L2:
@@ -227,6 +247,8 @@ This approach ensures consistency even when:
 - Conditional operations have partial success (e.g., list operations)
 - Multiple instances are writing concurrently
 - Operations fail due to past expiration
+
+A cold `ListAddAsync` only seeds L1 when L2 confirms the list didn't exist before the add, so L1 never holds a list with only the new members. If a bulk set or expiration change throws after a partial commit, the client evicts the requested keys and notifies other instances before rethrowing.
 
 ### Edge Cases with Zero Values
 
