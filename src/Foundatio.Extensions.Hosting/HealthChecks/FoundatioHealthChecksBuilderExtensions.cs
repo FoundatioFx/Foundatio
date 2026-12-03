@@ -125,7 +125,8 @@ public static class FoundatioHealthChecksBuilderExtensions
     /// <see cref="AddFoundatioCronJob(IHealthChecksBuilder, string, TimeSpan, string?, HealthStatus?, IEnumerable{string}?)"/>
     /// does for the schedule named <see cref="JobNames.Of{TJob}"/>: the one <c>AddCronJob&lt;TJob&gt;</c> registers without
     /// a <see cref="CronJobOptions.Name"/>. A legacy job's schedule can be given as <c>TJob</c> or <c>LegacyJob&lt;TJob&gt;</c>,
-    /// and a schedule of job arguments as their type.
+    /// and a schedule of job arguments (<c>AddCronJob(cronExpression, arguments)</c>) as their type or the
+    /// <see cref="IJobHandler{TArgs}"/> class that handles them.
     /// </summary>
     /// <param name="builder">The health checks builder.</param>
     /// <param name="succeededWithin">How recent an occurrence that succeeded must be.</param>

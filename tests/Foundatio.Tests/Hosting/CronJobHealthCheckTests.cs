@@ -348,6 +348,45 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
     }
 
     /// <summary>
+    /// API13-3: a job with arguments is named after its arguments type, so the handler class passed to <c>AddJob</c>
+    /// names the job, and the schedule, of the arguments it handles.
+    /// </summary>
+    [Fact]
+    public async Task AddFoundatioCronJob_OfAHandlerOfArguments_ChecksTheScheduleOfItsArguments()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(Log);
+        services.AddSingleton(typeof(ILogger<>), typeof(Logger<>));
+        services.AddFoundatioJobs(j => j
+            .UseStore(_store)
+            .Configure(o => { o.TimeProvider = _time; o.ShutdownTimeout = TimeSpan.Zero; })
+            .AddJob<GenerateReportJob>()
+            .AddCronJob("*/5 * * * * *", new GenerateReport("pdf")));
+        services.AddHealthChecks().AddFoundatioCronJob<GenerateReportJob>(TimeSpan.FromSeconds(15), name: Check);
+        var provider = services.BuildServiceProvider();
+        _providers.Add(provider);
+        foreach (var service in provider.GetServices<IHostedService>())
+        {
+            await service.StartAsync(TestCancellationToken);
+            _hostedServices.Add(service);
+        }
+
+        Assert.Equal(JobNames.Of<GenerateReport>(), JobNames.Of<GenerateReportJob>());
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (await _store.CountAsync(JobState.Succeeded, JobNames.Of<GenerateReport>(), TestCancellationToken) < 1)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The report job did not succeed in time.");
+            await Task.Delay(10, TestCancellationToken);
+        }
+
+        Assert.Equal(HealthStatus.Healthy, (await CheckAsync(provider)).Status);
+        var ex = Assert.Throws<ArgumentException>(() => JobNames.Of<ReportsJob>());
+        Assert.Contains("GenerateReport", ex.Message);
+        Assert.Contains("SendReport", ex.Message);
+        Assert.Equal(JobNames.Of<SelfNamedJob>(), JobNaming.GetName(typeof(SelfNamedJob)));
+    }
+
+    /// <summary>
     /// RT13-4: a window not longer than the time between two occurrences reports the schedule overdue while it waits for
     /// the next one, every time: an hourly schedule checked over 30 minutes or an hour, a weekday schedule over a day, or
     /// a daily schedule over 24 hours where daylight saving time makes one day 25 hours long.
@@ -541,6 +580,28 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
     public sealed class LegacyCountJob : IJob
     {
         public Task<JobResult> RunAsync(CancellationToken cancellationToken = default) => Task.FromResult(JobResult.Success);
+    }
+
+    public sealed record GenerateReport(string Format);
+
+    public sealed record SendReport(string To);
+
+    public sealed class GenerateReportJob : IJobHandler<GenerateReport>
+    {
+        public Task HandleAsync(GenerateReport arguments, IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class ReportsJob : IJobHandler<GenerateReport>, IJobHandler<SendReport>
+    {
+        public Task HandleAsync(GenerateReport arguments, IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task HandleAsync(SendReport arguments, IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    /// <summary>Both a job without arguments, named after itself, and a handler of arguments.</summary>
+    public sealed class SelfNamedJob : IJobHandler, IJobHandler<SendReport>
+    {
+        public Task HandleAsync(IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task HandleAsync(SendReport arguments, IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     public sealed class UnscheduledJob : IJobHandler
