@@ -277,15 +277,17 @@ The host fails to start if you add a check without the matching `AddFoundatioMes
 
 A handler or job that throws is not a health problem: it is retried, then dead-lettered or failed. The data has an entry per message source (`queue:orders`, `subscription:orders/billing`), for the `worker` (with running jobs per job name) and for the `scheduler`. Pass `failureStatus: HealthStatus.Degraded` to report problems without failing the probe (do this if a liveness probe uses the checks), and `name` to rename a check. Your own code can read the same information from `MessagingStatus` and `JobsStatus`.
 
-These checks report what this process is doing. To know that a CRON schedule keeps succeeding, whichever instance runs it, add `AddFoundatioCronJob`. It reads the job store, so every instance reports the same, which a check that remembers when the job last ran in this process can't do once several instances share the schedule:
+These checks report what this process is doing. To know that a CRON schedule keeps succeeding, whichever instance runs it, add `AddFoundatioCronJob`. It reads the job store, so every instance reports the same, which a check that remembers when the job last ran in this process can't do once several instances share the schedule. For the same reason, use it for monitoring and alerting, not for readiness or liveness probes: one overdue schedule would take every instance out of rotation, or restart them all, and neither fixes a failing job. Tag it and keep it off the probes' endpoints:
 
 ```csharp
 builder.Services.AddHealthChecks()
     .AddFoundatioCronJob<StackEventCountJob>(succeededWithin: TimeSpan.FromSeconds(15), tags: ["jobs"])
     .AddFoundatioCronJob("nightly-report", succeededWithin: TimeSpan.FromHours(25), tags: ["jobs"]);
+
+app.MapHealthChecks("/health/jobs", new HealthCheckOptions { Predicate = check => check.Tags.Contains("jobs") });
 ```
 
-It is Healthy when an occurrence scheduled in the last `succeededWithin` has succeeded, and reports its failure status when the schedule is overdue. `AddFoundatioCronJob<TJob>` checks the schedule `AddCronJob<TJob>` adds without a `CronJobOptions.Name`; for a legacy job, `TJob` and `LegacyJob<TJob>` both work. For a schedule you named, pass its `CronJobOptions.Name`. `JobNames.Of<TJob>()` returns a job's name.
+It is Healthy when an occurrence scheduled in the last `succeededWithin` has succeeded, and Degraded when the schedule is overdue (pass `failureStatus` to report something else). `AddFoundatioCronJob<TJob>` checks the schedule `AddCronJob<TJob>` adds without a `CronJobOptions.Name`; for a legacy job, `TJob` and `LegacyJob<TJob>` both work. For a schedule you named, pass its `CronJobOptions.Name`. `JobNames.Of<TJob>()` returns a job's name.
 
 Make `succeededWithin` longer than the longest time between occurrences plus the job's longest run: 15 seconds for a schedule every 5 seconds, 65 minutes for an hourly one, 25 hours for a daily one, 73 hours for one on weekdays only. The host fails to start when this process doesn't register the schedule, or when the window isn't longer than the schedule's longest gap between occurrences, which would report it overdue while it waits for the next one. That gap is read over the next year, daylight saving time included: a daily schedule in a zone that changes its clocks has a 25 hour gap once a year, so give it 26 hours.
 

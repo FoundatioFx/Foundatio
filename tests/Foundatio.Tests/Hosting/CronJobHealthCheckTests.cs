@@ -45,7 +45,7 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
     }
 
     [Fact]
-    public async Task AddFoundatioCronJob_WithZeroRetention_ReportsHealthyUntilTheWindowPassesWithoutASuccess()
+    public async Task AddFoundatioCronJob_WithZeroRetention_ReportsHealthyUntilTheWindowPassesWithoutASuccessThenDegraded()
     {
         var runner = await StartAsync(runsSchedule: true);
         await WaitForSucceededAsync(1);
@@ -64,7 +64,7 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         _time.Advance(TimeSpan.FromSeconds(10));
         var entry = await CheckAsync(other);
 
-        Assert.Equal(HealthStatus.Unhealthy, entry.Status);
+        Assert.Equal(HealthStatus.Degraded, entry.Status);
         Assert.Equal($"No occurrence of CRON schedule {Schedule} scheduled in the last 00:00:15 has succeeded", entry.Description);
     }
 
@@ -218,14 +218,14 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
     [Fact]
     public async Task AddFoundatioCronJob_WhenTheOccurrencesFail_ReportsTheFailureStatus()
     {
-        var other = await StartAsync(runsSchedule: false, failureStatus: HealthStatus.Degraded);
+        var other = await StartAsync(runsSchedule: false, failureStatus: HealthStatus.Unhealthy);
         await _store.CreateAsync(new JobInfo { Id = "cron:tests.count-events:20260101T120000Z", Name = Schedule, ScheduleName = Schedule, CreatedAt = _time.GetUtcNow(), AvailableAt = _time.GetUtcNow() }, TestCancellationToken);
         var claimed = await _store.ClaimAsync(new JobClaimRequest { Names = [Schedule], WorkerId = "w", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken);
         await _store.CompleteAsync(claimed!.Id, claimed.ClaimToken!, JobCompletion.Failed(TimeSpan.FromDays(1), "Elasticsearch is down"), TestCancellationToken);
 
         var entry = await CheckAsync(other);
 
-        Assert.Equal(HealthStatus.Degraded, entry.Status);
+        Assert.Equal(HealthStatus.Unhealthy, entry.Status);
         Assert.Contains("has succeeded", entry.Description);
     }
 
@@ -246,7 +246,7 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
 
         _time.Advance(TimeSpan.FromSeconds(1));
         entry = await CheckAsync(host);
-        Assert.Equal(HealthStatus.Unhealthy, entry.Status);
+        Assert.Equal(HealthStatus.Degraded, entry.Status);
         Assert.Equal($"No occurrence of CRON schedule {Schedule} scheduled in the last {FormatWindow(window)} has succeeded", entry.Description);
     }
 
@@ -270,7 +270,7 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         Assert.Equal(HealthStatus.Healthy, (await CheckAsync(other)).Status);
 
         _time.Advance(TimeSpan.FromSeconds(1));
-        Assert.Equal(HealthStatus.Unhealthy, (await CheckAsync(other)).Status);
+        Assert.Equal(HealthStatus.Degraded, (await CheckAsync(other)).Status);
     }
 
     [Fact]
@@ -284,18 +284,18 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         _time.Advance(window + TimeSpan.FromSeconds(1));
         var later = await StartAsync(runsSchedule: false, cron: "0 0 * * * *", succeededWithin: window);
 
-        Assert.Equal(HealthStatus.Unhealthy, (await CheckAsync(earlier)).Status);
-        Assert.Equal(HealthStatus.Unhealthy, (await CheckAsync(later)).Status);
+        Assert.Equal(HealthStatus.Degraded, (await CheckAsync(earlier)).Status);
+        Assert.Equal(HealthStatus.Degraded, (await CheckAsync(later)).Status);
     }
 
     [Fact]
-    public async Task AddFoundatioCronJob_ForAScheduleThisProcessDoesNotRegister_ReportsUnhealthyNamingTheSchedules()
+    public async Task AddFoundatioCronJob_ForAScheduleThisProcessDoesNotRegister_ReportsDegradedNamingTheSchedules()
     {
         var host = await StartAsync(runsSchedule: false, scheduleName: "tests.nope");
 
         var entry = await CheckAsync(host);
 
-        Assert.Equal(HealthStatus.Unhealthy, entry.Status);
+        Assert.Equal(HealthStatus.Degraded, entry.Status);
         Assert.Contains("tests.nope", entry.Description);
         Assert.Contains(Schedule, entry.Description);
     }
@@ -342,7 +342,7 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         Assert.Equal(HealthStatus.Healthy, report.Entries[$"foundatio-cron-{legacyName}"].Status);
         Assert.Equal(HealthStatus.Healthy, report.Entries["legacy-wrapped"].Status);
         var unscheduled = report.Entries[$"foundatio-cron-{JobNames.Of<UnscheduledJob>()}"];
-        Assert.Equal(HealthStatus.Unhealthy, unscheduled.Status);
+        Assert.Equal(HealthStatus.Degraded, unscheduled.Status);
         Assert.Contains($"No CRON schedule named \"{JobNames.Of<UnscheduledJob>()}\"", unscheduled.Description);
         Assert.Contains(legacyName, unscheduled.Description);
     }

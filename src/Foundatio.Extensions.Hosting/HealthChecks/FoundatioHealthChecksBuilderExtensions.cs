@@ -82,9 +82,13 @@ public static class FoundatioHealthChecksBuilderExtensions
     /// <paramref name="succeededWithin"/> ends.
     /// </summary>
     /// <remarks>
-    /// Make <paramref name="succeededWithin"/> longer than the time between occurrences plus the job's longest run, for
-    /// example 15 seconds for a schedule every 5 seconds. A new schedule, such as an hourly one on a fresh job store, is
-    /// Healthy until it has been known for <paramref name="succeededWithin"/> or one of its jobs fails.
+    /// Use it for monitoring and alerting, not for readiness or liveness probes: every instance reports the same, so one
+    /// overdue schedule would take every instance out of rotation, or restart them all, and neither fixes a failing job.
+    /// It reports <see cref="HealthStatus.Degraded"/> unless <paramref name="failureStatus"/> says otherwise, and tag it
+    /// so a probe's endpoint leaves it out.
+    /// Make <paramref name="succeededWithin"/> longer than the longest time between occurrences plus the job's longest
+    /// run, for example 15 seconds for a schedule every 5 seconds. A new schedule, such as an hourly one on a fresh job
+    /// store, is Healthy until it has been known for <paramref name="succeededWithin"/> or one of its jobs fails.
     /// </remarks>
     /// <param name="builder">The health checks builder.</param>
     /// <param name="scheduleName">
@@ -93,8 +97,8 @@ public static class FoundatioHealthChecksBuilderExtensions
     /// </param>
     /// <param name="succeededWithin">How recent an occurrence that succeeded must be.</param>
     /// <param name="name">The health check name. Defaults to <c>foundatio-cron-</c> followed by the schedule name.</param>
-    /// <param name="failureStatus">Reported instead of <see cref="HealthStatus.Unhealthy"/>. Defaults to Unhealthy.</param>
-    /// <param name="tags">Tags to filter by.</param>
+    /// <param name="failureStatus">Reported when the schedule is overdue. Defaults to <see cref="HealthStatus.Degraded"/>.</param>
+    /// <param name="tags">Tags to filter by, for example "jobs" for a monitoring endpoint.</param>
     /// <example>
     /// <code>
     /// builder.Services.AddHealthChecks()
@@ -113,7 +117,7 @@ public static class FoundatioHealthChecksBuilderExtensions
         name ??= $"foundatio-cron-{scheduleName}";
         AddRequirement(builder, new HealthCheckRequirement(name, typeof(JobsStatus), "AddFoundatioJobs",
             sp => sp.GetRequiredService<JobsStatus>().ValidateHealthCheck(scheduleName, succeededWithin)));
-        return builder.Add(new HealthCheckRegistration(name, sp => new CronJobHealthCheck(sp, scheduleName, succeededWithin), failureStatus, tags));
+        return builder.Add(new HealthCheckRegistration(name, sp => new CronJobHealthCheck(sp, scheduleName, succeededWithin), failureStatus ?? HealthStatus.Degraded, tags));
     }
 
     /// <summary>
@@ -126,8 +130,8 @@ public static class FoundatioHealthChecksBuilderExtensions
     /// <param name="builder">The health checks builder.</param>
     /// <param name="succeededWithin">How recent an occurrence that succeeded must be.</param>
     /// <param name="name">The health check name. Defaults to <c>foundatio-cron-</c> followed by the schedule name.</param>
-    /// <param name="failureStatus">Reported instead of <see cref="HealthStatus.Unhealthy"/>. Defaults to Unhealthy.</param>
-    /// <param name="tags">Tags to filter by.</param>
+    /// <param name="failureStatus">Reported when the schedule is overdue. Defaults to <see cref="HealthStatus.Degraded"/>.</param>
+    /// <param name="tags">Tags to filter by, for example "jobs" for a monitoring endpoint.</param>
     /// <example>
     /// <code>
     /// builder.Services.AddHealthChecks()
