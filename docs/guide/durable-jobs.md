@@ -170,7 +170,7 @@ public record ResetProjectData(string ProjectId) : IHaveJobKeys
 await jobs.EnqueueAsync(new ResetProjectData(projectId));   // one running and one waiting per project
 ```
 
-Implement the members explicitly, as above, so they aren't serialized with the arguments. Each defaults to null, meaning no key, so implement only the one you need. A key set on `EnqueueOptions` wins over the arguments' key, and a blank key throws. The keys live on the arguments rather than on `AddJob`'s options because the process that enqueues often isn't the one that runs the job, and only the arguments type is shared by both.
+Implement the members explicitly, as above, so they aren't serialized with the arguments. Each defaults to null, meaning no key, so implement only the one you need. A key set on `EnqueueOptions` wins over the arguments' key, and a blank key throws. The keys live on the arguments rather than on `AddJob`'s options because the process that enqueues often isn't the one that runs the job, and only the arguments type is shared by both. So `IHaveJobKeys` on a job class (one without arguments, an `IJobHandler<TArgs>`, or a legacy `IJob`) throws when you register or enqueue it: pass `EnqueueOptions` for those, and rely on a CRON schedule running one occurrence at a time unless `AllowConcurrent` is set.
 
 `JobId` is different: it keeps the id taken for as long as the job is retained (a day after it succeeds, by default), so it suits "do this exactly once", while `DeduplicationKey` suits "do this at least once after now". The id check comes first when you set both.
 

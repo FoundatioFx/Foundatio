@@ -54,6 +54,8 @@ internal sealed class JobRegistration
         if (jobType.IsAbstract || jobType.IsInterface)
             throw new ArgumentException($"{jobType.FullName} must be a concrete class.", nameof(jobType));
 
+        ThrowIfJobHasKeys(jobType);
+
         var registrations = GetArgumentsTypes(jobType)
             .Select(argumentsType => new JobRegistration
             {
@@ -145,6 +147,21 @@ internal sealed class JobRegistration
 
         if (GetArgumentsTypes(type).Any())
             throw new ArgumentException($"{type.Name} is a job, not job arguments. Pass the arguments it takes instead.", paramName);
+    }
+
+    /// <summary>
+    /// Throws when a job class, or the legacy job a <see cref="LegacyJob{TJob}"/> runs, implements <see cref="IHaveJobKeys"/>:
+    /// keys are read from the arguments a job is enqueued with, never from the job class, so they would be ignored.
+    /// </summary>
+    public static void ThrowIfJobHasKeys(Type jobType)
+    {
+        var named = JobNaming.GetNamedType(jobType);
+        if (!typeof(IHaveJobKeys).IsAssignableFrom(named) && !typeof(IHaveJobKeys).IsAssignableFrom(jobType))
+            return;
+
+        throw new ArgumentException($"{JobNaming.GetDisplayName(jobType)} implements IHaveJobKeys, which has no effect on a job class: keys are read from the "
+            + "arguments a job is enqueued with. Implement it on the arguments of an IJobHandler<TArgs>, or pass EnqueueOptions.ConcurrencyKey and "
+            + "DeduplicationKey when you enqueue the job. A CRON schedule already runs one occurrence at a time unless AllowConcurrent is set.", nameof(jobType));
     }
 
     private static Func<IServiceProvider, object?, IJobContext, CancellationToken, Task> CreateInvoker<TJob, TArgs>()

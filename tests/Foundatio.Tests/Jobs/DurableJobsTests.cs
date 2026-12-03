@@ -678,6 +678,35 @@ public class DurableJobsTests : TestWithLoggingBase
         Assert.Throws<ArgumentException>(() => new ServiceCollection().AddFoundatioJobs(j => j.AddCronJob("0 * * * *", new ProjectReset(""))));
     }
 
+    /// <summary>
+    /// API13-4: keys are read from the job arguments enqueued, so IHaveJobKeys on a job class, with or without
+    /// arguments or legacy, would be ignored without a word.
+    /// </summary>
+    [Fact]
+    public async Task AddJobAndEnqueue_OfAJobClassThatHasJobKeys_ThrowSayingKeysGoOnTheArguments()
+    {
+        var registrations = new Action<FoundatioJobsBuilder>[]
+        {
+            j => j.AddJob<KeyedArgumentFreeJob>(),
+            j => j.AddCronJob<KeyedArgumentFreeJob>("0 * * * *"),
+            j => j.AddJob<KeyedHandlerJob>(),
+            j => j.AddLegacyJob<KeyedLegacyJob>(),
+            j => j.AddCronJob<LegacyJob<KeyedLegacyJob>>("0 * * * *")
+        };
+        foreach (var register in registrations)
+        {
+            var ex = Assert.Throws<ArgumentException>(() => new ServiceCollection().AddFoundatioJobs(register));
+            Assert.Contains("IHaveJobKeys", ex.Message);
+            Assert.Contains("arguments", ex.Message);
+            Assert.Contains("EnqueueOptions", ex.Message);
+        }
+
+        await using var producer = await StartAsync(_ => { }, startHostedServices: false);
+        var enqueue = await Assert.ThrowsAsync<ArgumentException>(() => producer.Jobs.EnqueueAsync<KeyedArgumentFreeJob>(cancellationToken: TestCancellationToken));
+        Assert.Contains("KeyedArgumentFreeJob", enqueue.Message);
+        Assert.Equal(0, await producer.Jobs.CountAsync(cancellationToken: TestCancellationToken));
+    }
+
     [Fact]
     public async Task EnqueueAsync_WithBlankKeys_Throws()
     {
@@ -1796,6 +1825,27 @@ public class DurableJobsTests : TestWithLoggingBase
     {
         string? IHaveJobKeys.ConcurrencyKey => ProjectId;
         string? IHaveJobKeys.DeduplicationKey => ProjectId is null ? null : $"reset:{ProjectId}";
+    }
+
+    public sealed class KeyedArgumentFreeJob : IJobHandler, IHaveJobKeys
+    {
+        string? IHaveJobKeys.ConcurrencyKey => "one-at-a-time";
+
+        public Task HandleAsync(IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class KeyedHandlerJob : IJobHandler<Slow>, IHaveJobKeys
+    {
+        string? IHaveJobKeys.ConcurrencyKey => "one-at-a-time";
+
+        public Task HandleAsync(Slow arguments, IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class KeyedLegacyJob : IJob, IHaveJobKeys
+    {
+        string? IHaveJobKeys.ConcurrencyKey => "one-at-a-time";
+
+        public Task<JobResult> RunAsync(CancellationToken cancellationToken = default) => Task.FromResult(JobResult.Success);
     }
 
     public sealed class ProjectResetJob : IJobHandler<ProjectReset>

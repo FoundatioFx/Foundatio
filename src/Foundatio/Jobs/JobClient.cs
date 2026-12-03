@@ -56,7 +56,12 @@ internal sealed class JobClient : IJobClient, IDisposable
 
     public Task<JobHandle> EnqueueAsync<TJob>(EnqueueOptions? options = null, CancellationToken cancellationToken = default) where TJob : class, IJobHandler
     {
-        var name = _jobNames.TryGetValue(typeof(TJob), out var cached) ? cached : AddName(_jobNames, typeof(TJob));
+        if (!_jobNames.TryGetValue(typeof(TJob), out var name))
+        {
+            JobRegistration.ThrowIfJobHasKeys(typeof(TJob));
+            name = AddName(_jobNames, typeof(TJob));
+        }
+
         return CreateAsync(name.Name, ReadOnlyMemory<byte>.Empty, options, cancellationToken, enqueuedName: name);
     }
 

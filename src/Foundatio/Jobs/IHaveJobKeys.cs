@@ -7,7 +7,8 @@ namespace Foundatio.Jobs;
 /// arguments' key. Return null for no key.
 /// </summary>
 /// <remarks>
-/// Implement the members explicitly, as below, so they are not serialized with the arguments. The keys are read when
+/// Implement it on job arguments only: registering or enqueueing a job class that implements it throws, since keys are
+/// never read from the job class. Implement the members explicitly, as below, so they are not serialized with the arguments. The keys are read when
 /// the job is enqueued and stored with it; changing them later does not change jobs already enqueued.
 /// </remarks>
 /// <example>
