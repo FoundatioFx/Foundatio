@@ -168,7 +168,7 @@ m.UseAzureStorageQueues(new AzureStorageQueueMessageTransportOptions
 
 ### Topics on another transport
 
-`ForTopics` puts topics on a second transport: every publish, every subscriber of either scope, their dead letters, and the legacy bus of `AddLegacyMessageBus()`. Queues stay on the transport outside it: sends, consumers, their dead letters and delays. Inside it, choose the transport with the same `Use...` calls; handlers and settings go outside it.
+`ForTopics` puts topics on a second transport: every publish, every subscriber of either scope with its retries and dead letters, and the legacy bus of `AddLegacyMessageBus()`. Queues stay on the transport outside it: sends and their delay hops, and consumers with their retries and dead letters. Inside it, choose the transport with the same `Use...` calls; handlers and settings go outside it.
 
 For example, queues on Azure Storage Queues, which are durable and cheap but poll, and events on Redis, which pushes them to WebSocket fan-out and `CacheLockProvider` at once:
 
@@ -525,7 +525,7 @@ builder.Services.AddFoundatioTestHarness(o => { o.Transport = transport; o.JobSt
 
 You create and dispose them, and the transport keeps its own clock. Pausing isn't supported on a shared transport, because it would pause every host.
 
-- Each harness's `WaitForIdleAsync()` waits for its own host: its handlers, and the jobs it registers. On a shared store, a job that nothing in the host runs is left to the host that does, so a producer-only host, like a web pod that enqueues a job a worker service runs, can wait for its messages; the job stays queued. On a store of its own, the timeout names that job instead, since nothing would ever run it.
+- Each harness's `WaitForIdleAsync()` waits for its own host: its handlers, and the jobs it registers. On a shared store, a job that nothing in the host runs is left to the host that does, so a producer-only host, like a web pod that enqueues a job a worker service runs, can wait for its messages; the job stays queued. On a store of its own, the timeout names that job instead, since nothing would ever run it. So on a shared store, a job no host runs (an `AddJob` missing everywhere) doesn't time the wait out, and the test fails later on an assertion; wait for a job the test needs with `WaitForJobAsync<TJob>()`, whose timeout names it.
 - To wait for every host at once, call `await transport.WaitUntilIdleAsync(timeout)`: it returns false if a queue or subscription still holds a waiting or in-flight message after `timeout`. It ignores jobs, but not queues: a message sent to a queue no host consumes keeps it waiting, so use it when the hosts consume everything they send.
 
 ### Test against your production transport's guarantees
