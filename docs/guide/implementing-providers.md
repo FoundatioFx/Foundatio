@@ -160,6 +160,7 @@ Give apps a `Use*` extension on `FoundatioMessagingBuilder` or `FoundatioJobsBui
 - Fill a logger factory left unset from the service provider. Fill a clock left unset from `IOptions<MessagingOptions>` (`TimeProvider`) for a transport, or `IOptions<JobWorkerOptions>` for a store, then the registered `TimeProvider`: apps and the test harness set those to keep Foundatio on one clock while tests move the app's.
 - Use a client the app registered (a connection, an SDK client) when the options don't say how to connect, and leave it open on dispose; dispose only what you created.
 - Offer a `Use*(connectionString)` overload for the common case.
+- Only call `UseTransport(factory)` or `UseStore(factory)` and register services on `Services`. Apps call a transport's `Use*` inside `ForTopics(t => t.UseYours())` too, where every other builder call (`Configure`, `MapMessage`, handlers) throws; take settings as options of your transport instead.
 
 ## Experimental API {#experimental-api}
 
