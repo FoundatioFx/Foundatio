@@ -74,12 +74,12 @@ public static class FoundatioHealthChecksBuilderExtensions
 
     /// <summary>
     /// Reports whether the CRON schedule <paramref name="scheduleName"/> has succeeded recently: Healthy when one of its
-    /// occurrences created in the last <paramref name="succeededWithin"/> has succeeded, on whichever instance ran it,
+    /// occurrences scheduled in the last <paramref name="succeededWithin"/> has succeeded, on whichever instance ran it,
     /// or when the schedule is new, and <paramref name="failureStatus"/> when it is overdue (see
-    /// <see cref="JobsStatus.IsScheduleOverdueAsync"/>). It reads the job store, so every instance reports the same, and
-    /// costs one store query per check while the schedule succeeds. The host fails to start if jobs are not configured,
-    /// if this process doesn't register the schedule, or if the schedule's succeeded jobs may be gone before
-    /// <paramref name="succeededWithin"/> ends (see <see cref="JobsStatus.ValidateSucceededWithin"/>).
+    /// <see cref="JobsStatus.GetScheduleHealthAsync"/>). It reads the job store, so every instance reports the same, and
+    /// costs one or two reads by id per check while the schedule succeeds. The host fails to start if jobs are not
+    /// configured, if this process doesn't register the schedule, or if the schedule's succeeded jobs may be gone before
+    /// <paramref name="succeededWithin"/> ends.
     /// </summary>
     /// <remarks>
     /// Make <paramref name="succeededWithin"/> longer than the time between occurrences plus the job's longest run, for
@@ -112,7 +112,7 @@ public static class FoundatioHealthChecksBuilderExtensions
 
         name ??= $"foundatio-cron-{scheduleName}";
         AddRequirement(builder, new HealthCheckRequirement(name, typeof(JobsStatus), "AddFoundatioJobs",
-            sp => sp.GetRequiredService<JobsStatus>().ValidateSucceededWithin(scheduleName, succeededWithin)));
+            sp => sp.GetRequiredService<JobsStatus>().ValidateHealthCheck(scheduleName, succeededWithin)));
         return builder.Add(new HealthCheckRegistration(name, sp => new CronJobHealthCheck(sp, scheduleName, succeededWithin), failureStatus, tags));
     }
 

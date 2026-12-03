@@ -28,30 +28,29 @@ internal sealed class CronJobHealthCheck : IHealthCheck
         if (_services.GetService<JobsStatus>() is not { } status)
             return new HealthCheckResult(context.Registration.FailureStatus, "Jobs are not configured: call AddFoundatioJobs.");
 
-        JobDetails? job;
-        bool overdue = false;
+        CronScheduleHealth health;
         try
         {
-            job = await status.GetLastSucceededAsync(_scheduleName, _succeededWithin, cancellationToken).ConfigureAwait(false);
-            if (job is null)
-                overdue = await status.IsScheduleOverdueAsync(_scheduleName, _succeededWithin, cancellationToken).ConfigureAwait(false);
+            health = await status.GetScheduleHealthAsync(_scheduleName, _succeededWithin, cancellationToken).ConfigureAwait(false);
         }
         catch (ArgumentException ex)
         {
             return new HealthCheckResult(context.Registration.FailureStatus, ex.Message);
         }
 
-        if (job is null)
+        if (health.LastSucceeded is not { } job)
         {
             string window = TimeSpan.FromSeconds(Math.Floor(_succeededWithin.TotalSeconds)).ToString("c", CultureInfo.InvariantCulture);
-            return overdue
-                ? new HealthCheckResult(context.Registration.FailureStatus, $"No occurrence of CRON schedule {_scheduleName} created in the last {window} has succeeded")
+            return health.IsOverdue
+                ? new HealthCheckResult(context.Registration.FailureStatus, $"No occurrence of CRON schedule {_scheduleName} scheduled in the last {window} has succeeded")
                 : HealthCheckResult.Healthy($"CRON schedule {_scheduleName} is new: no occurrence has had {window} to succeed yet");
         }
 
         var data = new Dictionary<string, object> { ["jobId"] = job.Id, ["scheduledFor"] = job.ScheduledFor, ["createdAt"] = job.CreatedAt };
         if (job.CompletedAt is { } completedAt)
             data["completedAt"] = completedAt;
+        if (health.NextDue is { } nextDue)
+            data["nextDue"] = nextDue;
 
         return HealthCheckResult.Healthy($"CRON schedule {_scheduleName} last succeeded with the occurrence scheduled for {job.ScheduledFor.ToString("O", CultureInfo.InvariantCulture)}", data);
     }

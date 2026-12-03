@@ -3,19 +3,21 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Foundatio.Jobs.Store;
 using Foundatio.Utility;
 
 namespace Foundatio.Jobs;
 
 /// <summary>
-/// What this process's job worker and CRON scheduler are doing. Registered by <c>AddFoundatioJobs</c>;
-/// Foundatio.Extensions.Hosting turns it into a health check.
+/// What this process's job worker and CRON scheduler are doing, and how its CRON schedules are faring across every
+/// instance. Registered by <c>AddFoundatioJobs</c>; Foundatio.Extensions.Hosting turns it into health checks.
 /// </summary>
 public sealed class JobsStatus
 {
     private const string StartupFailed = "Startup failed; jobs will not run";
     private const int PageSize = 100;
     private const int MaxRead = 1000;
+    private const int MaxOccurrencesToRead = 16;
 
     private readonly JobsRuntime _runtime;
 
@@ -46,88 +48,64 @@ public sealed class JobsStatus
     }
 
     /// <summary>
-    /// Returns the newest job of the CRON schedule <paramref name="scheduleName"/> that was created in the last
-    /// <paramref name="within"/> and has succeeded, whichever instance ran it, or null when none has. Read from the job
-    /// store, so every instance gives the same answer. Foundatio.Extensions.Hosting turns it into a health check.
+    /// How the CRON schedule <paramref name="scheduleName"/> is faring across every instance: the newest of its
+    /// occurrences scheduled in the last <paramref name="succeededWithin"/> that has succeeded, whichever instance ran
+    /// it, when its next occurrence is due, and whether it is new or overdue. Read from the job store, so every instance
+    /// gives the same answer. Foundatio.Extensions.Hosting's CRON health check reports it.
     /// </summary>
     /// <remarks>
-    /// Make <paramref name="within"/> longer than the time between occurrences plus the job's longest run. A schedule's
-    /// succeeded jobs are kept, even with a <see cref="CronJobOptions.RetainSucceededFor"/> of zero, until its next
-    /// occurrence is due or its <see cref="CronJobOptions.MisfireThreshold"/> has passed, whichever is first. Reads the newest 1,000 succeeded jobs of the schedule's job name
-    /// at most, in pages of 100, so jobs of the same name enqueued in between can hide an older success.
+    /// Make <paramref name="succeededWithin"/> longer than the time between occurrences plus the job's longest run. The
+    /// occurrences' jobs are read by id, newest first: one or two reads while the schedule succeeds, and at most the
+    /// newest 16 occurrences in the window. A schedule's jobs are kept, even with a <see cref="CronJobOptions.RetainSucceededFor"/>
+    /// of zero, until the occurrence after next is due, so the newest success stays visible until a newer one could have
+    /// replaced it. While this process is new and no occurrence in the window has succeeded, it also reads the newest
+    /// 1,000 jobs of the schedule's job name at most, in pages of 100, to tell whether the store knew the schedule
+    /// before: an instance that starts after all of the schedule's jobs have expired treats the schedule as new until it
+    /// has run for <paramref name="succeededWithin"/>.
     /// </remarks>
     /// <exception cref="ArgumentException">No CRON schedule of that name is registered in this process.</exception>
-    public Task<JobDetails?> GetLastSucceededAsync(string scheduleName, TimeSpan within, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(scheduleName);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(within, TimeSpan.Zero);
-        return FindLastSucceededAsync(GetSchedule(scheduleName), _runtime.TimeProvider.GetUtcNow() - within, cancellationToken);
-    }
-
-    /// <summary>
-    /// Whether the CRON schedule <paramref name="scheduleName"/> is overdue: no occurrence of it created in the last
-    /// <paramref name="succeededWithin"/> has succeeded (see <see cref="GetLastSucceededAsync"/>), and the schedule is
-    /// not new. A schedule is new, so that a fresh job store doesn't report an hourly or daily schedule as failing until
-    /// its first occurrence, while none of its jobs has failed or been cancelled and it has been known for less than
-    /// <paramref name="succeededWithin"/>: by this process since it set up its jobs, and by the store since the oldest of
-    /// the schedule's jobs it still keeps. Foundatio.Extensions.Hosting's CRON health check fails when this is true.
-    /// </summary>
-    /// <remarks>
-    /// While this process is new, reads the schedule's newest 1,000 jobs at most, in pages of 100. An instance that
-    /// starts after the schedule's jobs have all expired, for example a daily one that keeps them for less than a day,
-    /// treats the schedule as new: it agrees with the other instances once it has run for <paramref name="succeededWithin"/>.
-    /// </remarks>
-    /// <exception cref="ArgumentException">No CRON schedule of that name is registered in this process.</exception>
-    public async Task<bool> IsScheduleOverdueAsync(string scheduleName, TimeSpan succeededWithin, CancellationToken cancellationToken = default)
+    public async Task<CronScheduleHealth> GetScheduleHealthAsync(string scheduleName, TimeSpan succeededWithin, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(scheduleName);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(succeededWithin, TimeSpan.Zero);
         var schedule = GetSchedule(scheduleName);
-        var since = _runtime.TimeProvider.GetUtcNow() - succeededWithin;
-        if (await FindLastSucceededAsync(schedule, since, cancellationToken).AnyContext() is not null)
-            return false;
+        var now = _runtime.TimeProvider.GetUtcNow();
+        var since = now - succeededWithin;
 
-        if (_runtime.CreatedAt <= since)
-            return true;
-
-        var query = new JobQuery { Name = schedule.JobName, Limit = PageSize };
-        for (int read = 0; read < MaxRead; read += PageSize)
+        JobInfo? succeeded = null;
+        bool failed = false;
+        var occurrence = schedule.GetLatestOccurrence(since, now);
+        for (int read = 0; occurrence is { } due && due >= since && read < MaxOccurrencesToRead; read++)
         {
-            var page = await _runtime.Store.QueryAsync(query, cancellationToken).AnyContext();
-            foreach (var job in page.Jobs)
+            var job = await _runtime.Store.GetAsync(schedule.GetJobId(due), cancellationToken).AnyContext();
+            if (job?.State is JobState.Succeeded)
             {
-                if (job.ScheduleName != schedule.Name)
-                    continue;
-                if (job.CreatedAt < since || job.State is JobState.Failed or JobState.Cancelled)
-                    return true;
-                if (job.State is JobState.Succeeded)
-                    return false;
+                succeeded = job;
+                break;
             }
 
-            if (page.ContinuationToken is null)
-                return false;
-
-            query = query with { ContinuationToken = page.ContinuationToken };
+            failed |= job?.State is JobState.Failed or JobState.Cancelled;
+            occurrence = schedule.GetPreviousOccurrence(due);
         }
 
-        return false;
+        return new CronScheduleHealth
+        {
+            ScheduleName = schedule.Name,
+            SucceededWithin = succeededWithin,
+            LastSucceeded = succeeded is null ? null : new JobDetails(succeeded, _runtime.Serializer),
+            NextDue = schedule.GetNextOccurrence(now),
+            IsNew = succeeded is null && !failed && await IsNewAsync(schedule, since, cancellationToken).AnyContext()
+        };
     }
 
     /// <summary>
-    /// Throws when <see cref="GetLastSucceededAsync"/> and <see cref="IsScheduleOverdueAsync"/> can't report on the CRON
-    /// schedule <paramref name="scheduleName"/> over <paramref name="succeededWithin"/>: the schedule isn't registered in
-    /// this process, or its succeeded jobs may be gone before the window ends. A succeeded job is kept for the schedule's
-    /// <see cref="CronJobOptions.RetainSucceededFor"/> (or its job type's, then the worker's), and at least until the next
-    /// occurrence is due or <see cref="CronJobOptions.MisfireThreshold"/> has passed, whichever is first; so a window
-    /// longer than both would report the schedule as failing between successes. Foundatio.Extensions.Hosting calls it when
-    /// the host starts.
+    /// Throws when <see cref="GetScheduleHealthAsync"/> can't report on the CRON schedule <paramref name="scheduleName"/>
+    /// over <paramref name="succeededWithin"/>. Foundatio.Extensions.Hosting calls it when the host starts.
     /// </summary>
     /// <exception cref="ArgumentException">No CRON schedule of that name is registered in this process.</exception>
     /// <exception cref="InvalidOperationException">The schedule's succeeded jobs may not be kept for <paramref name="succeededWithin"/>.</exception>
-    public void ValidateSucceededWithin(string scheduleName, TimeSpan succeededWithin)
+    internal void ValidateHealthCheck(string scheduleName, TimeSpan succeededWithin)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(scheduleName);
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(succeededWithin, TimeSpan.Zero);
         var schedule = GetSchedule(scheduleName);
         var retention = schedule.Options.RetainSucceededFor
             ?? (_runtime.Registrations.Jobs.TryGetValue(schedule.JobName, out var registration) ? registration.Options.RetainSucceededFor : null)
@@ -140,6 +118,34 @@ public sealed class JobsStatus
             + "so the check would fail between successes. Set the schedule's RetainSucceededFor to at least that window, or shorten the window.");
     }
 
+    /// <summary>
+    /// Whether the schedule is new: this process set up its jobs less than the window ago, and the store keeps none of
+    /// its jobs scheduled before the window, nor a failed or cancelled one.
+    /// </summary>
+    private async Task<bool> IsNewAsync(CronSchedule schedule, DateTimeOffset since, CancellationToken cancellationToken)
+    {
+        if (_runtime.CreatedAt <= since)
+            return false;
+
+        var query = new JobQuery { Name = schedule.JobName, Limit = PageSize };
+        for (int read = 0; read < MaxRead; read += PageSize)
+        {
+            var page = await _runtime.Store.QueryAsync(query, cancellationToken).AnyContext();
+            foreach (var job in page.Jobs)
+            {
+                if (job.ScheduleName == schedule.Name && (job.ScheduledFor < since || job.State is JobState.Failed or JobState.Cancelled))
+                    return false;
+            }
+
+            if (page.ContinuationToken is null)
+                return true;
+
+            query = query with { ContinuationToken = page.ContinuationToken };
+        }
+
+        return true;
+    }
+
     private CronSchedule GetSchedule(string scheduleName)
     {
         if (_runtime.Registrations.Schedules.TryGetValue(scheduleName, out var schedule))
@@ -147,29 +153,6 @@ public sealed class JobsStatus
 
         throw new ArgumentException($"No CRON schedule named \"{scheduleName}\" is registered in this process. "
             + $"Registered: {(_runtime.Registrations.Schedules.Count > 0 ? String.Join(", ", _runtime.Registrations.Schedules.Keys) : "none")}.", nameof(scheduleName));
-    }
-
-    private async Task<JobDetails?> FindLastSucceededAsync(CronSchedule schedule, DateTimeOffset since, CancellationToken cancellationToken)
-    {
-        var query = new JobQuery { State = JobState.Succeeded, Name = schedule.JobName, Limit = PageSize };
-        for (int read = 0; read < MaxRead; read += PageSize)
-        {
-            var page = await _runtime.Store.QueryAsync(query, cancellationToken).AnyContext();
-            foreach (var job in page.Jobs)
-            {
-                if (job.CreatedAt < since)
-                    return null;
-                if (job.ScheduleName == schedule.Name)
-                    return new JobDetails(job, _runtime.Serializer);
-            }
-
-            if (page.ContinuationToken is null)
-                return null;
-
-            query = query with { ContinuationToken = page.ContinuationToken };
-        }
-
-        return null;
     }
 
     private static ProcessingStatus NotStarted(string name, ProcessingState hostState) => new()

@@ -65,7 +65,7 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         var entry = await CheckAsync(other);
 
         Assert.Equal(HealthStatus.Unhealthy, entry.Status);
-        Assert.Equal($"No occurrence of CRON schedule {Schedule} created in the last 00:00:15 has succeeded", entry.Description);
+        Assert.Equal($"No occurrence of CRON schedule {Schedule} scheduled in the last 00:00:15 has succeeded", entry.Description);
     }
 
     /// <summary>
@@ -127,6 +127,94 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         Assert.Equal(0, await _store.CountAsync(JobState.Queued, Schedule, TestCancellationToken));
     }
 
+    /// <summary>RT13-2: jobs of the schedule's job name that succeed after the occurrence used to hide it once there were 1,000.</summary>
+    [Fact]
+    public async Task AddFoundatioCronJob_WhenAThousandAdHocJobsOfTheSameNameSucceedAfterTheOccurrence_StillSeesTheOccurrence()
+    {
+        var window = TimeSpan.FromHours(1);
+        var runner = await StartAsync(runsSchedule: true, cron: "0 30 12 * * *", succeededWithin: window, cronOptions: new CronJobOptions());
+        _time.Advance(TimeSpan.FromMinutes(30));
+        await WaitForOccurrenceAsync(_time.GetUtcNow(), JobState.Succeeded);
+        await StopAsync();
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        for (int i = 0; i < 1000; i++)
+        {
+            await _store.CreateAsync(new JobInfo { Id = $"adhoc-{i}", Name = Schedule, CreatedAt = _time.GetUtcNow(), AvailableAt = _time.GetUtcNow() }, TestCancellationToken);
+            var claimed = await _store.ClaimAsync(new JobClaimRequest { Names = [Schedule], WorkerId = "w", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken);
+            await _store.CompleteAsync(claimed!.Id, claimed.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromDays(1)), TestCancellationToken);
+        }
+
+        _time.Advance(TimeSpan.FromMinutes(35));
+        var store = new CountingJobStore(_store);
+        var checker = await StartAsync(runsSchedule: false, cron: "0 30 12 * * *", succeededWithin: window, cronOptions: new CronJobOptions(), store: store);
+        var entry = await CheckAsync(checker);
+
+        Assert.Equal(HealthStatus.Healthy, entry.Status);
+        Assert.Contains("scheduled for 2026-01-01T12:30:00", entry.Description);
+        Assert.Equal((1, 0), (store.Gets, store.Queries));
+    }
+
+    [Fact]
+    public async Task GetScheduleHealthAsync_ReportsTheLastSuccessTheNextOccurrenceAndWhetherTheScheduleIsNewOrOverdue()
+    {
+        var window = TimeSpan.FromMinutes(65);
+        var store = new CountingJobStore(_store);
+        var runner = await StartAsync(runsSchedule: true, cron: "0 0 * * * *", succeededWithin: window, store: store);
+        var status = runner.GetRequiredService<JobsStatus>();
+        await WaitForOccurrenceAsync(_time.GetUtcNow(), JobState.Succeeded);
+        var noon = _time.GetUtcNow();
+
+        CountEventsJob.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _time.Advance(TimeSpan.FromHours(1));
+        await WaitForOccurrenceAsync(noon.AddHours(1), JobState.Running);
+        _time.Advance(TimeSpan.FromMinutes(2));
+        store.Reset();
+        var health = await status.GetScheduleHealthAsync(Schedule, window, TestCancellationToken);
+
+        Assert.Equal(Schedule, health.ScheduleName);
+        Assert.Equal(window, health.SucceededWithin);
+        Assert.Equal("cron:tests.count-events:20260101T120000Z", health.LastSucceeded?.Id);
+        Assert.Equal(noon, health.LastSucceeded!.ScheduledFor);
+        Assert.Equal(noon.AddHours(2), health.NextDue);
+        Assert.False(health.IsNew);
+        Assert.False(health.IsOverdue);
+        Assert.Equal((2, 0), (store.Gets, store.Queries));
+
+        CountEventsJob.Gate.TrySetResult();
+        await WaitForOccurrenceAsync(noon.AddHours(1), JobState.Succeeded);
+        await StopAsync();
+        _time.Advance(window);
+        var checker = await StartAsync(runsSchedule: false, cron: "0 0 * * * *", succeededWithin: window);
+        health = await checker.GetRequiredService<JobsStatus>().GetScheduleHealthAsync(Schedule, window, TestCancellationToken);
+
+        Assert.Null(health.LastSucceeded);
+        Assert.False(health.IsNew);
+        Assert.True(health.IsOverdue);
+    }
+
+    /// <summary>RT13-6: the window is compared with the occurrence a job was scheduled for, not when some instance created it.</summary>
+    [Fact]
+    public async Task GetScheduleHealthAsync_ForAnOccurrenceCreatedLate_ComparesTheOccurrenceWithTheWindow()
+    {
+        var window = TimeSpan.FromMinutes(65);
+        var checker = await StartAsync(runsSchedule: false, cron: "0 0 * * * *", succeededWithin: window);
+        var noon = _time.GetUtcNow();
+        _time.Advance(TimeSpan.FromMinutes(30));
+        await _store.CreateAsync(new JobInfo { Id = "cron:tests.count-events:20260101T120000Z", Name = Schedule, ScheduleName = Schedule, CreatedAt = _time.GetUtcNow(), AvailableAt = noon, ScheduledFor = noon }, TestCancellationToken);
+        var claimed = await _store.ClaimAsync(new JobClaimRequest { Names = [Schedule], WorkerId = "w", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken);
+        await _store.CompleteAsync(claimed!.Id, claimed.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromDays(1)), TestCancellationToken);
+        var status = checker.GetRequiredService<JobsStatus>();
+
+        _time.Advance(TimeSpan.FromMinutes(34));
+        Assert.Equal(noon, (await status.GetScheduleHealthAsync(Schedule, window, TestCancellationToken)).LastSucceeded?.ScheduledFor);
+
+        _time.Advance(TimeSpan.FromMinutes(2));
+        var health = await status.GetScheduleHealthAsync(Schedule, window, TestCancellationToken);
+        Assert.Null(health.LastSucceeded);
+        Assert.True(health.IsOverdue);
+    }
+
     [Fact]
     public async Task AddFoundatioCronJob_WhenTheOccurrencesFail_ReportsTheFailureStatus()
     {
@@ -159,7 +247,7 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         _time.Advance(TimeSpan.FromSeconds(1));
         entry = await CheckAsync(host);
         Assert.Equal(HealthStatus.Unhealthy, entry.Status);
-        Assert.Equal($"No occurrence of CRON schedule {Schedule} created in the last {FormatWindow(window)} has succeeded", entry.Description);
+        Assert.Equal($"No occurrence of CRON schedule {Schedule} scheduled in the last {FormatWindow(window)} has succeeded", entry.Description);
     }
 
     [Fact]
@@ -328,13 +416,13 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
     }
 
     private async Task<ServiceProvider> StartAsync(bool runsSchedule, HealthStatus? failureStatus = null, string scheduleName = Schedule,
-        string cron = "*/5 * * * * *", TimeSpan? succeededWithin = null, CronJobOptions? cronOptions = null)
+        string cron = "*/5 * * * * *", TimeSpan? succeededWithin = null, CronJobOptions? cronOptions = null, IJobStore? store = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton<ILoggerFactory>(Log);
         services.AddSingleton(typeof(ILogger<>), typeof(Logger<>));
         services.AddFoundatioJobs(j => j
-            .UseStore(_store)
+            .UseStore(store ?? _store)
             .Configure(o => { o.TimeProvider = _time; o.ShutdownTimeout = TimeSpan.Zero; })
             .AddCronJob<CountEventsJob>(cron, cronOptions ?? new CronJobOptions { RetainSucceededFor = TimeSpan.Zero }));
         services.AddHealthChecks().AddFoundatioCronJob(scheduleName, succeededWithin ?? TimeSpan.FromSeconds(15), name: Check, failureStatus: failureStatus);
@@ -397,6 +485,33 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
                 throw new TimeoutException($"{id} did not reach {state}; it is {(await _store.GetAsync(id, TestCancellationToken))?.State.ToString() ?? "missing"}.");
 
             await Task.Delay(10, TestCancellationToken);
+        }
+    }
+
+    private sealed class CountingJobStore(IJobStore inner) : JobStoreDecorator(inner)
+    {
+        private int _gets;
+        private int _queries;
+
+        public int Gets => Volatile.Read(ref _gets);
+        public int Queries => Volatile.Read(ref _queries);
+
+        public void Reset()
+        {
+            Interlocked.Exchange(ref _gets, 0);
+            Interlocked.Exchange(ref _queries, 0);
+        }
+
+        public override Task<JobInfo?> GetAsync(string jobId, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _gets);
+            return base.GetAsync(jobId, cancellationToken);
+        }
+
+        public override Task<JobPage<JobInfo>> QueryAsync(JobQuery query, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _queries);
+            return base.QueryAsync(query, cancellationToken);
         }
     }
 
