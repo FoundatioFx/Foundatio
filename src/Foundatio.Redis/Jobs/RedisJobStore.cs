@@ -464,21 +464,25 @@ public sealed class RedisJobStore : IJobStore
         }
     }
 
-    /// <summary>Waits for the sweep that is running, or starts one when some job's retention has run out.</summary>
+    /// <summary>
+    /// Removes every job whose retention ran out before this call. A sweep already running may have read past such a job
+    /// before it expired, so after waiting for it this checks again, and starts a sweep when some job is still expired.
+    /// </summary>
     private async Task SweepExpiredAsync(CancellationToken cancellationToken)
     {
-        Task? sweep;
+        Task? running;
         lock (_sweepLock)
-            sweep = _sweep.IsCompleted ? null : _sweep;
+            running = _sweep.IsCompleted ? null : _sweep;
 
-        if (sweep is null)
-        {
-            if ((await GetExpiredAsync(1).AnyContext()).Length == 0)
-                return;
+        if (running is not null)
+            await running.WaitAsync(cancellationToken).AnyContext();
 
-            lock (_sweepLock)
-                sweep = _sweep.IsCompleted ? StartSweep() : _sweep;
-        }
+        if ((await GetExpiredAsync(1).AnyContext()).Length == 0)
+            return;
+
+        Task sweep;
+        lock (_sweepLock)
+            sweep = _sweep.IsCompleted ? StartSweep() : _sweep;
 
         await sweep.WaitAsync(cancellationToken).AnyContext();
     }
