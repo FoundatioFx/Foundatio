@@ -235,16 +235,24 @@ internal sealed class LegacyMessageBusAdapter : IMessageBus
     private async Task SendAsync(object message, OutgoingMessage? legacy, (MessageDestination Destination, OutgoingMessage Message)? copy, CancellationToken cancellationToken)
     {
         if (legacy is not null)
-        {
             await _transport.SendAsync(_destination, [legacy], cancellationToken).AnyContext();
-            if (copy is { } sent)
-                _runtime!.Observer?.OnLegacySent(_destination, message, legacy, sent.Message.Headers[KnownHeaders.MessageType]);
-        }
 
         if (copy is not { } shared)
             return;
 
-        await _transport.SendAsync(shared.Destination, [shared.Message], cancellationToken).AnyContext();
+        string messageType = shared.Message.Headers[KnownHeaders.MessageType];
+        try
+        {
+            await _transport.SendAsync(shared.Destination, [shared.Message], cancellationToken).AnyContext();
+        }
+        catch when (legacy is not null)
+        {
+            _runtime!.Observer?.OnLegacySent(_destination, message, legacy, messageType, isOnlySend: true);
+            throw;
+        }
+
+        if (legacy is not null)
+            _runtime!.Observer?.OnLegacySent(_destination, message, legacy, messageType, isOnlySend: false);
         _runtime!.Observer?.OnSent(shared.Destination, message, shared.Message);
     }
 

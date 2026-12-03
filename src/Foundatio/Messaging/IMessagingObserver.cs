@@ -12,8 +12,9 @@ internal interface IMessagingObserver
     /// <summary>
     /// Called after the transport accepted a legacy <c>IMessageBus</c> publish to the legacy bus's own topic, for a
     /// <paramref name="messageType"/> it also sends to that type's topic (reported with <see cref="OnSent"/>).
+    /// <paramref name="isOnlySend"/> is true when the send to the type's topic then failed, so this one is the publish.
     /// </summary>
-    void OnLegacySent(MessageDestination destination, object message, OutgoingMessage outgoing, string messageType)
+    void OnLegacySent(MessageDestination destination, object message, OutgoingMessage outgoing, string messageType, bool isOnlySend)
     {
     }
 

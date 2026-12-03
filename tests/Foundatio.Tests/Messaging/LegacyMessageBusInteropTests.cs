@@ -8,6 +8,7 @@ using Foundatio.Messaging.Transport;
 using Foundatio.Testing;
 using Foundatio.Xunit;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Xunit;
@@ -152,6 +153,39 @@ public class LegacyMessageBusInteropTests : TestWithLoggingBase
         // Assert
         string[] expected = migrated ? ["topic:interop-event"] : ["topic:messages", "topic:interop-event"];
         Assert.Equal(expected, harness.PublishedMessages.Select(m => m.Address));
+        Assert.Equal(new InteropEvent(1), Assert.Single(harness.Published<InteropEvent>()));
+    }
+
+    [Fact]
+    public async Task PublishAsync_WithTheHarnessWhenTheCopyToTheTypesTopicFails_RecordsTheLegacyTopicSendAsThePublish()
+    {
+        // Arrange
+        var builder = Host.CreateApplicationBuilder();
+        builder.Logging.ClearProviders().AddTestLogger(_output);
+        builder.Services.AddFoundatioTestHarness();
+        builder.Services.AddFoundatioMessaging(m => m.MapMessage<InteropEvent>("interop-event").AddLegacyMessageBus());
+        var transport = new InterceptingMessageTransport(new InMemoryMessageTransport())
+        {
+            OnSend = (destination, _) =>
+            {
+                if (destination.ToString() == "topic:interop-event")
+                    throw new MessageBusException("The broker refused the send.");
+            }
+        };
+        _transports.Add(transport);
+        // The harness's own transport cannot fail a send, so the host runs on one that can, with the harness still recording.
+        builder.Services.RemoveAll<TestHarnessRegistration>();
+        builder.Services.RemoveAll<IMessageTransport>();
+        builder.Services.AddSingleton<IMessageTransport>(transport);
+        var host = await StartAsync(builder);
+        var harness = host.Services.GetRequiredService<FoundatioTestHarness>();
+
+        // Act
+        var error = await Record.ExceptionAsync(() => host.Services.GetRequiredService<IMessageBus>().PublishAsync(new InteropEvent(1), cancellationToken: TestCancellationToken));
+
+        // Assert
+        Assert.IsType<MessageBusException>(error);
+        Assert.Equal(["topic:messages"], harness.PublishedMessages.Select(m => m.Address));
         Assert.Equal(new InteropEvent(1), Assert.Single(harness.Published<InteropEvent>()));
     }
 

@@ -384,9 +384,9 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
         RecordSent(destination, message, outgoing, outgoing.Headers.GetValueOrDefault(KnownHeaders.MessageType) ?? String.Empty, isLegacyTopicCopy: false);
     }
 
-    void IMessagingObserver.OnLegacySent(MessageDestination destination, object message, OutgoingMessage outgoing, string messageType)
+    void IMessagingObserver.OnLegacySent(MessageDestination destination, object message, OutgoingMessage outgoing, string messageType, bool isOnlySend)
     {
-        RecordSent(destination, message, outgoing, messageType, isLegacyTopicCopy: true);
+        RecordSent(destination, message, outgoing, messageType, isLegacyTopicCopy: !isOnlySend);
     }
 
     private void RecordSent(MessageDestination destination, object message, OutgoingMessage outgoing, string messageType, bool isLegacyTopicCopy)
