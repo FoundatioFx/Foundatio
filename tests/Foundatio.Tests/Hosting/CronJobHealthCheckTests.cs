@@ -347,30 +347,45 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         Assert.Contains(legacyName, unscheduled.Description);
     }
 
-    [Fact]
-    public async Task AddFoundatioCronJob_WithAWindowLongerThanTheRetentionAndMisfireThreshold_FailsHostStart()
-    {
-        using var host = BuildHost("0 0 */2 * * *", new CronJobOptions { RetainSucceededFor = TimeSpan.Zero }, TimeSpan.FromHours(3));
-
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync(TestCancellationToken));
-
-        Assert.Contains($"\"{Check}\" health check", ex.Message);
-        Assert.Contains($"CRON schedule \"{Schedule}\"", ex.Message);
-        Assert.Contains("RetainSucceededFor", ex.Message);
-    }
-
+    /// <summary>
+    /// RT13-4: a window not longer than the time between two occurrences reports the schedule overdue while it waits for
+    /// the next one, every time: an hourly schedule checked over 30 minutes or an hour, a weekday schedule over a day, or
+    /// a daily schedule over 24 hours where daylight saving time makes one day 25 hours long.
+    /// </summary>
     [Theory]
-    [InlineData("0 0 */2 * * *", 3 * 60 * 60, 3 * 60 * 60, null)]
-    [InlineData("0 0 */2 * * *", null, 3 * 60 * 60, 3 * 60 * 60)]
-    [InlineData("*/5 * * * * *", 0, 15, null)]
-    [InlineData("0 0 * * * *", 0, 60 * 60, null)]
-    public async Task AddFoundatioCronJob_WhenSucceededJobsAreKeptForTheWindow_StartsTheHost(string cron, int? retainSeconds, int windowSeconds, int? jobTypeRetainSeconds)
+    [InlineData("0 0 * * * *", null, 30 * 60, "01:00:00")]
+    [InlineData("0 0 * * * *", null, 60 * 60, "01:00:00")]
+    [InlineData("0 0 9 * * MON-FRI", 7 * 24 * 60 * 60, 25 * 60 * 60, "3.00:00:00")]
+    [InlineData("0 30 2 * * *", null, 24 * 60 * 60, "1.01:00:00", "America/Chicago")]
+    public async Task AddFoundatioCronJob_WithAWindowNotLongerThanTheLongestGapBetweenOccurrences_FailsHostStart(string cron, int? retainSeconds, int windowSeconds, string gap, string? zone = null)
     {
         var options = new CronJobOptions
         {
             RetainSucceededFor = retainSeconds is { } retain ? TimeSpan.FromSeconds(retain) : null,
-            JobTypeOptions = jobTypeRetainSeconds is { } typeRetain ? new JobTypeOptions { RetainSucceededFor = TimeSpan.FromSeconds(typeRetain) } : null
+            TimeZone = zone is null ? null : TimeZoneInfo.FindSystemTimeZoneById(OperatingSystem.IsWindows() ? "Central Standard Time" : zone)
         };
+        using var host = BuildHost(cron, options, TimeSpan.FromSeconds(windowSeconds));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync(TestCancellationToken));
+
+        Assert.Contains($"\"{Check}\" health check", ex.Message);
+        Assert.Contains($"CRON schedule \"{Schedule}\" goes {gap} between its occurrences", ex.Message);
+        Assert.Contains("Make succeededWithin longer", ex.Message);
+    }
+
+    /// <summary>
+    /// RT13-5: the retention no longer limits the window, since the newest success is kept until a newer one could have
+    /// replaced it: a daily schedule with the default retention and a 25 hour window, the guide's example, starts.
+    /// </summary>
+    [Theory]
+    [InlineData("0 0 1 * * *", null, 25 * 60 * 60)]
+    [InlineData("0 0 */2 * * *", 0, 3 * 60 * 60)]
+    [InlineData("*/5 * * * * *", 0, 15)]
+    [InlineData("0 0 * * * *", 0, 65 * 60)]
+    [InlineData("0 0 9 * * MON-FRI", 0, 73 * 60 * 60)]
+    public async Task AddFoundatioCronJob_WithAWindowLongerThanTheLongestGapBetweenOccurrences_StartsTheHost(string cron, int? retainSeconds, int windowSeconds)
+    {
+        var options = new CronJobOptions { RetainSucceededFor = retainSeconds is { } retain ? TimeSpan.FromSeconds(retain) : null };
         using var host = BuildHost(cron, options, TimeSpan.FromSeconds(windowSeconds));
 
         await host.StartAsync(TestCancellationToken);

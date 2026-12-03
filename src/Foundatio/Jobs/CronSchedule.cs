@@ -1,11 +1,15 @@
 using System;
 using System.Globalization;
+using System.Linq;
 
 namespace Foundatio.Jobs;
 
 internal sealed record CronSchedule(string Name, string JobName, Cronos.CronExpression Expression, object? Arguments, CronJobOptions Options)
 {
     private static readonly TimeSpan MaxLookBack = TimeSpan.FromDays(366 * 30);
+
+    /// <summary>How far ahead <see cref="GetLongestGap"/> reads the schedule's gaps.</summary>
+    private static readonly TimeSpan GapHorizon = TimeSpan.FromDays(366);
 
     /// <summary>Added to how long an occurrence's job is kept, for schedulers whose clocks are behind the store's.</summary>
     private static readonly TimeSpan ClockMargin = TimeSpan.FromMinutes(1);
@@ -90,6 +94,78 @@ internal sealed record CronSchedule(string Name, string JobName, Cronos.CronExpr
 
         next = Expression.GetNextOccurrence(new DateTimeOffset(high, TimeSpan.Zero), TimeZone, inclusive: true);
         return next > from ? next : null;
+    }
+
+    /// <summary>
+    /// The longest time between two consecutive occurrences over the year from <paramref name="from"/>, and the
+    /// occurrence it starts at; null when the schedule has no occurrence after <paramref name="from"/>. Every day a CRON
+    /// expression fires on has the same times of day, so it reads each occurrence of the first full day and of the days
+    /// the time zone's offset changes on (daylight saving time), and of every other day only the gap after its last
+    /// occurrence: weekends, month ends and other irregular days cost a few reads each, a schedule every second about a
+    /// day's occurrences. A schedule that fires less than once a year gives the gap after its next occurrence.
+    /// </summary>
+    public (DateTimeOffset Start, TimeSpan Length)? GetLongestGap(DateTimeOffset from)
+    {
+        var end = from + GapHorizon;
+        var dayStart = GetStartOfDay(from);
+        if (GetNextOccurrence(dayStart, inclusive: true) is not { } first)
+            return null;
+
+        (DateTimeOffset Start, TimeSpan Length)? longest = null;
+        bool sampledADay = false;
+        var occurrence = first;
+        do
+        {
+            var nextDay = GetStartOfNextDay(occurrence);
+            bool offsetChanges = TimeZone.GetUtcOffset(GetStartOfDay(occurrence)) != TimeZone.GetUtcOffset(nextDay);
+            DateTimeOffset last;
+            if (!sampledADay || offsetChanges)
+            {
+                last = occurrence;
+                while (GetNextOccurrence(last) is { } sameDay && sameDay < nextDay)
+                {
+                    Track(last, sameDay);
+                    last = sameDay;
+                }
+
+                sampledADay |= !offsetChanges;
+            }
+            else
+            {
+                last = GetPreviousOccurrence(nextDay) ?? occurrence;
+            }
+
+            if (GetNextOccurrence(last) is not { } following)
+                break;
+
+            Track(last, following);
+            occurrence = following;
+        } while (occurrence <= end);
+
+        return longest ?? (first, TimeSpan.Zero);
+
+        void Track(DateTimeOffset start, DateTimeOffset next)
+        {
+            if (longest is not { } current || next - start > current.Length)
+                longest = (start, next - start);
+        }
+    }
+
+    /// <summary>When the day <paramref name="time"/> is on starts in the schedule's time zone.</summary>
+    private DateTimeOffset GetStartOfDay(DateTimeOffset time) => GetStartOf(TimeZoneInfo.ConvertTime(time, TimeZone).Date);
+
+    /// <summary>When the day after the one <paramref name="time"/> is on starts in the schedule's time zone.</summary>
+    private DateTimeOffset GetStartOfNextDay(DateTimeOffset time) => GetStartOf(TimeZoneInfo.ConvertTime(time, TimeZone).Date.AddDays(1));
+
+    /// <summary>The first moment of the local <paramref name="date"/>, which is after midnight in a zone that skips midnight to change its offset.</summary>
+    private DateTimeOffset GetStartOf(DateTime date)
+    {
+        var start = DateTime.SpecifyKind(date, DateTimeKind.Unspecified);
+        while (TimeZone.IsInvalidTime(start))
+            start = start.AddMinutes(1);
+
+        var offset = TimeZone.IsAmbiguousTime(start) ? TimeZone.GetAmbiguousTimeOffsets(start).Max() : TimeZone.GetUtcOffset(start);
+        return new DateTimeOffset(start, offset);
     }
 
     /// <summary>The latest occurrence before <paramref name="before"/>, or null when there is none in the previous 30 years.</summary>

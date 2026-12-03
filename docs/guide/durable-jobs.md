@@ -202,11 +202,11 @@ j.AddCronJob<SyncJob>("*/30 * * * * *", new CronJobOptions              // six f
 });
 j.AddCronJob<StackEventCountJob>("*/5 * * * * *", new CronJobOptions   // every 5 seconds
 {
-    RetainSucceededFor = TimeSpan.Zero             // keep no history beyond what runs each occurrence once
+    RetainSucceededFor = TimeSpan.Zero             // keep each run only until the occurrence after next is due
 });
 ```
 
-A job that runs every few seconds, like a hosted interval job, can be a CRON job with six fields. Each occurrence is a stored job, so set `RetainSucceededFor` on the schedule: zero keeps each occurrence's job only until the next occurrence is due (or `MisfireThreshold` has passed, if sooner) plus a minute, which every-5-seconds works out to about 13 jobs at a time instead of 17,280 a day under the default one-day retention. Each occurrence costs a read of the previous one and a create from each instance's scheduler, and a claim and a completion from the worker that runs it, on top of an idle worker polling the store about once a second.
+A job that runs every few seconds, like a hosted interval job, can be a CRON job with six fields. Each occurrence is a stored job, so set `RetainSucceededFor` on the schedule: zero keeps each occurrence's job only until the occurrence after next is due plus a minute, which every-5-seconds works out to about 14 jobs at a time instead of 17,280 a day under the default one-day retention. Each occurrence costs a read of the previous one and a create from each instance's scheduler, and a claim and a completion from the worker that runs it, on top of an idle worker polling the store about once a second.
 
 `AddCronJob<TJob>` also registers the job, with `CronJobOptions.JobTypeOptions` if you set them. A schedule of arguments, `AddCronJob(expression, arguments)`, doesn't register the job that takes them, so register it with `AddJob` in the process that runs it, and set its options there; setting `JobTypeOptions` on such a schedule throws. A process that runs jobs logs a warning at startup for a schedule whose job it doesn't run, and when it enqueues one (once per job name), since that is usually a forgotten `AddJob`.
 
@@ -247,7 +247,7 @@ j.Configure(o =>
 });
 ```
 
-Each occurrence's job is kept, however short the retention, until no scheduler can create that occurrence again: until the next occurrence is due, or `MisfireThreshold` has passed if sooner, plus a minute for clocks that differ. The scheduler stores that time on the job and the store enforces it, so this holds whichever process runs the job and whatever retention it has.
+Each occurrence's job is kept, however short the retention, until the occurrence after next is due, plus a minute for clocks that differ. That is longer than a scheduler could create the occurrence again (only while it is the latest one and within `MisfireThreshold`), and keeps the newest success visible to the [health check](#health-checks) until a newer one could have replaced it. The scheduler stores that time on the job and the store enforces it, so this holds whichever process runs the job and whatever retention it has.
 
 ## Startup
 
@@ -285,11 +285,13 @@ builder.Services.AddHealthChecks()
     .AddFoundatioCronJob("nightly-report", succeededWithin: TimeSpan.FromHours(25), tags: ["jobs"]);
 ```
 
-It is Healthy when an occurrence scheduled in the last `succeededWithin` has succeeded, and reports its failure status when the schedule is overdue. The host fails to start when this process doesn't register the schedule. `AddFoundatioCronJob<TJob>` checks the schedule `AddCronJob<TJob>` adds without a `CronJobOptions.Name`; for a legacy job, `TJob` and `LegacyJob<TJob>` both work. For a schedule you named, pass its `CronJobOptions.Name`. `JobNames.Of<TJob>()` returns a job's name. Make `succeededWithin` longer than the time between occurrences plus the job's longest run.
+It is Healthy when an occurrence scheduled in the last `succeededWithin` has succeeded, and reports its failure status when the schedule is overdue. `AddFoundatioCronJob<TJob>` checks the schedule `AddCronJob<TJob>` adds without a `CronJobOptions.Name`; for a legacy job, `TJob` and `LegacyJob<TJob>` both work. For a schedule you named, pass its `CronJobOptions.Name`. `JobNames.Of<TJob>()` returns a job's name.
+
+Make `succeededWithin` longer than the longest time between occurrences plus the job's longest run: 15 seconds for a schedule every 5 seconds, 65 minutes for an hourly one, 25 hours for a daily one, 73 hours for one on weekdays only. The host fails to start when this process doesn't register the schedule, or when the window isn't longer than the schedule's longest gap between occurrences, which would report it overdue while it waits for the next one. That gap is read over the next year, daylight saving time included: a daily schedule in a zone that changes its clocks has a 25 hour gap once a year, so give it 26 hours.
 
 A new schedule is not overdue: on a fresh job store (a first deployment, or a restart with the in-memory store) an hourly or daily schedule reports Healthy, described as new, instead of failing until its first occurrence. The check fails only when the schedule has been known for at least `succeededWithin`, by this process since it set up its jobs or by the store since the oldest of the schedule's jobs it keeps, or when one of its jobs failed or was cancelled. So once a schedule has history, a replica that restarts reports what the others do. The exception is an instance that starts after all of the schedule's jobs have expired: it treats the schedule as new until it has run for `succeededWithin`.
 
-A schedule's succeeded jobs are kept, even with a `RetainSucceededFor` of zero, until its next occurrence is due or its `MisfireThreshold` (an hour by default) has passed, whichever is first. So the check works for frequent schedules that keep no history. When `succeededWithin` is longer than both the schedule's `RetainSucceededFor` and its `MisfireThreshold`, a success could be gone before the next one, so the host fails to start and says to set `RetainSucceededFor` to at least `succeededWithin`. Your own code can call `JobsStatus.GetScheduleHealthAsync(scheduleName, succeededWithin)` for the same answer: the last success, when the next occurrence is due, and whether the schedule is new or overdue.
+An occurrence's job is kept, whatever its `RetainSucceededFor` (even zero), until the occurrence after next is due, so the newest success stays in the store until a newer one could have replaced it, and the check works for frequent schedules that keep no history. A run that takes longer than the time between occurrences can outlast that, so give such a schedule a `RetainSucceededFor` of at least `succeededWithin`. The check reads the newest occurrences' jobs by id, one or two reads while the schedule succeeds, so other jobs of the same name don't affect it. Your own code can call `JobsStatus.GetScheduleHealthAsync(scheduleName, succeededWithin)` for the same answer: the last success, when the next occurrence is due, and whether the schedule is new or overdue.
 
 ## Testing
 

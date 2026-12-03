@@ -68,6 +68,50 @@ public class CronExpressionTests
     }
 
     /// <summary>
+    /// The longest gap between occurrences, which the CRON health check's window must exceed, is what enumerating every
+    /// occurrence over the next year finds: for irregular schedules (weekdays only, business hours, month ends), and
+    /// across daylight saving time changes, which make a daily schedule's gap 23 or 25 hours.
+    /// </summary>
+    [Theory]
+    [InlineData("*/30 * * * * *", true, "UTC", "00:00:30")]
+    [InlineData("*/30 * 9-17 * * MON-FRI", true, "UTC", "2.15:00:30")]
+    [InlineData("*/15 * * * *", false, "UTC", "00:15:00")]
+    [InlineData("0 * * * *", false, "America/Chicago", "01:00:00")]
+    [InlineData("30 1 * * *", false, "America/Chicago", "1.01:00:00")]
+    [InlineData("30 2 * * *", false, "America/Chicago", "1.01:00:00")]
+    [InlineData("0 30 1,13 * * *", true, "America/Chicago", "13:00:00")]
+    [InlineData("0 9 * * MON-FRI", false, "UTC", "3.00:00:00")]
+    [InlineData("0 0 31 * *", false, "UTC", "61.00:00:00")]
+    [InlineData("0 0 L * *", false, "UTC", "31.00:00:00")]
+    public void CronSchedule_GetLongestGap_MatchesTheLongestGapEnumeratedOverTheNextYear(string expression, bool includeSeconds, string zoneId, string expected)
+    {
+        var zone = zoneId == "UTC" ? TimeZoneInfo.Utc : TimeZoneInfo.FindSystemTimeZoneById(OperatingSystem.IsWindows() ? "Central Standard Time" : zoneId);
+        var cron = CronExpression.Parse(expression, includeSeconds ? CronFormat.IncludeSeconds : CronFormat.Standard);
+        var schedule = new Foundatio.Jobs.CronSchedule("schedule", "job", cron, null, new Foundatio.Jobs.CronJobOptions { TimeZone = zone });
+        var from = new DateTimeOffset(2026, 1, 15, 10, 17, 0, TimeSpan.Zero);
+
+        var gap = schedule.GetLongestGap(from);
+
+        var occurrences = cron.GetOccurrences(from.AddDays(-1), from.AddDays(366), zone).ToList();
+        var enumerated = occurrences.Zip(occurrences.Skip(1), (a, b) => b - a).Max();
+        Assert.NotNull(gap);
+        Assert.Equal(enumerated, gap.Value.Length);
+        Assert.Equal(TimeSpan.Parse(expected, CultureInfo.InvariantCulture), gap.Value.Length);
+        Assert.Equal(gap.Value.Start + gap.Value.Length, schedule.GetNextOccurrence(gap.Value.Start));
+    }
+
+    [Fact]
+    public void CronSchedule_GetLongestGap_OfAScheduleThatRunsEveryFewYears_IsTheGapToItsNextRun()
+    {
+        var schedule = new Foundatio.Jobs.CronSchedule("schedule", "job", CronExpression.Parse("0 0 29 2 *", CronFormat.Standard), null, new Foundatio.Jobs.CronJobOptions());
+
+        var gap = schedule.GetLongestGap(new DateTimeOffset(2026, 1, 15, 0, 0, 0, TimeSpan.Zero));
+
+        Assert.Equal(new DateTimeOffset(2028, 2, 29, 0, 0, 0, TimeSpan.Zero), gap?.Start);
+        Assert.Equal(new DateTimeOffset(2032, 2, 29, 0, 0, 0, TimeSpan.Zero), gap?.Start + gap?.Length);
+    }
+
+    /// <summary>
     /// Samoa skipped 2011-12-30 by moving its base offset from -10:00 to +14:00, which .NET doesn't report as invalid
     /// times. Cronos then returns a time before the search's start for an occurrence on the skipped day, and enumerating
     /// from it never moves on; the scheduler's searches must still only move forward.

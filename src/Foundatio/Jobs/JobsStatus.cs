@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -100,22 +101,24 @@ public sealed class JobsStatus
 
     /// <summary>
     /// Throws when <see cref="GetScheduleHealthAsync"/> can't report on the CRON schedule <paramref name="scheduleName"/>
-    /// over <paramref name="succeededWithin"/>. Foundatio.Extensions.Hosting calls it when the host starts.
+    /// over <paramref name="succeededWithin"/>: the schedule isn't registered in this process, or it can go longer than
+    /// the window between two occurrences (over the next year, see <see cref="CronSchedule.GetLongestGap"/>), so it would
+    /// be reported overdue while it waits for its next occurrence. Foundatio.Extensions.Hosting calls it when the host starts.
     /// </summary>
     /// <exception cref="ArgumentException">No CRON schedule of that name is registered in this process.</exception>
-    /// <exception cref="InvalidOperationException">The schedule's succeeded jobs may not be kept for <paramref name="succeededWithin"/>.</exception>
+    /// <exception cref="InvalidOperationException">The window is not longer than the schedule's longest gap between occurrences.</exception>
     internal void ValidateHealthCheck(string scheduleName, TimeSpan succeededWithin)
     {
         var schedule = GetSchedule(scheduleName);
-        var retention = schedule.Options.RetainSucceededFor
-            ?? (_runtime.Registrations.Jobs.TryGetValue(schedule.JobName, out var registration) ? registration.Options.RetainSucceededFor : null)
-            ?? _runtime.Options.RetainSucceededFor;
-        if (retention >= succeededWithin || succeededWithin <= schedule.Options.MisfireThreshold)
+        if (schedule.GetLongestGap(_runtime.TimeProvider.GetUtcNow()) is not { } gap || gap.Length < succeededWithin)
             return;
 
-        throw new InvalidOperationException($"CRON schedule \"{schedule.Name}\" keeps a succeeded job for {retention}, "
-            + $"and its MisfireThreshold is {schedule.Options.MisfireThreshold}, both shorter than the {succeededWithin} its health check looks back, "
-            + "so the check would fail between successes. Set the schedule's RetainSucceededFor to at least that window, or shorten the window.");
+        throw new InvalidOperationException($"CRON schedule \"{schedule.Name}\" goes {Format(gap.Length)} between its occurrences at "
+            + $"{gap.Start.ToString("O", CultureInfo.InvariantCulture)} and {(gap.Start + gap.Length).ToString("O", CultureInfo.InvariantCulture)}, "
+            + $"and its health check looks back {Format(succeededWithin)}, so it would report the schedule overdue while it waits for an occurrence. "
+            + "Make succeededWithin longer than that plus the job's longest run.");
+
+        static string Format(TimeSpan value) => value.ToString("c", CultureInfo.InvariantCulture);
     }
 
     /// <summary>
