@@ -16,15 +16,21 @@ internal sealed record CronSchedule(string Name, string JobName, Cronos.CronExpr
     public string GetJobId(DateTimeOffset occurrence) => $"cron:{Name}:{occurrence.UtcDateTime.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture)}";
 
     /// <summary>
-    /// Until when the job of <paramref name="occurrence"/> must be kept so no scheduler creates it again: a scheduler
-    /// creates an occurrence while it is the latest one and within <see cref="CronJobOptions.MisfireThreshold"/>, so
-    /// until the next occurrence is due or the threshold has passed, whichever is first, plus a margin for clocks.
+    /// Until when the job of <paramref name="occurrence"/> is kept once it finishes, whatever the retention it finishes
+    /// with: until the occurrence after next is due, plus a margin for clocks. That is longer than a scheduler could
+    /// create the occurrence again (only while it is the latest one and within <see cref="CronJobOptions.MisfireThreshold"/>),
+    /// and keeps the newest success until a newer occurrence could have replaced it, so the CRON health check finds it.
+    /// A schedule with no occurrence after next keeps it until the next one is due or the threshold has passed.
     /// </summary>
     public DateTimeOffset GetKeepUntil(DateTimeOffset occurrence)
     {
+        var next = GetNextOccurrence(occurrence);
+        if (next is { } following && GetNextOccurrence(following) is { } afterNext)
+            return afterNext + ClockMargin;
+
         var until = occurrence + Options.MisfireThreshold;
-        if (GetNextOccurrence(occurrence, inclusive: false) is { } next && next < until)
-            until = next;
+        if (next < until)
+            until = next.Value;
 
         return until + ClockMargin;
     }

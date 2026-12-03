@@ -62,8 +62,9 @@ public sealed record JobInfo
 
     /// <summary>
     /// When set, the store keeps the job at least until this time once it finishes, however short the retention it
-    /// finishes with. A CRON occurrence's job carries it, so no scheduler creates the occurrence again whichever
-    /// process runs the job and whatever its retention. Set at creation and never changed.
+    /// finishes with. A CRON occurrence's job carries it (until the occurrence after next is due), so no scheduler
+    /// creates the occurrence again and the schedule's newest success stays visible, whichever process runs the job and
+    /// whatever its retention. Set at creation and never changed.
     /// </summary>
     public DateTimeOffset? RetainUntil { get; init; }
 

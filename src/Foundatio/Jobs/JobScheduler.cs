@@ -129,7 +129,8 @@ internal sealed class JobScheduler
         }
 
         string jobId = schedule.GetJobId(due);
-        // However short the retention where it runs, the job outlives the time a scheduler could create the occurrence again.
+        // However short the retention where it runs, the job outlives the time a scheduler could create the occurrence again,
+        // and the newest success stays visible until a newer occurrence could have replaced it.
         await _client.CreateAsync(schedule.JobName, _payloads[schedule.Name], new EnqueueOptions { JobId = jobId, RunAt = due }, cancellationToken, schedule.Name, schedule.GetKeepUntil(due), schedule.Arguments as IHaveJobKeys).AnyContext();
         _lastCreated[schedule.Name] = due;
         _lastJobIds[schedule.Name] = jobId;

@@ -68,6 +68,65 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         Assert.Equal($"No occurrence of CRON schedule {Schedule} created in the last 00:00:15 has succeeded", entry.Description);
     }
 
+    /// <summary>
+    /// RT13-1: with no retention, a success used to be kept only until the next occurrence was due plus a minute, so a
+    /// run of the next one longer than that left no success in the store and the check failed on every occurrence.
+    /// </summary>
+    [Theory]
+    [InlineData("0 */5 * * * *", 5, 15)]
+    [InlineData("0 0 * * * *", 60, 65)]
+    public async Task AddFoundatioCronJob_WithZeroRetention_StaysHealthyWhileTheNextOccurrenceRunsLongerThanAMinute(string cron, int gapMinutes, int windowMinutes)
+    {
+        var gap = TimeSpan.FromMinutes(gapMinutes);
+        var runner = await StartAsync(runsSchedule: true, cron: cron, succeededWithin: TimeSpan.FromMinutes(windowMinutes));
+        var occurrence = _time.GetUtcNow();
+        await WaitForOccurrenceAsync(occurrence, JobState.Succeeded);
+        for (int i = 0; i < 3; i++)
+        {
+            _time.Advance(gap);
+            occurrence += gap;
+            await WaitForOccurrenceAsync(occurrence, JobState.Succeeded);
+        }
+
+        CountEventsJob.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _time.Advance(gap);
+        await WaitForOccurrenceAsync(occurrence + gap, JobState.Running);
+        _time.Advance(TimeSpan.FromMinutes(2));
+
+        var whileRunning = await CheckAsync(runner);
+        CountEventsJob.Gate.TrySetResult();
+        await WaitForOccurrenceAsync(occurrence + gap, JobState.Succeeded);
+
+        Assert.Equal(HealthStatus.Healthy, whileRunning.Status);
+        Assert.Contains($"scheduled for {occurrence:yyyy-MM-ddTHH:mm:ss}", whileRunning.Description);
+        Assert.Equal(HealthStatus.Healthy, (await CheckAsync(runner)).Status);
+    }
+
+    /// <summary>
+    /// Each occurrence's job is kept until the occurrence after next is due, plus a minute for clocks: longer than a
+    /// scheduler could create the occurrence again, so it still runs once, and no longer than that with no retention.
+    /// </summary>
+    [Fact]
+    public async Task CronSchedule_WithZeroRetention_KeepsEachOccurrenceUntilTheOccurrenceAfterNextIsDue()
+    {
+        await StartAsync(runsSchedule: true, cron: "0 0 * * * *", succeededWithin: TimeSpan.FromMinutes(65));
+        var other = await StartAsync(runsSchedule: false, cron: "0 0 * * * *", succeededWithin: TimeSpan.FromMinutes(65));
+        var start = _time.GetUtcNow();
+        await WaitForOccurrenceAsync(start, JobState.Succeeded);
+        const string first = "cron:tests.count-events:20260101T120000Z";
+        Assert.Equal(new DateTimeOffset(2026, 1, 1, 14, 1, 0, TimeSpan.Zero), (await _store.GetAsync(first, TestCancellationToken))!.RetainUntil);
+
+        _time.Advance(TimeSpan.FromHours(1));
+        await WaitForOccurrenceAsync(start.AddHours(1), JobState.Succeeded);
+        await new JobScheduler(other.GetRequiredService<JobsRuntime>(), other.GetRequiredService<JobClient>()).RunDueAsync(_time.GetUtcNow() - TimeSpan.FromHours(1), TestCancellationToken);
+        _time.Advance(TimeSpan.FromMinutes(61));
+        await WaitForOccurrenceAsync(start.AddHours(2), JobState.Succeeded);
+
+        Assert.Null(await _store.GetAsync(first, TestCancellationToken));
+        Assert.Equal(2, await _store.CountAsync(JobState.Succeeded, Schedule, TestCancellationToken));
+        Assert.Equal(0, await _store.CountAsync(JobState.Queued, Schedule, TestCancellationToken));
+    }
+
     [Fact]
     public async Task AddFoundatioCronJob_WhenTheOccurrencesFail_ReportsTheFailureStatus()
     {
@@ -252,6 +311,8 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
 
     public override async ValueTask DisposeAsync()
     {
+        CountEventsJob.Gate?.TrySetResult();
+        CountEventsJob.Gate = null;
         await StopAsync();
         await base.DisposeAsync();
     }
@@ -326,10 +387,25 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         }
     }
 
+    private async Task WaitForOccurrenceAsync(DateTimeOffset occurrence, JobState state)
+    {
+        string id = $"cron:{Schedule}:{occurrence.UtcDateTime:yyyyMMdd'T'HHmmss'Z'}";
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while ((await _store.GetAsync(id, TestCancellationToken))?.State != state)
+        {
+            if (DateTime.UtcNow > deadline)
+                throw new TimeoutException($"{id} did not reach {state}; it is {(await _store.GetAsync(id, TestCancellationToken))?.State.ToString() ?? "missing"}.");
+
+            await Task.Delay(10, TestCancellationToken);
+        }
+    }
+
     [Job(Name = Schedule)]
     public sealed class CountEventsJob : IJobHandler
     {
-        public Task HandleAsync(IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+        public static volatile TaskCompletionSource? Gate;
+
+        public Task HandleAsync(IJobContext context, CancellationToken cancellationToken) => Gate?.Task.WaitAsync(cancellationToken) ?? Task.CompletedTask;
     }
 
     public sealed class LegacyCountJob : IJob
