@@ -100,7 +100,8 @@ internal sealed class JobScheduler
                 var now = _runtime.TimeProvider.GetUtcNow();
                 var nextWake = await RunDueAsync(now, token).AnyContext();
                 var sleep = nextWake - _runtime.TimeProvider.GetUtcNow();
-                await _runtime.TimeProvider.SafeDelay(sleep < TimeSpan.FromMilliseconds(10) ? TimeSpan.FromMilliseconds(10) : sleep, token).AnyContext();
+                if (sleep > TimeSpan.Zero)
+                    await _runtime.TimeProvider.SafeDelay(sleep < TimeSpan.FromMilliseconds(10) ? TimeSpan.FromMilliseconds(10) : sleep, token).AnyContext();
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
