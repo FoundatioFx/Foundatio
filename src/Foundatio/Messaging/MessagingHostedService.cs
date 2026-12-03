@@ -9,8 +9,10 @@ using Microsoft.Extensions.Logging;
 namespace Foundatio.Messaging;
 
 /// <summary>
-/// Starts a processor for every source that registered handlers. When the host begins stopping, they and the legacy
-/// bus's stop receiving at once, together with the job worker, and then drain while the host stops its other services.
+/// Starts a processor for every source that registered handlers. When the host begins stopping, they stop receiving
+/// at once, together with the job worker, and then drain while the host stops its other services. The legacy bus keeps
+/// receiving through the drain, so draining work still sees other instances' cache invalidations, and stops once the
+/// host has stopped.
 /// </summary>
 internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposable
 {
@@ -22,6 +24,8 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
     private readonly object _stopLock = new();
     private Task _gatedStart = Task.CompletedTask;
     private Task? _stop;
+    private Task? _legacyBusStop;
+    private bool _hostRaisesLifecycleEvents;
 
     public MessagingHostedService(MessagingRuntime runtime, MessagingRegistrations registrations, IServiceProvider services)
     {
@@ -53,14 +57,33 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
     /// <summary>Stops receiving as soon as the host begins stopping, before any hosted service's <see cref="StopAsync"/>, and starts draining.</summary>
     public Task StoppingAsync(CancellationToken cancellationToken)
     {
+        Volatile.Write(ref _hostRaisesLifecycleEvents, true);
         BeginStop(cancellationToken);
         return Task.CompletedTask;
     }
 
-    /// <summary>Waits for the drain <see cref="StoppingAsync"/> started, or stops now when the host did not call it.</summary>
-    public Task StopAsync(CancellationToken cancellationToken) => BeginStop(cancellationToken);
+    /// <summary>
+    /// Waits for the drain <see cref="StoppingAsync"/> started, or stops now when the host did not call it. A host that
+    /// did not call it won't call <see cref="StoppedAsync"/> either, so the legacy bus stops here after the drain.
+    /// </summary>
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await BeginStop(cancellationToken).AnyContext();
+        }
+        finally
+        {
+            if (!Volatile.Read(ref _hostRaisesLifecycleEvents))
+                await StopLegacyBus(cancellationToken).AnyContext();
+        }
+    }
 
-    public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    /// <summary>
+    /// Stops the legacy bus once every hosted service has stopped, which deletes its instance subscriptions, or they
+    /// would keep getting a copy of every publish until they expire.
+    /// </summary>
+    public Task StoppedAsync(CancellationToken cancellationToken) => StopLegacyBus(cancellationToken);
 
     /// <summary>Ends a wait for the startup gate when the host is disposed without being stopped.</summary>
     public void Dispose() => _stopping.Cancel();
@@ -69,6 +92,12 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
     {
         lock (_stopLock)
             return _stop ??= StopCoreAsync(cancellationToken);
+    }
+
+    private Task StopLegacyBus(CancellationToken cancellationToken)
+    {
+        lock (_stopLock)
+            return _legacyBusStop ??= _runtime.LegacyBus?.StopReceivingAsync(_runtime.Options.ShutdownTimeout, cancellationToken) ?? Task.CompletedTask;
     }
 
     /// <summary>Stops every processor, even when starting them failed or was interrupted by this shutdown.</summary>
@@ -87,9 +116,7 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
         if (_runtime.HostState != ProcessingState.Faulted)
             _runtime.HostState = ProcessingState.Stopped;
 
-        // The legacy bus's instance subscriptions go too, or they would keep getting a copy of every publish until they expire.
-        var legacyBus = _runtime.LegacyBus?.StopReceivingAsync(_runtime.Options.ShutdownTimeout, cancellationToken) ?? Task.CompletedTask;
-        await Task.WhenAll(_runtime.StopAllAsync(cancellationToken), legacyBus).AnyContext();
+        await _runtime.StopAllAsync(cancellationToken).AnyContext();
     }
 
     private async Task StartWhenTheGateOpensAsync()

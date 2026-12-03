@@ -245,6 +245,69 @@ public class LegacyMessageBusInteropTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task StopAsync_WhileAHandlerDrains_KeepsReceivingOtherInstancesLegacyPublishes()
+    {
+        // Arrange
+        var transport = new InMemoryMessageTransport();
+        _transports.Add(transport);
+        var inFlight = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var draining = await StartHostAsync(m => m.UseTransport(transport).MapMessage<InteropEvent>("interop-event")
+            .AddConsumer<InteropEvent>(async (_, _, _) =>
+            {
+                inFlight.TrySetResult();
+                await release.Task;
+            }));
+        var other = await StartHostAsync(m => m.UseTransport(transport).MapMessage<InteropEvent>("interop-event"));
+        var legacy = new Counter();
+        await draining.Services.GetRequiredService<IMessageBus>().SubscribeAsync<LegacyOnlyEvent>(_ => legacy.Increment(), TestCancellationToken);
+        await draining.Services.GetRequiredService<IMessageClient>().SendAsync(new InteropEvent(1), cancellationToken: TestCancellationToken);
+        await inFlight.Task.WaitAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+
+        // Act
+        var stopping = draining.StopAsync(TestCancellationToken);
+        await other.Services.GetRequiredService<IMessageBus>().PublishAsync(new LegacyOnlyEvent(1), cancellationToken: TestCancellationToken);
+
+        // Assert
+        try
+        {
+            await legacy.WaitForAsync(1, TestCancellationToken);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await stopping;
+        Assert.Equal(0, transport.CountSubscriptions("messages"));
+    }
+
+    [Fact]
+    public async Task StopAsync_OfTheHostedServicesWithoutTheLifecycleEvents_DeletesTheLegacyBusInstanceSubscriptions()
+    {
+        // Arrange
+        var transport = new InMemoryMessageTransport();
+        _transports.Add(transport);
+        var services = new ServiceCollection();
+        services.AddLogging(l => l.AddTestLogger(_output));
+        services.AddFoundatioMessaging(m => m.UseTransport(transport).UseServiceName("interop").AddLegacyMessageBus()
+            .AddSubscriber<InteropEvent>((_, _, _) => Task.CompletedTask));
+        await using var provider = services.BuildServiceProvider();
+        var hostedServices = provider.GetServices<IHostedService>().ToList();
+        foreach (var hostedService in hostedServices)
+            await hostedService.StartAsync(TestCancellationToken);
+        await provider.GetRequiredService<IMessageBus>().SubscribeAsync<LegacyOnlyEvent>(_ => { }, TestCancellationToken);
+        Assert.Equal(1, transport.CountSubscriptions("messages"));
+
+        // Act
+        foreach (var hostedService in hostedServices)
+            await hostedService.StopAsync(TestCancellationToken);
+
+        // Assert
+        Assert.Equal(0, transport.CountSubscriptions("messages"));
+    }
+
+    [Fact]
     public async Task AddLegacyMessageBus_WithANullMigratedType_FailsWhenTheBusIsResolved()
     {
         var host = await StartHostAsync(m => m.AddLegacyMessageBus(o => o.MigratedMessageTypes.Add(null!)));
