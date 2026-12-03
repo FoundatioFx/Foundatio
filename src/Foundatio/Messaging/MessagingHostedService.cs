@@ -37,6 +37,9 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        _logger.LogInformation("Messaging uses {QueueTransport} for queues and {TopicTransport} for topics",
+            MessagingInstruments.GetSystemName(_runtime.QueueTransport), MessagingInstruments.GetSystemName(_runtime.TopicTransport));
+
         if (_registrations.Handlers.Count == 0)
             return Task.CompletedTask;
 

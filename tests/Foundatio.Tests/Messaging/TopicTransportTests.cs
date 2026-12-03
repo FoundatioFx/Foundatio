@@ -171,6 +171,18 @@ public class TopicTransportTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task StartAsync_WithTopicsOnTheirOwnTransport_LogsTheTransportOfEachKind()
+    {
+        await using var queues = new RecordedTransport();
+        await using var topics = new InMemoryMessageTransport();
+
+        await using var host = await MessagingTestHost.StartAsync(queues.Transport, Log, "split", m => m.ForTopics(t => t.UseTransport(topics)));
+
+        var entry = Assert.Single(Log.LogEntries, e => e.Message.StartsWith("Messaging uses", StringComparison.Ordinal));
+        Assert.Equal((LogLevel.Information, "Messaging uses intercepting for queues and inmemory for topics"), (entry.LogLevel, entry.Message));
+    }
+
+    [Fact]
     public async Task LegacyMessageBus_WithTopicsOnTheirOwnTransport_PublishesAndSubscribesOnTheTopicTransport()
     {
         await using var queues = new RecordedTransport();
