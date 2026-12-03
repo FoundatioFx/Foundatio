@@ -70,6 +70,9 @@ public sealed class InterceptingMessageTransport(IMessageTransport inner, Transp
     /// <summary>Runs before each <see cref="IMessageTransport.DeleteAsync"/>.</summary>
     public Action<MessageSource>? OnDelete { get; set; }
 
+    /// <summary>Runs on each <see cref="DisposeAsync"/>, after it is counted.</summary>
+    public Action? OnDispose { get; set; }
+
     /// <summary>How many times <see cref="DisposeAsync"/> was called. The inner transport is never disposed.</summary>
     public int DisposeCalls => Volatile.Read(ref _disposeCalls);
 
@@ -140,6 +143,7 @@ public sealed class InterceptingMessageTransport(IMessageTransport inner, Transp
     public ValueTask DisposeAsync()
     {
         Interlocked.Increment(ref _disposeCalls);
+        OnDispose?.Invoke();
         return ValueTask.CompletedTask;
     }
 

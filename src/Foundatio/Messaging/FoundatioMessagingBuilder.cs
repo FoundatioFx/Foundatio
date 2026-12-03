@@ -7,6 +7,7 @@ using Foundatio.Messaging.Transport;
 using Foundatio.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 
 namespace Foundatio.Messaging;
 
@@ -66,7 +67,7 @@ public sealed class FoundatioMessagingBuilder
         if (_forTopics)
         {
             // Created by the service provider, so the provider disposes it, and with it the transport.
-            Services.ReplaceSingleton(sp => new TopicTransportRegistration(factory(sp)));
+            Services.ReplaceSingleton(sp => new TopicTransportRegistration(factory(sp), sp.GetService<ILoggerFactory>()?.CreateLogger<TopicTransportRegistration>()));
             return this;
         }
 

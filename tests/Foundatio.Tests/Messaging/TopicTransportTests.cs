@@ -313,6 +313,30 @@ public class TopicTransportTests : TestWithLoggingBase
         Assert.Equal((1, 1), (queues.DisposeCalls, topics.DisposeCalls));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Dispose_WhenOneTransportThrows_StillDisposesTheOther(bool topicsThrow)
+    {
+        var queues = new InterceptingMessageTransport(new InMemoryMessageTransport());
+        var topics = new InterceptingMessageTransport(new InMemoryMessageTransport());
+        (topicsThrow ? topics : queues).OnDispose = () => throw new MessageBusException("The broker connection is gone.");
+        var services = new ServiceCollection();
+        services.AddFoundatioMessaging(m => m.UseTransport(_ => queues).ForTopics(t => t.UseTransport(_ => topics)).UseServiceName("split"));
+        var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<IMessageClient>();
+
+        try
+        {
+            await provider.DisposeAsync();
+        }
+        catch (MessageBusException)
+        {
+        }
+
+        Assert.Equal((1, 1), (queues.DisposeCalls, topics.DisposeCalls));
+    }
+
     [Fact]
     public async Task Dispose_WithTransportsPassedAsInstances_DisposesNeither()
     {
