@@ -309,6 +309,7 @@ public class TopicTransportTests : TestWithLoggingBase
         var error = Assert.Throws<ArgumentException>(() => new ServiceCollection().AddFoundatioMessaging(m => m.UseInMemory().ForTopics(_ => { })));
 
         Assert.Contains("UseRedis()", error.Message);
+        Assert.DoesNotContain("UseInMemory()", error.Message);
     }
 
     [Fact]

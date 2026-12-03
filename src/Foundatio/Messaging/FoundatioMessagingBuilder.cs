@@ -107,7 +107,7 @@ public sealed class FoundatioMessagingBuilder
         var topics = new FoundatioMessagingBuilder(Services, _registrations, forTopics: true);
         configure(topics);
         if (!topics._transportChosen)
-            throw new ArgumentException("Choose the topics' transport inside ForTopics, for example ForTopics(t => t.UseRedis()) or ForTopics(t => t.UseInMemory()).", nameof(configure));
+            throw new ArgumentException("Choose the topics' transport inside ForTopics, for example ForTopics(t => t.UseRedis()).", nameof(configure));
 
         return this;
     }

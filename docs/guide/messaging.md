@@ -183,7 +183,7 @@ builder.Services.AddFoundatioMessaging(m => m
     .AddSubscriber<EntityChangedHandler>(new SubscriptionOptions { Scope = SubscriptionScope.Instance }));   // Redis
 ```
 
-- Processes that share a topic must all put topics on the same transport, and the same goes for queues.
+- Processes that share a topic must all put topics on the same transport, and the same goes for queues. `ForTopics(t => t.UseInMemory())` keeps every publish, and the legacy bus's cache invalidations, inside one process, so use it only in a single-process app or a test.
 - Each transport's limits apply to its own traffic: `MaxPublishDelay` and the message size of the topics' transport to publishes, those of the queues' transport to sends.
 - `IMessageAdmin`, `IWorkMonitor` backlogs, health checks and the `messaging.system` of metrics and traces read each source on its own transport; replayed dead letters go back to their source's transport. To test your split, build the app's services without the harness and check `IMessageAdmin.GetTransportName(source)`, the `messaging.system` of metrics and traces, for example `Assert.Equal("redis", admin.GetTransportName(admin.GetSubscription<EntityChanged>()))`. At startup the host logs which transport each kind uses, for example `Messaging uses azurestoragequeue for queues and redis for topics`.
 - The service provider creates and disposes each transport, except one you pass as an instance. The [test harness](#testing) ignores `ForTopics`, as it does `Use...` calls: its in-memory transport, or `Transport`, carries both.
