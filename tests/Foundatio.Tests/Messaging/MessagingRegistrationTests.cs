@@ -61,6 +61,54 @@ public class MessagingRegistrationTests : TestWithLoggingBase
         Assert.Contains("IMessageHandler<T>", notAHandler.Message);
     }
 
+    [Fact]
+    public async Task UseMessageConventions_NamesAndRoutesEveryTypeThatDoesNotNameItself()
+    {
+        var seen = new ConcurrentQueue<string>();
+        await using var host = await StartAsync(m => m
+            .UseMessageConventions(c =>
+            {
+                c.Name = type => $"tests.{type.Name.ToLowerInvariant()}";
+                c.Queue = type => type == typeof(PlaceOrder) ? "tests.order-commands" : null;
+            })
+            .MapMessage<ShipOrder>("tests.ship")
+            .AddConsumer<PlaceOrderHandler>()
+            .AddSubscriber<OrderPlacedHandler>()
+            .AddConsumer<ShipOrder>((_, context, _) => Record(seen, context))
+            .AddSubscriber<AttributedEvent>((_, context, _) => Record(seen, context)));
+
+        await host.Client.SendAsync(new PlaceOrder(1), cancellationToken: TestCancellationToken);
+        await host.Client.PublishAsync(new OrderPlaced(2), cancellationToken: TestCancellationToken);
+        await host.Client.SendAsync(new ShipOrder(3), cancellationToken: TestCancellationToken);
+        await host.Client.PublishAsync(new AttributedEvent(4), cancellationToken: TestCancellationToken);
+        await _calls.WaitForAsync(2, TestCancellationToken);
+        Assert.True(await _transport.WaitUntilIdleAsync(TimeSpan.FromSeconds(10), TestCancellationToken));
+
+        var processors = host.Services.GetRequiredService<MessagingStatus>().GetProcessors().Select(p => p.Name).Order().ToList();
+        Assert.Equal(["queue:tests.order-commands", "queue:tests.ship", "subscription:tests.attributed/tests", "subscription:tests.orderplaced/tests"], processors);
+        Assert.Equal(["tests.attributed", "tests.ship"], seen.Order());
+    }
+
+    [Fact]
+    public async Task UseMessageConventions_GivingAnInvalidName_FailsAtStartupNamingTheType()
+    {
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => StartAsync(m => m
+            .UseMessageConventions(c => c.Name = type => $"tests/{type.Name}")
+            .AddConsumer<PlaceOrderHandler>()));
+
+        Assert.Contains(nameof(PlaceOrder), error.Message);
+        Assert.Contains("convention", error.Message);
+    }
+
+    [Fact]
+    public void UseMessageConventions_InsideForTopics_Throws()
+    {
+        var services = new ServiceCollection();
+
+        Assert.Throws<InvalidOperationException>(() => services.AddFoundatioMessaging(m => m.UseInMemory().ForTopics(t => t.UseInMemory().UseMessageConventions(c => c.Name = _ => "x"))));
+        Assert.Throws<ArgumentNullException>(() => services.AddFoundatioMessaging(m => m.UseMessageConventions(null!)));
+    }
+
     public override async ValueTask DisposeAsync()
     {
         await _transport.DisposeAsync();
@@ -78,8 +126,16 @@ public class MessagingRegistrationTests : TestWithLoggingBase
 
     private static string NameOf<T>() => typeof(T).FullName!.Replace('+', '.');
 
+    private static Task Record(ConcurrentQueue<string> seen, IMessageContext context)
+    {
+        seen.Enqueue(context.MessageType);
+        return Task.CompletedTask;
+    }
+
     public record PlaceOrder(int OrderId);
     public record OrderPlaced(int OrderId);
+    public record ShipOrder(int OrderId);
+    [Message("tests.attributed")] public record AttributedEvent(int OrderId);
 
     public sealed class PlaceOrderHandler(HandlerCalls calls) : IMessageHandler<PlaceOrder>
     {

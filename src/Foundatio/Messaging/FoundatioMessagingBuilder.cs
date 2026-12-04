@@ -241,6 +241,25 @@ public sealed class FoundatioMessagingBuilder
         return this;
     }
 
+    /// <summary>
+    /// Names and routes every message type that doesn't name itself with <see cref="MapMessage{T}"/> or
+    /// <see cref="MessageAttribute"/>, for example after its module, so moving a class doesn't rename its queue and
+    /// strand the messages in it. Set the same conventions in every service that shares the types. Each call changes the
+    /// same <see cref="MessageConventions"/>.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// m.UseMessageConventions(c => c.Name = type => $"{type.Namespace!.Split('.')[1].ToLowerInvariant()}.{type.Name}");
+    /// </code>
+    /// </example>
+    public FoundatioMessagingBuilder UseMessageConventions(Action<MessageConventions> configure)
+    {
+        ThrowIfForTopics();
+        ArgumentNullException.ThrowIfNull(configure);
+        configure(_registrations.Conventions ??= new MessageConventions());
+        return this;
+    }
+
     /// <summary>Gives <typeparamref name="T"/> a stable wire name, and optionally its queue and topic. Same as <see cref="MessageAttribute"/>.</summary>
     public FoundatioMessagingBuilder MapMessage<T>(string name, string? queue = null, string? topic = null) where T : class
         => MapMessage(typeof(T), name, queue, topic);

@@ -412,6 +412,20 @@ A subscriber ignores types on its topic that it has no handler for. A handler fo
 - **Derived types this service can't load,** defined only in the publisher, arrive as the most derived concrete base type the handler accepts, without the fields that type lacks.
 - **When every base type the handler accepts is abstract or an interface,** there is nothing to deserialize such a message as. On a topic the handler misses it, and Foundatio logs a warning once per type; on a queue it is retried, then dead-lettered. Move the type into the base type's assembly, or map a concrete type to its name with `MapMessage<T>("name")`.
 
+### Naming conventions
+
+The default name is the type's full name, so moving a class to another namespace renames its queue and strands the messages waiting in it. To name every type by one rule instead of one attribute or `MapMessage` per type, set conventions:
+
+```csharp
+m.UseMessageConventions(c =>
+{
+    c.Name = type => $"{ModuleOf(type)}.{Kebab(type.Name)}";   // orders.place-order
+    c.Queue = type => type.Namespace!.EndsWith(".Billing") ? "billing.commands" : null;
+});
+```
+
+A convention fills only what a type leaves unset: `MapMessage` wins, then `[Message]`, then the convention, then the default. Returning null leaves that type to the next rule. `Topic` works like `Queue`. A convention runs once per type, so it may use reflection; it must give the same answer in every service that shares the type, so put it in shared code. A name that isn't valid fails at startup for handled types, and on the first send of others.
+
 ## Registering handlers found by reflection
 
 `AddConsumer`, `AddSubscriber` and `MapMessage` each have a `Type` overload, for handlers and message types an app finds by scanning its assemblies:

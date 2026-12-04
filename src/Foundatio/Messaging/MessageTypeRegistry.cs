@@ -15,11 +15,20 @@ internal sealed class MessageTypeRegistry
     private readonly ConcurrentDictionary<Type, string?> _baseTypeNames = new();
     private readonly ConcurrentDictionary<Type, byte> _scannedBaseTypes = new();
     private readonly object _lock = new();
+    private readonly MessageConventions? _conventions;
+
+    /// <param name="conventions">Name and route the types that don't name themselves.</param>
+    public MessageTypeRegistry(MessageConventions? conventions = null)
+    {
+        _conventions = conventions;
+    }
 
     public void Map(Type type, string name, string? queue = null, string? topic = null)
     {
         ArgumentNullException.ThrowIfNull(type);
-        var route = new MessageRoute(type, ValidateName(name, nameof(name)), ValidateName(queue ?? name, nameof(queue)), ValidateName(topic ?? name, nameof(topic)));
+        var route = new MessageRoute(type, ValidateName(name, nameof(name)),
+            ValidateName(queue ?? ApplyConvention(_conventions?.Queue, type, nameof(MessageConventions.Queue)) ?? name, nameof(queue)),
+            ValidateName(topic ?? ApplyConvention(_conventions?.Topic, type, nameof(MessageConventions.Topic)) ?? name, nameof(topic)));
 
         lock (_lock)
         {
@@ -138,13 +147,31 @@ internal sealed class MessageTypeRegistry
         _types[route.Name] = route.Type;
     }
 
-    private static MessageRoute CreateRoute(Type type)
+    private MessageRoute CreateRoute(Type type)
     {
         var attribute = type.GetCustomAttribute<MessageAttribute>(inherit: false);
-        string name = attribute?.Name is { } attributeName ? ValidateName(attributeName, nameof(MessageAttribute.Name)) : GetDefaultName(type);
+        string name = attribute?.Name is { } attributeName ? ValidateName(attributeName, nameof(MessageAttribute.Name)) : GetConventionalName(type);
         return new MessageRoute(type, name,
-            attribute?.Queue is { } queue ? ValidateName(queue, nameof(MessageAttribute.Queue)) : name,
-            attribute?.Topic is { } topic ? ValidateName(topic, nameof(MessageAttribute.Topic)) : name);
+            attribute?.Queue is { } queue ? ValidateName(queue, nameof(MessageAttribute.Queue)) : ApplyConvention(_conventions?.Queue, type, nameof(MessageConventions.Queue)) ?? name,
+            attribute?.Topic is { } topic ? ValidateName(topic, nameof(MessageAttribute.Topic)) : ApplyConvention(_conventions?.Topic, type, nameof(MessageConventions.Topic)) ?? name);
+    }
+
+    /// <summary>The name <see cref="MessageConventions.Name"/> gives <paramref name="type"/>, or its default name.</summary>
+    private string GetConventionalName(Type type) => ApplyConvention(_conventions?.Name, type, nameof(MessageConventions.Name)) ?? GetDefaultName(type);
+
+    private static string? ApplyConvention(Func<Type, string?>? convention, Type type, string member)
+    {
+        if (convention?.Invoke(type) is not { } value)
+            return null;
+
+        try
+        {
+            return ValidateName(value, member);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new ArgumentException($"The MessageConventions.{member} convention gave {type.FullName} \"{value}\", which is not a valid name. Use letters, digits, '.', '_' and '-'.", member, ex);
+        }
     }
 
     private static IEnumerable<Type> GetLoadableTypes(Assembly assembly)
@@ -189,7 +216,7 @@ internal sealed class MessageTypeRegistry
 
         try
         {
-            return type.GetCustomAttribute<MessageAttribute>(inherit: false)?.Name is { } name ? ValidateName(name, nameof(MessageAttribute.Name)) : GetDefaultName(type);
+            return type.GetCustomAttribute<MessageAttribute>(inherit: false)?.Name is { } name ? ValidateName(name, nameof(MessageAttribute.Name)) : GetConventionalName(type);
         }
         catch (ArgumentException)
         {
