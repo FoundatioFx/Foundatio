@@ -74,7 +74,27 @@ internal sealed class OutboxSql
         CompletePrefix = $"DELETE FROM {table} WHERE {id} IN (";
         Retry = $"UPDATE {table} SET {availableAt} = {After("@delay")}, {lastError} = @error WHERE {id} = @id AND {parkedAt} IS NULL;";
         Park = $"UPDATE {table} SET {parkedAt} = {Now}, {availableAt} = NULL, {lastError} = @error WHERE {id} = @id;";
-        Stats = $"SELECT COUNT(CASE WHEN {parkedAt} IS NULL THEN 1 END), COUNT({parkedAt}), MIN(CASE WHEN {parkedAt} IS NULL THEN {createdAt} END) FROM {table};";
+        string pending = $"COUNT(CASE WHEN {parkedAt} IS NULL THEN 1 END)", parked = $"COUNT({parkedAt})", oldest = $"MIN(CASE WHEN {parkedAt} IS NULL THEN {createdAt} END)";
+        Stats = dialect == OutboxDialect.SqlServer
+            // Without READ_COMMITTED_SNAPSHOT, a plain count waits for the rows an app's open transaction inserted for as
+            // long as it stays open; after waiting half a second, count again skipping locked rows, which are either
+            // uncommitted or being claimed.
+            ? $"""
+                SET NOCOUNT ON;
+                DECLARE @pending bigint, @parked bigint, @oldest datetime2(7);
+                SET LOCK_TIMEOUT 500;
+                BEGIN TRY
+                    SELECT @pending = {pending}, @parked = {parked}, @oldest = {oldest} FROM {table};
+                END TRY
+                BEGIN CATCH
+                    SET LOCK_TIMEOUT -1;
+                    IF ERROR_NUMBER() <> 1222 THROW;
+                    SELECT @pending = {pending}, @parked = {parked}, @oldest = {oldest} FROM {table} WITH (READPAST);
+                END CATCH
+                SET LOCK_TIMEOUT -1;
+                SELECT @pending, @parked, @oldest;
+                """
+            : $"SELECT {pending}, {parked}, {oldest} FROM {table};";
     }
 
     public OutboxDialect Dialect { get; }

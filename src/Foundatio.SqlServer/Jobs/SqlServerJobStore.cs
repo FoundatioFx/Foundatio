@@ -47,6 +47,7 @@ public sealed class SqlServerJobStore : IJobStore
     internal const int MaxKeyLength = 400;
     private const int MaxClaimBatch = 100;
     private const int ClaimSlack = 16;
+    private const int ReadLockTimeoutMilliseconds = 500;
     private const int SweepBatchSize = 500;
     private const int MaxSweepBatches = 10;
     private const string Columns = "id, name, state, payload, correlation_id, schedule_name, concurrency_key, deduplication_key, headers, attempt, created_at, available_at, scheduled_for, retain_until, updated_at, started_at, completed_at, progress, message, error, cancellation_requested, worker_id, claim_token, lease_expires_at";
@@ -217,8 +218,9 @@ public sealed class SqlServerJobStore : IJobStore
                 SET @parked = @@ROWCOUNT;
             END
 
-            -- Of a free key's jobs, only the one due longest may run, and only when no job of the key due before it is
-            -- outside the candidates (held by another claim).
+            -- Of a free key's jobs, only the one due longest may run, and only when no queued job of the key due before it
+            -- is outside the candidates. Rows other transactions hold are skipped: a job a caller's open transaction
+            -- creates isn't there until it commits.
             UPDATE c SET first_of_key = 1 FROM @c c
             WHERE c.park = 0 AND c.concurrency_key IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM @c o WHERE o.park = 0 AND o.name = c.name AND o.concurrency_key = c.concurrency_key
@@ -226,7 +228,7 @@ public sealed class SqlServerJobStore : IJobStore
 
             UPDATE c SET behind = 1 FROM @c c
             WHERE c.first_of_key = 1 AND c.queued = 1 AND c.holder IS NULL AND EXISTS (
-                SELECT 1 FROM {_jobs} e WITH (INDEX([IX_jobs_key_due]))
+                SELECT 1 FROM {_jobs} e WITH (READPAST, INDEX([IX_jobs_key_due]))
                 WHERE e.name = c.name AND e.concurrency_key IS NOT NULL AND e.concurrency_key = c.concurrency_key AND e.due_at IS NOT NULL
                     AND (e.due_at < c.due_at OR (e.due_at = c.due_at AND e.seq < c.seq)) AND e.state = 0) OPTION (KEEPFIXED PLAN);
 
@@ -650,11 +652,7 @@ public sealed class SqlServerJobStore : IJobStore
                     parameters.Add(new SqlParameter("@state", SqlDbType.TinyInt) { Value = (byte)value });
                 if (name is not null)
                     parameters.Add(Text("@name", name, MaxNameLength));
-            }, async reader =>
-            {
-                await reader.ReadAsync(cancellationToken).AnyContext();
-                return reader.GetInt64(0);
-            }, cancellationToken).AnyContext();
+            }, async reader => await reader.ReadAsync(cancellationToken).AnyContext() ? reader.GetInt64(0) : 0, cancellationToken).AnyContext();
         }
         catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
         {
@@ -964,17 +962,39 @@ public sealed class SqlServerJobStore : IJobStore
     }
 
     /// <summary>
-    /// Runs a read of jobs, built by <paramref name="sql"/> around a table hint, again when it was chosen as a deadlock
-    /// victim.
+    /// Runs a read of jobs, built by <paramref name="sql"/> around a table hint, so it never waits long for rows another
+    /// transaction holds: when it waits more than <see cref="ReadLockTimeoutMilliseconds"/> for a lock, as it would for
+    /// as long as a caller's transaction that created a job stays open, it is read again skipping such rows (READPAST).
+    /// Without READ_COMMITTED_SNAPSHOT, the default outside Azure SQL, plain reads wait for locks; with it, they never do.
+    /// A read chosen as a deadlock victim runs again. <c>read</c> reads one result set, which may be empty or cut short
+    /// when the read is repeated.
     /// </summary>
     private static Task<T> ReadAsync<T>(SqlConnection connection, Func<string, string> sql, Action<SqlParameterCollection> addParameters, Func<SqlDataReader, Task<T>> read, CancellationToken cancellationToken)
     {
+        string text = $"""
+            SET NOCOUNT ON; SET LOCK_TIMEOUT {ReadLockTimeoutMilliseconds};
+            BEGIN TRY
+                {sql("")}
+            END TRY
+            BEGIN CATCH
+                SET LOCK_TIMEOUT -1;
+                IF ERROR_NUMBER() <> 1222 THROW;
+                {sql(" WITH (READPAST)")}
+            END CATCH
+            SET LOCK_TIMEOUT -1;
+            """;
+
         return SqlServerDatabase.RetryOnDeadlockAsync(async () =>
         {
-            await using var command = SqlServerDatabase.Command(connection, sql(""));
+            await using var command = SqlServerDatabase.Command(connection, text);
             addParameters(command.Parameters);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken).AnyContext();
-            return await read(reader).AnyContext();
+            var result = await read(reader).AnyContext();
+            // A second result set is the read again, skipping locked rows, after the first waited too long.
+            while (await reader.NextResultAsync(cancellationToken).AnyContext())
+                result = await read(reader).AnyContext();
+
+            return result;
         });
     }
 
