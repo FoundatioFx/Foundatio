@@ -179,10 +179,21 @@ public sealed class SqlServerJobStore : IJobStore
                 behind bit NOT NULL DEFAULT 0,
                 park bit NOT NULL DEFAULT 0,
                 pick bit NOT NULL DEFAULT 0);
-            DECLARE @round int = 0, @parked int = 1;
-            INSERT INTO @names (name, most) SELECT name, most FROM {claimRequest};
+            DECLARE @round int = 0, @parked int = 1, @locked nvarchar(200) = N'', @resource nvarchar(255), @lock_result int;
+            INSERT INTO @names (name, most) SELECT name, most FROM {claimRequest} WHERE most > 0;
 
             BEGIN TRAN;
+            -- Claims of a name's keyed jobs take turns, each holding the name's application lock until it commits, so two
+            -- never lock job_keys rows in opposite orders and deadlock. Names are locked in one order, by code point.
+            WHILE 1 = 1
+            BEGIN
+                SELECT TOP (1) @locked = name FROM @names WHERE name > @locked ORDER BY name;
+                IF @@ROWCOUNT = 0 BREAK;
+                SET @resource = N'foundatio:jobs:{_database.Schema}:' + CONVERT(nvarchar(64), HASHBYTES('SHA2_256', @locked), 2);
+                EXEC @lock_result = sp_getapplock @Resource = @resource, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 30000;
+                IF @lock_result < 0 THROW 50001, N'Timed out waiting for another claim of the same job name.', 1;
+            END
+
             -- Take the jobs due longest of each name, skipping those other claims hold, and set aside the queued ones whose
             -- concurrency key another job holds, looking again past them until none is left among the candidates.
             WHILE @parked > 0 AND @round < 10
