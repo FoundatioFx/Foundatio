@@ -65,7 +65,7 @@ public static class JobsServiceCollectionExtensions
 
         var store = services.GetService<TestHarnessRegistration>()?.Store
             ?? services.GetService<IJobStore>()
-            ?? throw new InvalidOperationException("No job store is configured. Inside AddFoundatioJobs, call UseInMemory(), UseRedis() from Foundatio.Redis, or UseStore().");
+            ?? throw new InvalidOperationException("No job store is configured. Inside AddFoundatioJobs, call UseInMemory(), UseRedis() from Foundatio.Redis, UseSqlServer() from Foundatio.SqlServer, or UseStore().");
 
         var (jobs, schedules) = SelectRun(services, registrations);
         foreach (var job in jobs.Values)
@@ -94,7 +94,8 @@ public static class JobsServiceCollectionExtensions
             Jobs = jobs,
             Schedules = schedules,
             Observer = services.GetService<IJobsObserver>(),
-            Tracker = services.GetRequiredService<WorkTracker>()
+            Tracker = services.GetRequiredService<WorkTracker>(),
+            StoreIsProcessLocal = services.GetService<TestHarnessRegistration>() is null && services.GetService<ProcessLocalJobStore>() is not null
         };
     }
 

@@ -54,7 +54,7 @@ A job with arguments is named after its arguments record, which is why `[Job(Nam
 
 ## Using Redis
 
-`UseInMemory()` keeps jobs in the process, so they are lost when it stops and other instances never see them. To share jobs between instances and keep them across restarts, store them in Redis with `dotnet add package Foundatio.Redis`, or in SQL Server (see [Using SQL Server](#using-sql-server)). Messaging and jobs don't need the same backend, so an app whose messaging runs on SQS, Kafka, Azure Service Bus, Azure Storage Queues or RabbitMQ can keep its jobs in either:
+`UseInMemory()` keeps jobs in the process, so they are lost when it stops and other instances never see them; enqueuing a job the process doesn't run throws, since nothing else could run it. To share jobs between instances and keep them across restarts, store them in Redis with `dotnet add package Foundatio.Redis`, or in SQL Server (see [Using SQL Server](#using-sql-server)). Messaging and jobs don't need the same backend, so an app whose messaging runs on SQS, Kafka, Azure Service Bus, Azure Storage Queues or RabbitMQ can keep its jobs in either:
 
 ```csharp
 builder.Services.AddSingleton<IConnectionMultiplexer>(await ConnectionMultiplexer.ConnectAsync("localhost"));

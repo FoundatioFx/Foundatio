@@ -94,11 +94,28 @@ internal sealed class JobClient : IJobClient, IDisposable
 
     private EnqueuedJobName AddName<TKey>(ConcurrentDictionary<TKey, EnqueuedJobName> names, TKey key, string jobName) where TKey : notnull
     {
+        ThrowIfNeverRuns(jobName);
         WarnIfNotRunHere(jobName);
 
         // Past the cache's limit a name is not followed, since each enqueue would create a new one to follow.
         var name = new EnqueuedJobName(jobName, runsHere: _runtime.Jobs.ContainsKey(jobName) || names.Count >= MaxCachedTypes);
         return names.Count < MaxCachedTypes ? names.GetOrAdd(key, name) : name;
+    }
+
+    /// <summary>
+    /// Throws when the store is private to this process (<see cref="FoundatioJobsBuilder.UseInMemory"/>) and this
+    /// process doesn't run the job, since nothing else can.
+    /// </summary>
+    private void ThrowIfNeverRuns(string name)
+    {
+        if (!_runtime.StoreIsProcessLocal || _runtime.Jobs.ContainsKey(name))
+            return;
+
+        string reason = _runtime.Registrations.Jobs.ContainsKey(name)
+            ? "RunJobsWhere leaves it out of this process"
+            : "no job registered in this process runs it";
+        throw new InvalidOperationException($"Job {name} would never run: the in-memory job store of UseInMemory() is private to this process, and {reason}. "
+            + "Register the job with AddJob here, or use a store other processes share, such as UseRedis() or UseSqlServer().");
     }
 
     /// <summary>

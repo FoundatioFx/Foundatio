@@ -61,6 +61,12 @@ internal sealed class JobsRuntime
     /// <summary>Follows every job run for monitoring.</summary>
     public required WorkTracker Tracker { get; init; }
 
+    /// <summary>
+    /// Whether the store is <see cref="FoundatioJobsBuilder.UseInMemory"/>'s, which no other process shares, so a job
+    /// this process doesn't run can never run.
+    /// </summary>
+    public bool StoreIsProcessLocal { get; init; }
+
     /// <summary>False under the test harness, which triggers CRON jobs explicitly.</summary>
     public bool RunSchedules => Observer?.RunSchedules ?? true;
 

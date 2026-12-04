@@ -28,7 +28,11 @@ public sealed class FoundatioJobsBuilder
     /// <summary>Stores jobs in memory. They are lost when the process stops, and are not shared between processes.</summary>
     public FoundatioJobsBuilder UseInMemory()
     {
-        return UseStore(sp => new InMemoryJobStore(JobWorkerOptions.ResolveTimeProvider(sp)));
+        UseStore(sp => new InMemoryJobStore(JobWorkerOptions.ResolveTimeProvider(sp)));
+        if (!TestHarnessRegistration.IsRegistered(Services))
+            Services.AddSingleton<ProcessLocalJobStore>();
+
+        return this;
     }
 
     /// <summary>Uses a store you create and dispose yourself, for example one shared by several hosts in a test.</summary>
@@ -39,6 +43,7 @@ public sealed class FoundatioJobsBuilder
         if (TestHarnessRegistration.IsRegistered(Services))
             return this;
 
+        Services.RemoveAll<ProcessLocalJobStore>();
         Services.RemoveAll<IJobStore>();
         Services.AddSingleton(store);
         return this;
@@ -52,6 +57,7 @@ public sealed class FoundatioJobsBuilder
         if (TestHarnessRegistration.IsRegistered(Services))
             return this;
 
+        Services.RemoveAll<ProcessLocalJobStore>();
         Services.ReplaceSingleton(factory);
         return this;
     }
@@ -382,3 +388,6 @@ public sealed class FoundatioJobsBuilder
         return this;
     }
 }
+
+/// <summary>Marks the store <see cref="FoundatioJobsBuilder.UseInMemory"/> chose: private to the process, so only its own jobs can run what it holds.</summary>
+internal sealed class ProcessLocalJobStore;

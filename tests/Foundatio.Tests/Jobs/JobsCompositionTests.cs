@@ -132,6 +132,29 @@ public class JobsCompositionTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task EnqueueAsync_OnAProcessLocalStoreForAJobThisProcessDoesNotRun_Throws()
+    {
+        // Arrange
+        var unregistered = await StartAsync(j => j.UseInMemory().AddJob<CompositionTickJob>());
+        var leftOut = await StartAsync(j => j.UseInMemory().AddJob<CompositionTickJob>().AddJob<CompositionReportJob>()
+            .RunJobsWhere((_, job) => job.JobType != typeof(CompositionReportJob)));
+        var shared = await StartAsync(j => j.AddJob<CompositionTickJob>());
+
+        // Act
+        var never = await Assert.ThrowsAsync<InvalidOperationException>(() => unregistered.GetRequiredService<IJobClient>().EnqueueAsync(new CompositionReport("never"), cancellationToken: TestCancellationToken));
+        var notHere = await Assert.ThrowsAsync<InvalidOperationException>(() => leftOut.GetRequiredService<IJobClient>().EnqueueAsync(new CompositionReport("left out"), cancellationToken: TestCancellationToken));
+        var waits = await shared.GetRequiredService<IJobClient>().EnqueueAsync(new CompositionReport("elsewhere"), cancellationToken: TestCancellationToken);
+        var ticks = await unregistered.GetRequiredService<IJobClient>().EnqueueAsync<CompositionTickJob>(cancellationToken: TestCancellationToken);
+
+        // Assert
+        Assert.Contains("composition.report would never run", never.Message);
+        Assert.Contains("UseRedis()", never.Message);
+        Assert.Contains("RunJobsWhere leaves it out", notHere.Message);
+        Assert.Equal(JobState.Queued, (await waits.GetAsync(TestCancellationToken))!.State);
+        Assert.NotNull(await ticks.GetAsync(TestCancellationToken));
+    }
+
+    [Fact]
     public async Task GetScheduleHealthAsync_ReadFromAProcessThatDoesNotRunTheSchedule_ReportsTheLatestOccurrenceInAnyState()
     {
         // Arrange
