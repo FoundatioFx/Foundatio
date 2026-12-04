@@ -36,6 +36,9 @@ internal sealed class MessageHandlerRegistration
 
     private Func<IServiceProvider, object, IMessageContext, CancellationToken, Task>? _pipeline;
 
+    /// <summary>Calls the handler's <see cref="IDeadLetterHandler{T}.OnDeadLetteredAsync"/> for its message type, or null when the handler does not implement it.</summary>
+    public Func<IServiceProvider, object, IMessageContext, string, Exception?, CancellationToken, Task>? OnDeadLettered { get; private init; }
+
     /// <summary>The options deliveries use: <see cref="ConfiguredOptions"/>, with the test harness's retry delay if it sets one.</summary>
     public HandlerOptions Options { get; private set; } = new();
 
@@ -109,6 +112,15 @@ internal sealed class MessageHandlerRegistration
         if (messageTypes.Count == 0)
             throw new ArgumentException($"{handlerType.FullName} does not implement IMessageHandler<T>.", nameof(handlerType));
 
+        foreach (var deadLetterType in GetDeadLetterTypes(handlerType))
+        {
+            if (!messageTypes.Exists(deadLetterType.IsAssignableFrom))
+            {
+                throw new ArgumentException($"{handlerType.FullName} implements IDeadLetterHandler<{deadLetterType.Name}> but handles no {deadLetterType.Name} messages, so it would never be called. "
+                    + $"Implement IMessageHandler<{deadLetterType.Name}> too, or IDeadLetterHandler<T> for a message type it handles.", nameof(handlerType));
+            }
+        }
+
         foreach (var messageType in messageTypes)
         {
             var invoke = (Func<IServiceProvider, object, IMessageContext, CancellationToken, Task>)typeof(MessageHandlerRegistration)
@@ -123,7 +135,13 @@ internal sealed class MessageHandlerRegistration
                 HandlerName = handlerType.Name,
                 HandlerType = handlerType,
                 OptionsFactory = optionsFactory,
-                Invoke = invoke
+                Invoke = invoke,
+                OnDeadLettered = typeof(IDeadLetterHandler<>).MakeGenericType(messageType).IsAssignableFrom(handlerType)
+                    ? (Func<IServiceProvider, object, IMessageContext, string, Exception?, CancellationToken, Task>)typeof(MessageHandlerRegistration)
+                        .GetMethod(nameof(CreateDeadLetterInvoker), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+                        .MakeGenericMethod(handlerType, messageType)
+                        .Invoke(null, null)!
+                    : null
             };
             registration.SetOptions(options);
             yield return registration;
@@ -136,6 +154,17 @@ internal sealed class MessageHandlerRegistration
         return (services, message, context, cancellationToken) =>
             ActivatorUtilities.GetServiceOrCreateInstance<THandler>(services).HandleAsync((T)message, context, cancellationToken);
     }
+
+    private static Func<IServiceProvider, object, IMessageContext, string, Exception?, CancellationToken, Task> CreateDeadLetterInvoker<THandler, T>()
+        where THandler : class where T : class
+    {
+        return (services, message, context, reason, exception, cancellationToken) =>
+            ((IDeadLetterHandler<T>)ActivatorUtilities.GetServiceOrCreateInstance<THandler>(services)).OnDeadLetteredAsync((T)message, context, reason, exception, cancellationToken);
+    }
+
+    private static IEnumerable<Type> GetDeadLetterTypes(Type handlerType) => handlerType.GetInterfaces()
+        .Where(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IDeadLetterHandler<>))
+        .Select(i => i.GetGenericArguments()[0]);
 
     public static MessageHandlerRegistration ForDelegate<T>(Func<T, IMessageContext, CancellationToken, Task> handler, MessageHandlerKind kind, HandlerOptions options) where T : class
     {

@@ -278,6 +278,7 @@ Moving a handler to a new subscription name, or renaming one, starts that subscr
 - **Return** to complete the message.
 - **Throw** to retry. The default policy makes 5 attempts, waiting about 1s, 4s, 16s and 64s; then the message is dead-lettered.
 - **Decide without throwing**: `context.DeadLetter("invalid sku")` or `context.Retry(TimeSpan.FromMinutes(1))`.
+- **Act once it finally fails**: implement [`IDeadLetterHandler<T>`](#acting-when-a-message-is-dead-lettered) on the handler.
 
 ```csharp
 m.AddConsumer<ImportHandler>(new HandlerOptions
@@ -388,6 +389,27 @@ To export these counts as metrics for dashboards and autoscalers, add `AddBacklo
 Replayed messages keep their id, body and headers and are handled as new deliveries; the dead-letter reason, delay and expiry are dropped.
 
 Peeking receives the messages and releases them, so a page after `skip` costs `skip + max` receives, and pages keep the dead-letter queue's order on every transport but SQS, where they may overlap. `ReplayDeadLetterAsync` and `DeleteDeadLetterAsync` look through up to 10,000 dead letters for the id and return false when it isn't there. Kafka records progress by offset and can't remove one message from the middle of a topic, so on Kafka they throw `MessageBusException`; replay or purge the whole dead-letter queue instead.
+
+### Acting when a message is dead-lettered
+
+To act once when a message finally fails, for example to mark the batch it was submitting as failed, implement `IDeadLetterHandler<T>` on the handler class too. Foundatio calls it whatever sent the message to the dead-letter queue, so the handler doesn't compare `context.Attempt` with its retry policy:
+
+```csharp
+public sealed class SubmitBatchHandler(BatchService batches) : IMessageHandler<SubmitBatch>, IDeadLetterHandler<SubmitBatch>
+{
+    public Task HandleAsync(SubmitBatch message, IMessageContext context, CancellationToken ct) => batches.SubmitAsync(message.BatchId, ct);
+
+    public Task OnDeadLetteredAsync(SubmitBatch message, IMessageContext context, string reason, Exception? exception, CancellationToken ct)
+        => batches.MarkFailedAsync(message.BatchId, reason, ct);
+}
+```
+
+- It runs when attempts run out, when the exception is one the policy doesn't retry (`DoNotRetry<T>()`), when the retry policy throws, and when a handler calls `context.DeadLetter(...)` (`exception` is then null). It doesn't run on a retry, or when shutdown or a lost lease interrupts the last attempt, since the message is delivered again; checking `context.Attempt` yourself gets those cases wrong.
+- It doesn't run when no handler ran: a body that can't be deserialized, or a type no handler on a queue takes. Those are logged as errors, counted in `foundatio.messaging.dead_lettered` (see [monitoring](./monitoring)) and kept in the dead-letter queue.
+- It runs just before the message moves to the dead-letter queue, on a new handler instance from a new scope. A crash in between runs it again on the redelivery, so make it idempotent. If it throws, the error is logged and the message is dead-lettered anyway.
+- On a shared subscription it runs for each handler of the delivery that implements it; on an instance subscription, whose failed messages are dropped, too.
+- Middleware doesn't run around it: read what it needs, such as a tenant, from `context.Headers`.
+- Registering a handler that implements `IDeadLetterHandler<T>` for a type it doesn't handle throws.
 
 Dead-lettering is at least once, like delivery: on transports that move a message by copying it to the dead-letter queue and then removing the original (RabbitMQ, SQS and Kafka), a connection or lease lost in between delivers the original again, and it can be dead-lettered a second time. A dead-letter queue may then hold two entries with the same message id, which a replay sends twice; replayed handlers should be idempotent too.
 

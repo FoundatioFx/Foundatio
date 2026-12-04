@@ -180,7 +180,7 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
             _runtime.Tracker.Stop(context);
         }
 
-        var (outcome, settleError) = await SettleAfterHandlingAsync(delivery, context, policy, error, abortToken).AnyContext();
+        var (outcome, settleError) = await SettleAfterHandlingAsync(delivery, context, policy, error, handlerSet.HasDeadLetterHandlers ? new DeadLetterNotice(matches, payloads, payloadCount, handlerCancellation.Token) : null, abortToken).AnyContext();
         _runtime.Observer?.OnHandled(_source, message, payloads[0].Payload, outcome, context.DeadLetterReason, error ?? settleError, context);
         _runtime.Tracker.Complete(context, ToWorkOutcome(outcome), DescribeError(outcome, context, error));
 
@@ -234,7 +234,7 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
         return String.Concat(reason.AsSpan(0, length), ellipsis);
     }
 
-    private async ValueTask<(string Outcome, Exception? Error)> SettleAfterHandlingAsync(MessageDelivery delivery, MessageContext context, RetryPolicy policy, Exception? error, CancellationToken abortToken)
+    private async ValueTask<(string Outcome, Exception? Error)> SettleAfterHandlingAsync(MessageDelivery delivery, MessageContext context, RetryPolicy policy, Exception? error, DeadLetterNotice? notice, CancellationToken abortToken)
     {
         var message = delivery.Message;
         if (delivery.IsLeaseLost)
@@ -253,6 +253,8 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
         {
             _logger.LogWarning("{MessageType} message {MessageId} from {Source} was dead-lettered by its handler on attempt {Attempt}: {Reason}",
                 context.MessageType, message.MessageId, _sourceName, context.Attempt, reason);
+            if (notice is { } handlersToNotify)
+                await NotifyDeadLetteredAsync(handlersToNotify, context, reason, null).AnyContext();
             return await DeadLetterOrDropAsync(delivery, reason, abortToken).AnyContext();
         }
 
@@ -269,7 +271,10 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
         catch (Exception ex)
         {
             _logger.LogError(ex, "The retry policy for message {MessageId} threw; dead-lettering it", message.MessageId);
-            return await DeadLetterOrDropAsync(delivery, $"The retry policy threw {ex.GetType().Name}: {ex.Message} while handling {description}", abortToken).AnyContext();
+            string policyReason = $"The retry policy threw {ex.GetType().Name}: {ex.Message} while handling {description}";
+            if (notice is { } handlersToNotify)
+                await NotifyDeadLetteredAsync(handlersToNotify, context, policyReason, error).AnyContext();
+            return await DeadLetterOrDropAsync(delivery, policyReason, abortToken).AnyContext();
         }
 
         if (retryIn is { } delay)
@@ -282,7 +287,40 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
 
         _logger.LogError(error, "{MessageType} message {MessageId} from {Source} failed after {Attempt} attempts and is dead-lettered: {Reason}",
             context.MessageType, message.MessageId, _sourceName, context.Attempt, description);
+        if (notice is { } toNotify)
+            await NotifyDeadLetteredAsync(toNotify, context, description, error).AnyContext();
         return await DeadLetterOrDropAsync(delivery, description, abortToken).AnyContext();
+    }
+
+    /// <summary>
+    /// Calls <see cref="IDeadLetterHandler{T}.OnDeadLetteredAsync"/> on each handler of the delivery that implements it,
+    /// each from a new scope, before the message is dead-lettered. An error is logged; the message is dead-lettered anyway.
+    /// </summary>
+    private async ValueTask NotifyDeadLetteredAsync(DeadLetterNotice notice, MessageContext context, string reason, Exception? error)
+    {
+        foreach (var match in notice.Matches)
+        {
+            if (match.Handler.OnDeadLettered is not { } notify)
+                continue;
+
+            var previous = MessageContext.Current;
+            MessageContext.Current = context;
+            try
+            {
+                await using var scope = _runtime.ScopeFactory.CreateAsyncScope();
+                context.Services = scope.ServiceProvider;
+                var payload = FindPayload(notice.Payloads, notice.PayloadCount, match.PayloadType)!;
+                await notify(scope.ServiceProvider, payload, context, reason, error, notice.CancellationToken).AnyContext();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "{Handler} threw while handling the dead-lettering of message {MessageId}; the message is dead-lettered anyway", match.Handler.HandlerName, context.MessageId);
+            }
+            finally
+            {
+                MessageContext.Current = previous;
+            }
+        }
     }
 
     /// <summary>
@@ -636,6 +674,9 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
 
     private readonly record struct HandlerMatch(MessageHandlerRegistration Handler, Type PayloadType);
 
+    /// <summary>What <see cref="NotifyDeadLetteredAsync"/> needs from the delivery: its handlers, their payloads and the handlers' token.</summary>
+    private readonly record struct DeadLetterNotice(HandlerMatch[] Matches, (Type Type, object Payload)[] Payloads, int PayloadCount, CancellationToken CancellationToken);
+
     /// <summary>
     /// The handlers for one message type, the names monitoring shows for them, and the names of handlers that accept
     /// the type only through abstract or interface base types, so cannot receive it.
@@ -644,5 +685,8 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
     private sealed record HandlerSet(HandlerMatch[] Matches, string Names, string? Unresolved = null)
     {
         public static readonly HandlerSet None = new([], String.Empty);
+
+        /// <summary>Whether a handler implements <see cref="IDeadLetterHandler{T}"/>, so a dead letter has someone to notify.</summary>
+        public bool HasDeadLetterHandlers { get; } = Array.Exists(Matches, m => m.Handler.OnDeadLettered is not null);
     }
 }
