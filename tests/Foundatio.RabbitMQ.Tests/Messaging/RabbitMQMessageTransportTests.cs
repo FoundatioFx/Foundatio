@@ -1047,12 +1047,75 @@ public class RabbitMQMessageTransportTests(RabbitMQTransportFixture fixture, ITe
         Assert.Equal(1, stats.DeadLettered);
     }
 
+    [Fact]
+    public void Constructor_WithAConsumerTimeoutOfZero_Throws()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RabbitMQMessageTransport(CreateOptions() with { ConsumerTimeout = TimeSpan.Zero }));
+    }
+
+    [Fact]
+    public async Task CreateReceiver_WithConsumerTimeout_StartsItsConsumerWithTheArgument()
+    {
+        Assert.SkipWhen(Fixture.ManagementEndpoint is null, "The test broker has no management endpoint.");
+
+        // Arrange
+        var transport = Track(new RabbitMQMessageTransport(CreateOptions() with { ConsumerTimeout = TimeSpan.FromHours(4) }));
+        var source = MessageSource.Queue(NewName("consumer-timeout"));
+        DeleteAfterTest(source);
+
+        // Act
+        await using var receiver = await transport.CreateReceiverAsync(source, new ReceiverOptions(), TestCancellationToken);
+
+        // Assert
+        string queue = transport.Names.For(source);
+        long? timeout = null;
+        await WaitUntilAsync(async () =>
+        {
+            using var consumers = await GetManagementJsonAsync("api/consumers/%2F");
+            timeout = consumers.RootElement.EnumerateArray()
+                .Where(c => c.GetProperty("queue").GetProperty("name").GetString() == queue)
+                .Select(c => c.GetProperty("arguments").TryGetProperty("x-consumer-timeout", out var value) ? value.GetInt64() : (long?)null)
+                .FirstOrDefault();
+            return timeout is not null;
+        }, ManagementTimeout);
+        Assert.Equal((long)TimeSpan.FromHours(4).TotalMilliseconds, timeout);
+
+        bool ignored = await GetServerVersionAsync() < new Version(4, 3);
+        Assert.Equal(ignored, HasWarning("ignores ConsumerTimeout"));
+    }
+
+    [Fact]
+    public async Task ConsumerTimeout_WhenADeliveryIsHeldLonger_ReturnsItToTheQueue()
+    {
+        Assert.SkipWhen(await GetServerVersionAsync() < new Version(4, 3), "Consumer timeouts need RabbitMQ 4.3 or later.");
+
+        // Arrange
+        var transport = Track(new RabbitMQMessageTransport(CreateOptions() with { ConsumerTimeout = TimeSpan.FromSeconds(1) }));
+        var source = MessageSource.Queue(NewName("consumer-timeout-held"));
+        DeleteAfterTest(source);
+        await transport.SendAsync(MessageDestination.Queue(source.Name), [Message("held", "id-held")], TestCancellationToken);
+        await using var receiver = await transport.CreateReceiverAsync(source, new ReceiverOptions { PrefetchCount = 1 }, TestCancellationToken);
+        var held = await ReceiveOneAsync(receiver);
+
+        // Act
+        await Assert.ThrowsAsync<MessageReceiverFaultedException>(() => receiver.ReceiveAsync(1, TimeSpan.FromSeconds(30), TestCancellationToken));
+
+        // Assert
+        await using var next = await transport.CreateReceiverAsync(source, new ReceiverOptions { PrefetchCount = 1 }, TestCancellationToken);
+        var again = await ReceiveOneAsync(next);
+        Assert.Equal("id-held", again.MessageId);
+        await Assert.ThrowsAsync<MessageLeaseLostException>(() => receiver.CompleteAsync(held, TestCancellationToken));
+        await next.CompleteAsync(again, TestCancellationToken);
+    }
+
     public override async ValueTask DisposeAsync()
     {
         await base.DisposeAsync();
         foreach (var connection in _connections)
             await connection.DisposeAsync();
     }
+
+    private async Task<Version?> GetServerVersionAsync() => RabbitMQMessageBus.ParseServerVersion((await ConnectAsync()).ServerProperties);
 
     private async Task<IConnection> ConnectAsync()
     {

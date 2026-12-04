@@ -76,6 +76,24 @@ public sealed record RabbitMQMessageTransportOptions
     /// </summary>
     public TimeSpan PublishTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// How long one of this transport's consumers may hold a delivery without settling it before RabbitMQ takes it back,
+    /// sent as the <c>x-consumer-timeout</c> argument of every consumer. Null (the default) leaves the broker's
+    /// <c>consumer_timeout</c> in effect, 30 minutes unless changed. Set it above the longest a handler in this process
+    /// runs; when it passes, the broker returns the delivery to its queue and cancels the consumer, and Foundatio
+    /// replaces the receiver and handles the message again.
+    /// </summary>
+    /// <remarks>
+    /// Needs RabbitMQ 4.3 or later, where the timeout applies to quorum queues, which every durable source is. Older
+    /// brokers ignore the argument, and the transport logs a warning: there, set a <c>consumer-timeout</c> policy on the
+    /// queues instead (RabbitMQ 3.12 or later), for example
+    /// <c>rabbitmqctl set_policy long-handlers "^myapp\.queue\.exports\." '{"consumer-timeout":14400000}' --apply-to quorum_queues</c>.
+    /// The transport does not set it as a queue argument, because RabbitMQ 4.3 refuses to declare a queue again without
+    /// the same value and older brokers keep the first declaration's, so every process that sends to the queue would
+    /// have to agree on it. Instance subscriptions, which are classic queues, have no timeout on RabbitMQ 4.3.
+    /// </remarks>
+    public TimeSpan? ConsumerTimeout { get; init; }
+
     /// <summary>Used to turn delivery times into delays. Delay queues expire messages on the broker's clock.</summary>
     public TimeProvider? TimeProvider { get; init; }
 

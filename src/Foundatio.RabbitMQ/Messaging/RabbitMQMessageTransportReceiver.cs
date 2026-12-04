@@ -223,6 +223,8 @@ internal sealed class RabbitMQMessageReceiver : IMessageReceiver
         var delivery = AsOwnDelivery(message);
         if (_channelClosed)
             throw new MessageLeaseLostException($"The channel message {delivery.MessageId} was delivered on has closed; RabbitMQ delivers it again.");
+        if (delivery.Consumer.IsCancelledByBroker)
+            throw new MessageLeaseLostException($"RabbitMQ took message {delivery.MessageId} back when it cancelled the consumer it was delivered to; it delivers it again.");
         if (delivery.IsSettled)
             throw new MessageLeaseLostException($"Message {delivery.MessageId} was already settled.");
 
@@ -391,7 +393,7 @@ internal sealed class RabbitMQMessageReceiver : IMessageReceiver
 
         var consumer = new Consumer(this, channel) { Prefetch = prefetch };
         consumer.Tag = await channel.BasicConsumeAsync(_queue, autoAck: false, consumerTag: String.Empty, noLocal: false, exclusive: false,
-            arguments: null, consumer, cancellationToken).AnyContext();
+            arguments: _transport.CreateConsumerArguments(), consumer, cancellationToken).AnyContext();
         return consumer;
     }
 
@@ -401,6 +403,8 @@ internal sealed class RabbitMQMessageReceiver : IMessageReceiver
         var delivery = AsOwnDelivery(message);
         if (_channelClosed)
             throw new MessageLeaseLostException($"The channel message {delivery.MessageId} was delivered on has closed; RabbitMQ delivers it again.");
+        if (delivery.Consumer.IsCancelledByBroker)
+            throw new MessageLeaseLostException($"RabbitMQ took message {delivery.MessageId} back when it cancelled the consumer it was delivered to; it delivers it again.");
         if (!delivery.TrySettle())
             throw new MessageLeaseLostException($"Message {delivery.MessageId} was already settled.");
 
@@ -569,7 +573,7 @@ internal sealed class RabbitMQMessageReceiver : IMessageReceiver
     private void OnCancelledByBroker()
     {
         if (!IsDisposed)
-            Fault(new MessageReceiverFaultedException($"RabbitMQ cancelled the consumer of {Source}: its queue {_queue} was deleted or became unavailable."));
+            Fault(new MessageReceiverFaultedException($"RabbitMQ cancelled the consumer of {Source}: its queue {_queue} was deleted or became unavailable, or a delivery was held longer than the consumer timeout."));
     }
 
     private void Fault(Exception error)
@@ -603,6 +607,7 @@ internal sealed class RabbitMQMessageReceiver : IMessageReceiver
     {
         private readonly RabbitMQMessageReceiver _receiver;
         private int _unsettled;
+        private int _cancelledByBroker;
 
         public Consumer(RabbitMQMessageReceiver receiver, IChannel channel) : base(channel)
         {
@@ -619,6 +624,12 @@ internal sealed class RabbitMQMessageReceiver : IMessageReceiver
 
         public int Unsettled => Volatile.Read(ref _unsettled);
 
+        /// <summary>
+        /// Cancelled by the broker, which returns its unsettled deliveries to the queue: its queue was deleted, or one of
+        /// them was held longer than the consumer timeout.
+        /// </summary>
+        public bool IsCancelledByBroker => Volatile.Read(ref _cancelledByBroker) == 1;
+
         public void OnDelivered() => Interlocked.Increment(ref _unsettled);
 
         /// <summary>Returns how many deliveries are left unsettled.</summary>
@@ -633,6 +644,7 @@ internal sealed class RabbitMQMessageReceiver : IMessageReceiver
 
         public override async Task HandleBasicCancelAsync(string consumerTag, CancellationToken cancellationToken = default)
         {
+            Volatile.Write(ref _cancelledByBroker, 1);
             await base.HandleBasicCancelAsync(consumerTag, cancellationToken).AnyContext();
             _receiver.OnCancelledByBroker();
         }

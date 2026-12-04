@@ -70,6 +70,10 @@ public sealed class RabbitMQMessageTransport : IMessageTransport
     private IConnection? _publisherConnection;
     private IConnection? _consumerConnection;
     private int _disposed;
+    private int _consumerTimeoutChecked;
+
+    /// <summary>The first RabbitMQ that applies the <c>x-consumer-timeout</c> consumer argument.</summary>
+    private static readonly Version ConsumerTimeoutVersion = new(4, 3);
 
     /// <summary>
     /// Creates a transport that opens its own connections from <see cref="RabbitMQMessageTransportOptions.ConnectionString"/>:
@@ -96,6 +100,8 @@ public sealed class RabbitMQMessageTransport : IMessageTransport
         ArgumentOutOfRangeException.ThrowIfLessThan(options.ReleaseDelay, TimeSpan.Zero, nameof(options));
         if (options.PublishTimeout <= TimeSpan.Zero && options.PublishTimeout != Timeout.InfiniteTimeSpan)
             throw new ArgumentOutOfRangeException(nameof(options), options.PublishTimeout, "PublishTimeout must be positive, or Timeout.InfiniteTimeSpan.");
+        if (options.ConsumerTimeout is { } consumerTimeout && (consumerTimeout < TimeSpan.FromMilliseconds(1) || consumerTimeout.TotalMilliseconds > UInt32.MaxValue))
+            throw new ArgumentOutOfRangeException(nameof(options), consumerTimeout, "ConsumerTimeout must be at least a millisecond and at most 2^32 - 1 milliseconds (about 49 days).");
 
         Options = options;
         Names = new RabbitMQMessageTransportNames(options.Prefix);
@@ -266,6 +272,7 @@ public sealed class RabbitMQMessageTransport : IMessageTransport
             {
                 await EnsureSourceAsync(source, queue, topicExchange, cancellationToken).AnyContext();
                 var connection = await GetConnectionAsync(consumer: true, cancellationToken).AnyContext();
+                WarnIfConsumerTimeoutIsIgnored(connection);
                 receiver = new RabbitMQMessageReceiver(this, source, queue, topicExchange, options);
                 _receivers.TryAdd(receiver, 0);
                 await receiver.StartAsync(connection, cancellationToken).AnyContext();
@@ -530,6 +537,24 @@ public sealed class RabbitMQMessageTransport : IMessageTransport
     {
         var connection = await GetConnectionAsync(consumer: false, cancellationToken).AnyContext();
         return RabbitMQMessageTransportCodec.GetHeaderTableLimit(connection.FrameMax);
+    }
+
+    /// <summary>The arguments every consumer is started with: <see cref="RabbitMQMessageTransportOptions.ConsumerTimeout"/>, if set.</summary>
+    internal Dictionary<string, object?>? CreateConsumerArguments()
+    {
+        return Options.ConsumerTimeout is { } timeout ? new Dictionary<string, object?> { ["x-consumer-timeout"] = (long)timeout.TotalMilliseconds } : null;
+    }
+
+    private void WarnIfConsumerTimeoutIsIgnored(IConnection connection)
+    {
+        if (Options.ConsumerTimeout is null || Interlocked.Exchange(ref _consumerTimeoutChecked, 1) == 1)
+            return;
+
+        if (RabbitMQMessageBus.ParseServerVersion(connection.ServerProperties) is { } version && version < ConsumerTimeoutVersion)
+        {
+            Logger.LogWarning("RabbitMQ {ServerVersion} ignores ConsumerTimeout, which needs RabbitMQ {RequiredVersion}: the broker's consumer_timeout applies. "
+                + "Set a consumer-timeout policy on the queues instead", version, ConsumerTimeoutVersion);
+        }
     }
 
     internal async Task<IConnection> GetConnectionAsync(bool consumer, CancellationToken cancellationToken)
