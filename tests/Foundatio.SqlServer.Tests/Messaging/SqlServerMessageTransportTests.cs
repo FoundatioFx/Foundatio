@@ -140,6 +140,24 @@ public class SqlServerMessageTransportTests(ITestOutputHelper output) : MessageT
     }
 
     [Fact]
+    public async Task InstanceSubscriptionReceivers_WhenDisposed_LeaveNoWakeUpEntriesBehind()
+    {
+        await using var transport = new SqlServerMessageTransport(ConnectionString, CreateOptions());
+        IMessageTransport receiving = transport;
+        string topic = "pulses-" + Guid.NewGuid().ToString("N")[..8];
+        await using var queue = await receiving.CreateReceiverAsync(MessageSource.Queue(topic), new ReceiverOptions(), TestCancellationToken);
+        int before = transport.PulseCount;
+
+        for (int i = 0; i < 5; i++)
+        {
+            await using var receiver = await receiving.CreateReceiverAsync(MessageSource.InstanceSubscription(topic, "instance"), new ReceiverOptions(), TestCancellationToken);
+            Assert.Equal(before + 1, transport.PulseCount);
+        }
+
+        Assert.Equal(before, transport.PulseCount);
+    }
+
+    [Fact]
     public async Task InstanceSubscription_WhoseHeartbeatLapsed_GetsNoMoreCopies()
     {
         // Arrange

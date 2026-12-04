@@ -445,7 +445,18 @@ public sealed class SqlServerMessageTransport : IMessageTransport
 
     internal bool IsDisposed => Volatile.Read(ref _disposed) == 1;
 
-    internal void Remove(SqlServerMessageReceiver receiver) => _receivers.TryRemove(receiver, out _);
+    /// <summary>
+    /// Forgets a disposed receiver. An instance subscription's source key is its receiver's alone, so its pulse goes too;
+    /// other sources keep theirs for the next receiver.
+    /// </summary>
+    internal void Remove(SqlServerMessageReceiver receiver)
+    {
+        _receivers.TryRemove(receiver, out _);
+        if (receiver.Source.Kind == MessageSourceKind.InstanceSubscription)
+            _pulses.TryRemove(receiver.SourceKey, out _);
+    }
+
+    internal int PulseCount => _pulses.Count;
 
     internal Pulse GetPulse(string sourceKey) => _pulses.GetOrAdd(sourceKey, _ => new Pulse());
 
