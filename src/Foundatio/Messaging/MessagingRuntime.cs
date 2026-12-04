@@ -81,6 +81,9 @@ internal sealed class MessagingRuntime : IAsyncDisposable, IDisposable
     /// <summary>Follows every delivery for monitoring.</summary>
     public required WorkTracker Tracker { get; init; }
 
+    /// <summary>The registered handlers this process runs: all of them, unless <see cref="FoundatioMessagingBuilder.RunHandlersWhere"/> left some out.</summary>
+    public IReadOnlyList<MessageHandlerRegistration> Handlers { get; init; } = [];
+
     /// <summary>Whether the hosted service is waiting for the startup gate, has started the processors, or has stopped.</summary>
     public ProcessingState HostState
     {

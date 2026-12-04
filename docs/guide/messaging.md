@@ -448,6 +448,22 @@ foreach (var handler in catalog.Subscribers)
 
 They take the same options and throw the same errors as the generic ones, and also reject a type that isn't a closed class.
 
+### Choosing which handlers a process runs
+
+To run the same app as a web process that only sends and workers that each run a group of handlers, register every handler in every process and let `RunHandlersWhere` pick when the host starts:
+
+```csharp
+m.AddConsumer<SendReceiptHandler>()
+ .AddConsumer<ExportReportHandler>()
+ .AddSubscriber<InvalidateLocalCache>(new SubscriptionOptions { Scope = SubscriptionScope.Instance })
+ .RunHandlersWhere((sp, handler) => handler.Kind == MessageHandlerKind.Subscriber
+     || sp.GetRequiredService<IOptions<WorkerOptions>>().Value.Groups.Contains(GroupOf(handler.HandlerType)));
+```
+
+The predicate runs once per handler when the host starts, with the app's services, so it can read options and configuration that a test host or `WebApplicationFactory` adds after `AddFoundatioMessaging` runs; reading configuration while registering services would miss them. `handler.HandlerType` is null for a delegate handler. Each call adds a condition, and a handler runs when all of them allow it.
+
+A handler left out opens no queue or subscription and its options factory isn't called, but its message type stays known: this process sends and publishes it as usual, and the send/publish mix-up warning still knows how it is handled. `MessagingStatus`, `IMessageAdmin.GetSources()` and the test harness see only the handlers that run. At startup the host logs at Information which handlers were left out, and warns when it runs none of the registered ones.
+
 ## Testing
 
 Unit test a handler with `TestMessageContext`. It records the outcome the handler chose and the progress it reported:

@@ -21,6 +21,11 @@ internal sealed class MessageHandlerRegistration
 
     /// <summary>The handler class, or null for a delegate handler.</summary>
     public Type? HandlerType { get; init; }
+
+    /// <summary>What <see cref="FoundatioMessagingBuilder.RunHandlersWhere"/> predicates see of this handler.</summary>
+    public MessageHandlerInfo Info => _info ??= new MessageHandlerInfo(HandlerType, MessageType, Kind);
+
+    private MessageHandlerInfo? _info;
     public required Func<IServiceProvider, object, IMessageContext, CancellationToken, Task> Invoke { get; init; }
 
     /// <summary>The options deliveries use: <see cref="ConfiguredOptions"/>, with the test harness's retry delay if it sets one.</summary>

@@ -42,8 +42,12 @@ public static class MessagingServiceCollectionExtensions
             services.TryAddSingleton(WorkTracker.Create);
             services.TryAddSingleton(sp => CreateRuntime(sp, registrations));
             services.TryAddSingleton(sp => CreateClient(sp, registrations));
-            services.TryAddSingleton<IMessageAdmin>(sp => new MessageAdmin(sp.GetRequiredService<MessagingRuntime>(), registrations.Handlers));
-            services.TryAddSingleton(sp => new MessagingStatus(sp.GetRequiredService<MessagingRuntime>(), registrations));
+            services.TryAddSingleton<IMessageAdmin>(sp =>
+            {
+                var runtime = sp.GetRequiredService<MessagingRuntime>();
+                return new MessageAdmin(runtime, runtime.Handlers);
+            });
+            services.TryAddSingleton(sp => new MessagingStatus(sp.GetRequiredService<MessagingRuntime>()));
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, MessagingHostedService>());
         }
 
@@ -72,7 +76,10 @@ public static class MessagingServiceCollectionExtensions
                 + "ForTopics chooses only the topics' transport; queues need one too.");
         var topicTransport = services.GetService<TopicTransportRegistration>()?.Transport;
 
-        foreach (var handler in registrations.Handlers)
+        var handlers = registrations.HandlerFilters.Count == 0
+            ? registrations.Handlers.ToList()
+            : registrations.Handlers.Where(h => registrations.HandlerFilters.All(runs => runs(services, h.Info))).ToList();
+        foreach (var handler in handlers)
             handler.Resolve(services, handler.Kind == MessageHandlerKind.Consumer ? FoundatioMessagingBuilder.ValidateConsumer : FoundatioMessagingBuilder.Validate, options.TestRetryDelay);
 
         var types = new MessageTypeRegistry(registrations.Conventions);
@@ -94,13 +101,14 @@ public static class MessagingServiceCollectionExtensions
             serviceName, serviceNameIsDefault: options.ServiceName is null)
         {
             Observer = services.GetService<IMessagingObserver>(),
-            Tracker = services.GetRequiredService<WorkTracker>()
+            Tracker = services.GetRequiredService<WorkTracker>(),
+            Handlers = handlers
         };
 
-        foreach (var messageType in registrations.Handlers.Select(h => h.MessageType).Distinct())
+        foreach (var messageType in handlers.Select(h => h.MessageType).Distinct())
             runtime.RegisterDerivedTypes(messageType);
 
-        HandlerRegistrationValidator.Validate(runtime, registrations.Handlers);
+        HandlerRegistrationValidator.Validate(runtime, handlers);
         return runtime;
     }
 }

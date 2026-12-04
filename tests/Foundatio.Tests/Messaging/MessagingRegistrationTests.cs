@@ -6,8 +6,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Messaging;
 using Foundatio.Messaging.Transport;
+using Foundatio.Testing;
 using Foundatio.Xunit;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace Foundatio.Tests.Messaging;
@@ -17,9 +19,11 @@ public class MessagingRegistrationTests : TestWithLoggingBase
 {
     private readonly InMemoryMessageTransport _transport = new();
     private readonly HandlerCalls _calls = new();
+    private readonly ITestOutputHelper _output;
 
     public MessagingRegistrationTests(ITestOutputHelper output) : base(output)
     {
+        _output = output;
     }
 
     [Fact]
@@ -151,6 +155,92 @@ public class MessagingRegistrationTests : TestWithLoggingBase
         Assert.Contains("AddConsumer", subscribed.Message);
     }
 
+    [Fact]
+    public async Task RunHandlersWhere_DecidedFromOptionsAtStart_RunsOnlyTheHandlersItAllows()
+    {
+        var seen = new ConcurrentQueue<MessageHandlerInfo>();
+        await using var host = await StartAsync(m =>
+        {
+            m.AddConsumer<PlaceOrderHandler>()
+                .AddSubscriber<OrderPlacedHandler>()
+                .AddConsumer<ShipOrder>((_, _, _) => _calls.AddAsync("ShipOrder"))
+                .RunHandlersWhere((services, handler) =>
+                {
+                    seen.Enqueue(handler);
+                    return services.GetRequiredService<Microsoft.Extensions.Options.IOptions<WorkerSettings>>().Value.Runs(handler.HandlerType?.Name ?? handler.MessageType.Name);
+                })
+                .RunHandlersWhere((_, handler) => handler.Kind == MessageHandlerKind.Consumer);
+
+            // Composition read when the host starts, so configuration added after registration counts.
+            m.Services.Configure<WorkerSettings>(o => o.Handlers = [nameof(PlaceOrderHandler), nameof(OrderPlacedHandler)]);
+        });
+
+        await host.Client.SendAsync(new PlaceOrder(1), cancellationToken: TestCancellationToken);
+        await host.Client.SendAsync(new ShipOrder(2), cancellationToken: TestCancellationToken);
+        await host.Client.PublishAsync(new OrderPlaced(3), cancellationToken: TestCancellationToken);
+        await _calls.WaitForAsync(1, TestCancellationToken);
+
+        Assert.Equal(["PlaceOrder 1"], _calls.Values);
+        Assert.Equal(["queue:" + NameOf<PlaceOrder>()], host.Services.GetRequiredService<MessagingStatus>().GetProcessors().Select(p => p.Name));
+        Assert.Equal(["queue:" + NameOf<PlaceOrder>()], host.Services.GetRequiredService<IMessageAdmin>().GetSources().Select(s => s.ToString()));
+        Assert.Equal(1, _transport.GetMessageCount(MessageSource.Queue(NameOf<ShipOrder>())));
+        Assert.Equal([typeof(PlaceOrderHandler), typeof(OrderPlacedHandler), null], seen.Select(h => h.HandlerType));
+        Assert.Equal([typeof(PlaceOrder), typeof(OrderPlaced), typeof(ShipOrder)], seen.Select(h => h.MessageType));
+        Assert.Equal([MessageHandlerKind.Consumer, MessageHandlerKind.Subscriber, MessageHandlerKind.Consumer], seen.Select(h => h.Kind));
+        var started = Assert.Single(Log.LogEntries, e => e.Message.Contains("RunHandlersWhere", StringComparison.Ordinal));
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Information, started.LogLevel);
+        Assert.Contains("1 of 3", started.Message);
+        Assert.Contains($"{nameof(OrderPlacedHandler)} ({NameOf<OrderPlaced>()})", started.Message);
+    }
+
+    [Fact]
+    public async Task RunHandlersWhere_LeavingNoneOfTheRegisteredHandlers_WarnsAndStillCatchesAMixUp()
+    {
+        await using var host = await StartAsync(m => m
+            .AddConsumer<PlaceOrderHandler>()
+            .AddSubscriber<OrderPlacedHandler>()
+            .RunHandlersWhere((_, _) => false));
+
+        await host.Client.PublishAsync(new PlaceOrder(1), cancellationToken: TestCancellationToken);
+
+        Assert.Empty(host.Services.GetRequiredService<MessagingStatus>().GetProcessors());
+        var warnings = Log.LogEntries.Where(e => e.LogLevel == Microsoft.Extensions.Logging.LogLevel.Warning).Select(e => e.Message).ToList();
+        Assert.Contains(warnings, w => w.Contains("RunHandlersWhere left none of the 2", StringComparison.Ordinal));
+        Assert.Contains(warnings, w => w.StartsWith($"{NameOf<PlaceOrder>()} was published with PublishAsync", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RunHandlersWhere_UnderTheTestHarness_LeavesTheSameHandlersOut()
+    {
+        var builder = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder();
+        builder.Logging.ClearProviders().AddTestLogger(_output);
+        builder.Services.AddSingleton(_calls);
+        builder.Services.AddFoundatioMessaging(m => m.UseServiceName("tests")
+            .AddConsumer<PlaceOrderHandler>()
+            .AddSubscriber<OrderPlacedHandler>()
+            .RunHandlersWhere((_, handler) => handler.HandlerType != typeof(PlaceOrderHandler)));
+        builder.Services.AddFoundatioTestHarness();
+        using var host = builder.Build();
+        await host.StartAsync(TestCancellationToken);
+        var harness = host.Services.GetRequiredService<FoundatioTestHarness>();
+        var client = host.Services.GetRequiredService<IMessageClient>();
+
+        await client.SendAsync(new PlaceOrder(1), cancellationToken: TestCancellationToken);
+        await client.PublishAsync(new OrderPlaced(2), cancellationToken: TestCancellationToken);
+        await harness.WaitForIdleAsync(cancellationToken: TestCancellationToken);
+        var timeout = await Assert.ThrowsAsync<TimeoutException>(() => harness.WaitForHandledByAsync<PlaceOrderHandler>(timeout: TimeSpan.FromMilliseconds(200), cancellationToken: TestCancellationToken));
+
+        Assert.Equal(["OrderPlaced 2"], _calls.Values);
+        Assert.Contains("RunHandlersWhere", timeout.Message);
+        await host.StopAsync(TestCancellationToken);
+    }
+
+    [Fact]
+    public void RunHandlersWhere_WithoutAPredicate_Throws()
+    {
+        Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddFoundatioMessaging(m => m.RunHandlersWhere(null!)));
+    }
+
     public override async ValueTask DisposeAsync()
     {
         await _transport.DisposeAsync();
@@ -196,6 +286,13 @@ public class MessagingRegistrationTests : TestWithLoggingBase
     public sealed class GenericHandler<T> : IMessageHandler<T> where T : class
     {
         public Task HandleAsync(T message, IMessageContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class WorkerSettings
+    {
+        public string[] Handlers { get; set; } = [];
+
+        public bool Runs(string name) => Handlers.Contains(name);
     }
 
     public sealed class HandlerCalls

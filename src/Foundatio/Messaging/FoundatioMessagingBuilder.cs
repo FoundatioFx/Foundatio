@@ -411,6 +411,33 @@ public sealed class FoundatioMessagingBuilder
         return AddHandlers([MessageHandlerRegistration.ForDelegate(handler, MessageHandlerKind.Subscriber, Validate(options ?? new SubscriptionOptions()))]);
     }
 
+    /// <summary>
+    /// Runs only the registered handlers <paramref name="predicate"/> allows in this process, decided when the host
+    /// starts, with the app's services, so which handlers a process runs can come from options or configuration that
+    /// isn't known yet while services are registered (such as configuration a test host adds). Register every handler in
+    /// every process, and let the predicate pick: for example, a web process that runs none and workers that each run
+    /// a group. Each call adds a condition; a handler runs when all of them return true.
+    /// </summary>
+    /// <remarks>
+    /// A handler left out still makes its message type known, so this process can send and publish it, and the
+    /// send/publish mix-up warning still knows how it is handled. Its options factory isn't called. The host logs which
+    /// handlers were left out, and warns when none of the registered handlers run.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// m.AddConsumer&lt;SendReceiptHandler&gt;()
+    ///  .AddConsumer&lt;ExportReportHandler&gt;()
+    ///  .RunHandlersWhere((sp, handler) => sp.GetRequiredService&lt;IOptions&lt;WorkerOptions&gt;&gt;().Value.Runs(handler.HandlerType));
+    /// </code>
+    /// </example>
+    public FoundatioMessagingBuilder RunHandlersWhere(Func<IServiceProvider, MessageHandlerInfo, bool> predicate)
+    {
+        ThrowIfForTopics();
+        ArgumentNullException.ThrowIfNull(predicate);
+        _registrations.HandlerFilters.Add(predicate);
+        return this;
+    }
+
     /// <param name="registrations">The handlers to add.</param>
     /// <param name="handlerType">
     /// The handler class, registered as a scoped service unless the app registered it, so <c>ValidateOnBuild</c> (on by

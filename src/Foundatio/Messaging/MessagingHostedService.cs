@@ -40,7 +40,8 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
         _logger.LogInformation("Messaging uses {QueueTransport} for queues and {TopicTransport} for topics",
             MessagingInstruments.GetSystemName(_runtime.QueueTransport), MessagingInstruments.GetSystemName(_runtime.TopicTransport));
 
-        if (_registrations.Handlers.Count == 0)
+        LogLeftOutHandlers();
+        if (_runtime.Handlers.Count == 0)
             return Task.CompletedTask;
 
         if (_startupGate is null)
@@ -150,9 +151,31 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
         }
     }
 
+    /// <summary>Says which registered handlers <see cref="FoundatioMessagingBuilder.RunHandlersWhere"/> left out, so a process that runs fewer than expected isn't silent.</summary>
+    private void LogLeftOutHandlers()
+    {
+        int registered = _registrations.Handlers.Count;
+        if (registered == _runtime.Handlers.Count)
+            return;
+
+        if (_runtime.Handlers.Count == 0)
+        {
+            _logger.LogWarning("RunHandlersWhere left none of the {Registered} registered message handlers to run in this process, so it only sends and publishes. "
+                + "If it should handle messages, check the configuration the predicate reads", registered);
+            return;
+        }
+
+        if (!_logger.IsEnabled(LogLevel.Information))
+            return;
+
+        var leftOut = _registrations.Handlers.Except(_runtime.Handlers).Select(h => $"{h.HandlerName} ({_runtime.Types.GetRoute(h.MessageType).Name})");
+        _logger.LogInformation("Running {Running} of {Registered} registered message handlers; RunHandlersWhere left out {LeftOut}",
+            _runtime.Handlers.Count, registered, String.Join(", ", leftOut));
+    }
+
     private Task StartProcessorsAsync(CancellationToken cancellationToken)
     {
-        var sources = _registrations.Handlers.GroupBy(_runtime.GetSource).ToList();
+        var sources = _runtime.Handlers.GroupBy(_runtime.GetSource).ToList();
         return Task.WhenAll(sources.Select(source => _runtime.StartProcessorAsync(source.Key, source.ToList(), retryInBackground: true, cancellationToken)));
     }
 }

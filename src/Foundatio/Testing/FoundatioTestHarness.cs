@@ -245,9 +245,12 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
     {
         return await WaitForAsync(HandledBy<THandler>, count, timeout, (limit, found) =>
         {
-            var registrations = _services.GetService<MessagingRegistrations>()?.Handlers.Where(h => h.HandlerType == typeof(THandler)).ToList() ?? [];
+            var registrations = Messaging?.Handlers.Where(h => h.HandlerType == typeof(THandler)).ToList() ?? [];
+            bool leftOut = registrations.Count == 0 && _services.GetService<MessagingRegistrations>()?.Handlers.Any(h => h.HandlerType == typeof(THandler)) == true;
             string seen = registrations.Count == 0
-                ? $"{typeof(THandler).Name} is not registered with AddConsumer or AddSubscriber."
+                ? leftOut
+                    ? $"{typeof(THandler).Name} is registered, but RunHandlersWhere leaves it out of this host."
+                    : $"{typeof(THandler).Name} is not registered with AddConsumer or AddSubscriber."
                 : $"Deliveries of {String.Join(", ", registrations.Select(r => r.MessageType.Name).Distinct())}: "
                     + String.Join(", ", HandledMessages.Where(m => registrations.Any(r => r.MessageType.IsInstanceOfType(m.Message))).GroupBy(m => m.Outcome).Select(g => $"{g.Count()} {g.Key}")) + ".";
 
@@ -777,9 +780,9 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
     private ProcessingScope GetScope(Type type)
     {
         var sources = new HashSet<MessageSource>();
-        if (Messaging is { } messaging && _services.GetService<MessagingRegistrations>() is { } registrations)
+        if (Messaging is { } messaging)
         {
-            foreach (var handler in registrations.Handlers.Where(h => h.MessageType.IsAssignableFrom(type)))
+            foreach (var handler in messaging.Handlers.Where(h => h.MessageType.IsAssignableFrom(type)))
                 sources.Add(messaging.GetSource(handler));
         }
 
@@ -869,6 +872,8 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
             return $"It was sent with SendAsync, but this app only subscribes to {messageType.Name} with AddSubscriber, and subscribers receive published messages. Did you mean PublishAsync?";
         if (Published(messageType) > 0 && consumed && !subscribed)
             return $"It was published with PublishAsync, but this app only consumes {messageType.Name} with AddConsumer, and consumers receive sent messages. Did you mean SendAsync?";
+        if (handlers.Count > 0 && Messaging is { } messaging && !messaging.Handlers.Any(h => h.MessageType.IsAssignableFrom(messageType)))
+            return $"Its handlers are registered, but RunHandlersWhere leaves them all out of this host.";
         if (_paused)
             return "Processing is paused: call ProcessPendingAsync() or ResumeProcessing().";
 
@@ -910,7 +915,7 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
 
     private IReadOnlyList<MessageSource> GetRegisteredSources(MessagingRuntime messaging)
     {
-        return _registeredSources ??= _services.GetService<MessagingRegistrations>()?.Handlers.Select(messaging.GetSource).Distinct().ToList() ?? [];
+        return _registeredSources ??= messaging.Handlers.Select(messaging.GetSource).Distinct().ToList();
     }
 
     private JobsRuntime RequireJobs() => Jobs ?? throw new InvalidOperationException("Jobs are not configured. Call AddFoundatioJobs.");

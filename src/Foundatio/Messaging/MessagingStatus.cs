@@ -14,14 +14,14 @@ public sealed class MessagingStatus
     private readonly MessagingRuntime _runtime;
     private readonly Lazy<IReadOnlyList<MessageSource>> _registeredSources;
 
-    internal MessagingStatus(MessagingRuntime runtime, MessagingRegistrations registrations)
+    internal MessagingStatus(MessagingRuntime runtime)
     {
         _runtime = runtime;
-        _registeredSources = new Lazy<IReadOnlyList<MessageSource>>(() => registrations.Handlers.Select(runtime.GetSource).Distinct().ToList());
+        _registeredSources = new Lazy<IReadOnlyList<MessageSource>>(() => runtime.Handlers.Select(runtime.GetSource).Distinct().ToList());
     }
 
     /// <summary>
-    /// The registered handlers' sources, plus runtime subscriptions. Empty when this process only sends. Sources are
+    /// The sources of the handlers this process runs, plus runtime subscriptions. Empty when this process only sends. Sources are
     /// <see cref="ProcessingState.Starting"/> until the startup gate opens and their receiver connects.
     /// </summary>
     public IReadOnlyList<ProcessingStatus> GetProcessors()
