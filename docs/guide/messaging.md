@@ -333,7 +333,7 @@ Every queue and durable subscription has a dead-letter queue. Count, inspect and
 var source = admin.GetSubscription<OrderPlaced>();   // this service's subscription; GetSubscription<OrderPlaced>("audit") for another, GetQueue<SendReceipt>() for a queue
 IReadOnlyList<MessageSource> mine = admin.GetSources();   // every queue and durable subscription this app's handlers receive from
 
-MessageSourceStats? counts = await admin.GetStatsAsync(source);   // Queued, Delayed, InFlight, DeadLettered; null where the transport can't tell
+MessageSourceStats? counts = await admin.GetStatsAsync(source);   // Queued, Delayed, InFlight, DeadLettered, OldestQueuedAt; null where the transport can't tell
 IReadOnlyList<DeadLetterMessage> failed = await admin.PeekDeadLettersAsync(source);   // Reason, MessageType, Message (deserialized), Headers
 var nextPage = await admin.PeekDeadLettersAsync(source, skip: 20, max: 20);
 int replayed = await admin.ReplayDeadLettersAsync(source);   // back to that queue or subscription only
@@ -342,6 +342,8 @@ await admin.DeleteDeadLetterAsync(source, poisonMessageId);   // drop one that s
 await admin.PurgeDeadLettersAsync(source);
 await admin.DeleteAsync(MessageSource.Subscription("orders.order-placed", "retired-service"));   // stop collecting copies for a removed service
 ```
+
+To export these counts as metrics for dashboards and autoscalers, add `AddBacklogMetrics()`; see [Scaling on the backlog](./monitoring#scaling-on-the-backlog).
 
 Replayed messages keep their id, body and headers and are handled as new deliveries; the dead-letter reason, delay and expiry are dropped.
 

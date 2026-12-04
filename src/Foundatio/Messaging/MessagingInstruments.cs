@@ -23,6 +23,7 @@ internal static class MessagingInstruments
     public const string MessageType = "foundatio.message.type";
     public const string SourceKind = "foundatio.source.kind";
     public const string Outcome = "foundatio.outcome";
+    public const string MessageState = "foundatio.message.state";
 
     public static readonly Counter<long> Sent = FoundatioDiagnostics.Meter.CreateCounter<long>("messaging.client.sent.messages", "{message}", "Messages a producer sent or published, or tried to: failed sends carry error.type");
     public static readonly Counter<long> Handled = FoundatioDiagnostics.Meter.CreateCounter<long>("foundatio.messaging.handled", "{message}", "Messages handled, by outcome");

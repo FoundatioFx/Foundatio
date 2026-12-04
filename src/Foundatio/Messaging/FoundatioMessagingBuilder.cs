@@ -169,6 +169,38 @@ public sealed class FoundatioMessagingBuilder
     }
 
     /// <summary>
+    /// Publishes the backlog of this process's queues and durable subscriptions as OpenTelemetry gauges on the
+    /// <c>Foundatio</c> meter, for dashboards, alerts and autoscalers such as KEDA: <c>foundatio.messaging.source.messages</c>
+    /// by <c>foundatio.message.state</c> (<c>queued</c>, <c>delayed</c>, <c>in_flight</c>, <c>dead_lettered</c>), and
+    /// <c>foundatio.messaging.source.oldest_age</c>, how long the longest-waiting queued message has waited, where the
+    /// transport can tell. Off unless added.
+    /// </summary>
+    /// <remarks>
+    /// Counts the sources of this process's handlers and those <paramref name="configure"/> adds, such as queues this
+    /// process only sends to, every <see cref="BacklogMetricsOptions.Interval"/> while the host runs, with
+    /// <see cref="IMessageAdmin.GetStatsAsync"/>; a gauge reports the latest counts. Every process that adds it reports
+    /// the same counts of a shared source, so aggregate them with <c>max</c>, not <c>sum</c>. A source whose count
+    /// fails is logged as a warning and reports nothing until its next count.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// services.AddFoundatioMessaging(m => m
+    ///     .UseRedis(connection)
+    ///     .AddConsumer&lt;SendReceiptHandler&gt;()
+    ///     .AddBacklogMetrics(b => b.AddQueue&lt;ExportReport&gt;()));   // sent here, handled by another deployment
+    /// </code>
+    /// </example>
+    public FoundatioMessagingBuilder AddBacklogMetrics(Action<BacklogMetricsOptions>? configure = null)
+    {
+        ThrowIfForTopics();
+        Services.AddOptions<BacklogMetricsOptions>();
+        if (configure is not null)
+            Services.Configure(configure);
+        Services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, BacklogMetrics>());
+        return this;
+    }
+
+    /// <summary>
     /// Also provides the original <see cref="IMessageBus"/>, <see cref="IMessagePublisher"/> and <see cref="IMessageSubscriber"/>
     /// on the topics' transport (see <see cref="ForTopics"/>), so existing code, including <c>HybridCacheClient</c> and <c>CacheLockProvider</c>, keeps working.
     /// Every running instance receives every message, as before.

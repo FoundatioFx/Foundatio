@@ -242,8 +242,11 @@ public sealed class AzureStorageQueueMessageTransport : IMessageTransport
     /// Reads the approximate message counts Storage keeps for the source's queue and its dead-letter queue, with one
     /// call each, and creates neither. Storage counts every message a queue holds, visible or not, so
     /// <see cref="MessageSourceStats.Queued"/> includes messages being handled and delayed messages, and
-    /// <see cref="MessageSourceStats.InFlight"/> and <see cref="MessageSourceStats.Delayed"/> are null. Instance
-    /// subscriptions are not counted (null): each receiver has its own queue.
+    /// <see cref="MessageSourceStats.InFlight"/> and <see cref="MessageSourceStats.Delayed"/> are null. When the queue
+    /// holds messages, a third call peeks at the first visible one: <see cref="MessageSourceStats.OldestQueuedAt"/> is
+    /// when it was first sent (a retry keeps its first send time), or null when none is visible. Storage hands messages
+    /// out in about the order they were sent, so it is the oldest one only approximately. Instance subscriptions are not
+    /// counted (null): each receiver has its own queue.
     /// </summary>
     /// <exception cref="ArgumentException">The source is a dead-letter source.</exception>
     async Task<MessageSourceStats?> IMessageTransport.GetStatsAsync(MessageSource source, CancellationToken cancellationToken)
@@ -259,10 +262,18 @@ public sealed class AzureStorageQueueMessageTransport : IMessageTransport
 
         try
         {
-            var queued = GetCountAsync(_names.Source(source), cancellationToken);
+            string queueName = _names.Source(source);
+            var queued = GetCountAsync(queueName, cancellationToken);
             var deadLettered = GetCountAsync(_names.DeadLetter(source), cancellationToken);
             await Task.WhenAll(queued, deadLettered).AnyContext();
-            return new MessageSourceStats { Source = source, Queued = await queued.AnyContext(), DeadLettered = await deadLettered.AnyContext() };
+            long queuedCount = await queued.AnyContext();
+            return new MessageSourceStats
+            {
+                Source = source,
+                Queued = queuedCount,
+                DeadLettered = await deadLettered.AnyContext(),
+                OldestQueuedAt = queuedCount > 0 ? await GetFirstVisibleSentAtAsync(queueName, cancellationToken).AnyContext() : null
+            };
         }
         catch (RequestFailedException ex)
         {
@@ -645,6 +656,19 @@ public sealed class AzureStorageQueueMessageTransport : IMessageTransport
 
         if (removed > 0)
             Logger.LogInformation("Removed {Count} stale instance subscriptions of topic {Topic}", removed, topic);
+    }
+
+    private async Task<DateTimeOffset?> GetFirstVisibleSentAtAsync(string queueName, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var peeked = await GetQueue(queueName).PeekMessagesAsync(1, cancellationToken).AnyContext();
+            return peeked.Value.Length > 0 ? peeked.Value[0].InsertedOn : null;
+        }
+        catch (RequestFailedException ex) when (IsQueueNotFound(ex))
+        {
+            return null;
+        }
     }
 
     private async Task<long> GetCountAsync(string queueName, CancellationToken cancellationToken)

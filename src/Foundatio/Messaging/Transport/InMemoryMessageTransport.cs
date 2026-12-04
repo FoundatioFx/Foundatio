@@ -158,7 +158,7 @@ public sealed class InMemoryMessageTransport : IMessageTransport
             return Task.FromResult<MessageSourceStats?>(null);
 
         var now = _timeProvider.GetUtcNow();
-        var (queued, delayed, inFlight) = _sources.TryGetValue(source.ToString(), out var state) ? state.CountByState(now) : (0, 0, 0);
+        var (queued, delayed, inFlight, oldestQueuedAt) = _sources.TryGetValue(source.ToString(), out var state) ? state.CountByState(now) : (0, 0, 0, null);
         int deadLettered = _sources.TryGetValue(MessageSource.DeadLetter(source).ToString(), out var deadLetters) ? deadLetters.Count : 0;
         return Task.FromResult<MessageSourceStats?>(new MessageSourceStats
         {
@@ -166,7 +166,8 @@ public sealed class InMemoryMessageTransport : IMessageTransport
             Queued = queued,
             Delayed = delayed,
             InFlight = inFlight,
-            DeadLettered = deadLettered
+            DeadLettered = deadLettered,
+            OldestQueuedAt = oldestQueuedAt
         });
     }
 
@@ -242,7 +243,7 @@ public sealed class InMemoryMessageTransport : IMessageTransport
             if (name != key && !(source.Kind == MessageSourceKind.InstanceSubscription && name.StartsWith(instancePrefix, StringComparison.Ordinal)))
                 continue;
 
-            var (queued, waiting, leased) = state.CountByState(now);
+            var (queued, waiting, leased, _) = state.CountByState(now);
             due += queued;
             delayed += waiting;
             inFlight += leased;
@@ -593,24 +594,37 @@ public sealed class InMemoryMessageTransport : IMessageTransport
             }
         }
 
-        /// <summary>Counts entries that are due, waiting for a future delivery time, and leased.</summary>
-        public (int Queued, int Delayed, int InFlight) CountByState(DateTimeOffset now)
+        /// <summary>
+        /// Counts entries that are due, waiting for a future delivery time, and leased, and finds when the longest-waiting
+        /// due entry became available: when it was sent, or when its delay, retry delay or lapsed lease ended.
+        /// </summary>
+        public (int Queued, int Delayed, int InFlight, DateTimeOffset? OldestQueuedAt) CountByState(DateTimeOffset now)
         {
             int queued = 0, delayed = 0, inFlight = 0;
+            DateTimeOffset? oldest = null;
             lock (_entries)
             {
                 foreach (var entry in _entries)
                 {
                     if (IsLeased(entry, now))
+                    {
                         inFlight++;
+                    }
                     else if (entry.AvailableAt > now)
+                    {
                         delayed++;
+                    }
                     else
+                    {
                         queued++;
+                        var since = entry.Receipt is not null && entry.LeaseExpiresAt > entry.AvailableAt ? entry.LeaseExpiresAt : entry.AvailableAt;
+                        if (oldest is null || since < oldest)
+                            oldest = since;
+                    }
                 }
             }
 
-            return (queued, delayed, inFlight);
+            return (queued, delayed, inFlight, oldest);
         }
 
         public void Add(OutgoingMessage message, DateTimeOffset now)

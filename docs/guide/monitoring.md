@@ -149,17 +149,19 @@ Each count of a `MessageSourceStats` is approximate, may lag sends and settlemen
 | `Delayed` | Waiting for a delivery time in the future, including retries waiting out their delay |
 | `InFlight` | Delivered to a receiver and not yet completed, abandoned or dead-lettered |
 | `DeadLettered` | In the source's dead-letter queue |
+| `OldestQueuedAt` | Since when the longest-waiting queued message has waited, by the broker's clock; null when none is queued or the transport cannot tell |
 
 Instance subscriptions are not counted. A broker that cannot tell two states apart counts a message in the nearest one it can report. What the counts rest on depends on the broker:
 
 | Transport | Where the counts come from |
 |---|---|
-| In-memory | Exact counts of the process's own queues and subscriptions. |
-| Redis | The source's stream and consumer group, its lease, retry and delay sets, and its dead-letter stream, read in one script, so the four counts are exact at the moment of the call. Messages held behind an unsettled message of their ordered group count as queued. |
-| SQS | The queue's approximate message attributes (visible, delayed and not visible) and its dead-letter queue's. A retry waiting out its visibility timeout, and a send longer than 15 minutes that the transport holds, are not visible, so they count as in flight. FIFO queues never delay a message, so `Delayed` is null there. AWS documents the attributes as approximate; they can lag by about a minute. |
-| Azure Service Bus | The queue's or subscription's runtime properties. Service Bus counts locked messages as active, so messages being handled count as queued and `InFlight` is null. `Delayed` counts a queue's scheduled messages (delayed sends and retries); it is null for subscriptions, whose scheduled messages wait in the topic. The emulator reports no counts, so on it the transport returns null. |
-| Kafka | Consumer group lag, read without joining the group: the records after the group's committed offsets on the source's topic (and a subscription's own topic). A received message counts as queued until its offset is committed, about a second after it is settled. `InFlight` and `Delayed` are null: receivers' holdings aren't visible across processes, and delayed messages wait in delay topics that all sources share. `DeadLettered` counts the dead letters not yet replayed. |
-| RabbitMQ | Passive declares of the source's queue and its dead-letter queue: their ready messages, current at the moment of the call. AMQP does not report unacknowledged messages, so `InFlight` is null and a received message that is not settled is counted nowhere, unless `ManagementEndpoint` is set: the management API then counts them as in flight, prefetched deliveries included, lagging by up to its statistics interval (5 seconds), while `Queued` and `DeadLettered` stay current. `Delayed` is null: delayed messages wait in delay queues that all sources share. |
+| In-memory | Exact counts of the process's own queues and subscriptions. `OldestQueuedAt` is when the oldest queued message became ready: sent, or its delay, retry delay or lapsed lease ended. |
+| Redis | The source's stream and consumer group, its lease, retry and delay sets, and its dead-letter stream, read in one script, so the four counts are exact at the moment of the call. Messages held behind an unsettled message of their ordered group count as queued. `OldestQueuedAt` is when the oldest queued message became ready, by the Redis server's clock: added to the stream, its delay or retry delay passed, or its lease lapsed; messages held behind their group are not looked at. |
+| SQS | The queue's approximate message attributes (visible, delayed and not visible) and its dead-letter queue's. A retry waiting out its visibility timeout, and a send longer than 15 minutes that the transport holds, are not visible, so they count as in flight. FIFO queues never delay a message, so `Delayed` is null there. AWS documents the attributes as approximate; they can lag by about a minute. `OldestQueuedAt` is null: SQS reports the age of the oldest message only as the CloudWatch metric `ApproximateAgeOfOldestMessage`. |
+| Azure Service Bus | The queue's or subscription's runtime properties. Service Bus counts locked messages as active, so messages being handled count as queued and `InFlight` is null. `Delayed` counts a queue's scheduled messages (delayed sends and retries); it is null for subscriptions, whose scheduled messages wait in the topic. The emulator reports no counts, so on it the transport returns null. `OldestQueuedAt` is null. |
+| Kafka | Consumer group lag, read without joining the group: the records after the group's committed offsets on the source's topic (and a subscription's own topic). A received message counts as queued until its offset is committed, about a second after it is settled. `InFlight` and `Delayed` are null: receivers' holdings aren't visible across processes, and delayed messages wait in delay topics that all sources share. `DeadLettered` counts the dead letters not yet replayed. `OldestQueuedAt` is null. |
+| RabbitMQ | Passive declares of the source's queue and its dead-letter queue: their ready messages, current at the moment of the call. AMQP does not report unacknowledged messages, so `InFlight` is null and a received message that is not settled is counted nowhere, unless `ManagementEndpoint` is set: the management API then counts them as in flight, prefetched deliveries included, lagging by up to its statistics interval (5 seconds), while `Queued` and `DeadLettered` stay current. `Delayed` is null: delayed messages wait in delay queues that all sources share. `OldestQueuedAt` is null: quorum queues do not report their head message's age. |
+| Azure Storage Queues | The approximate message counts Storage keeps for the queue and its dead-letter queue. Storage counts invisible messages too, so `Queued` includes messages being handled and delayed ones, and `InFlight` and `Delayed` are null. `OldestQueuedAt` is when the first visible message was first sent (a retry keeps its first send time), from one peek when the queue holds messages; Storage keeps only about the order messages were sent in, so it is approximate. |
 
 ## Tracing and metrics
 
@@ -208,11 +210,56 @@ Handlers' and jobs' progress reports add `progress` events to their span.
 | `foundatio.messaging.dead_lettered` | counter | `{message}` | `messaging.system`, `messaging.destination.name`, `messaging.destination.subscription.name`, `foundatio.message.type` |
 | `foundatio.messaging.unmatched` | counter | `{message}` | as `dead_lettered`; messages no handler here takes |
 | `foundatio.messaging.discarded` | counter | `{message}` | as `dead_lettered`; messages whose time to live passed |
+| `foundatio.messaging.source.messages` | gauge | `{message}` | `messaging.system`, `messaging.destination.name`, `messaging.destination.subscription.name`, `foundatio.source.kind`, `foundatio.message.state` (`queued`, `delayed`, `in_flight`, `dead_lettered`); only with `AddBacklogMetrics`, see [Scaling on the backlog](#scaling-on-the-backlog) |
+| `foundatio.messaging.source.oldest_age` | gauge | `s` | as `source.messages`, without `foundatio.message.state`; 0 when nothing is queued, none where the transport cannot tell |
 | `foundatio.jobs.enqueued` | counter | `{job}` | `foundatio.job.name` |
 | `foundatio.jobs.completed` | counter | `{run}` | `foundatio.job.name`, `foundatio.outcome` |
 | `foundatio.jobs.duration` | histogram | `s` | as `foundatio.jobs.completed` |
 
 `foundatio.outcome` for messages is `success`, `retry`, `dead-lettered`, `lease-lost`, `cancelled`, `settle-failed` or `dead-letter-failed`; for jobs, `succeeded`, `failed`, `cancelled`, `retry`, `released` (stopped by shutdown, to run again) or `lost` (the lease ran out). A subscription's metrics carry its name, so two services' subscriptions to one topic count apart.
+
+## Scaling on the backlog
+
+`AddBacklogMetrics` publishes each source's counts as the gauges above, for dashboards, alerts and autoscalers. It counts the queues and durable subscriptions of the process's handlers, plus any you add, such as a queue the process only sends to, so a deployment scaled to zero is still measured by whichever process runs:
+
+```csharp
+builder.Services.AddFoundatioMessaging(m => m
+    .UseRedis(connection)
+    .MapMessage<GenerateReport>("reports.generate")
+    .AddConsumer<SendReceiptHandler>()
+    .AddBacklogMetrics(b =>
+    {
+        b.Interval = TimeSpan.FromSeconds(10);   // how often each source is counted; 15 seconds by default
+        b.AddQueue<GenerateReport>();            // handled by the reports deployment, sent from here
+        b.AddSubscription<OrderPlaced>("billing");
+    }));
+```
+
+- Every interval it calls `IMessageAdmin.GetStatsAsync` once per source, and a gauge reports the latest counts when it is observed, so exporting or scraping never waits on the broker. A count that fails is logged as a warning, and that source reports nothing until its next count.
+- Every process that adds it reports the same counts of a shared source. Aggregate across processes with `max`, not `sum`.
+- Which counts a transport reports, and what `OldestQueuedAt` (the `oldest_age` gauge) means on it, is in [Backlog counts](#backlog-counts). Scale on `queued` (plus `in_flight` where the transport counts it separately); on RabbitMQ, `in_flight` includes prefetched deliveries.
+
+With the OpenTelemetry Prometheus exporter, the gauges are `foundatio_messaging_source_messages` and `foundatio_messaging_source_oldest_age_seconds`. A [KEDA](https://keda.sh) `ScaledObject` that scales a reports worker on its queue:
+
+```yaml
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: reports-worker
+spec:
+  scaleTargetRef:
+    name: reports-worker
+  minReplicaCount: 0
+  maxReplicaCount: 10
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring:9090
+        query: max(foundatio_messaging_source_messages{messaging_destination_name="reports.generate",foundatio_message_state=~"queued|in_flight"})
+        threshold: "100"   # messages per replica
+```
+
+Scale on latency instead with `max(foundatio_messaging_source_oldest_age_seconds{messaging_destination_name="reports.generate"})` and a threshold in seconds. On AWS, export the same gauges with OTLP (for example through the ADOT collector, which writes them to CloudWatch as EMF), and scale the ECS service with target tracking on a metric math expression that divides the queue's `max` by the service's running task count; target tracking cannot scale up from zero, so add a step-scaling alarm on the same metric for that. Scaling from zero needs a process that is always running, such as the web app that sends the work, to add the queue.
 
 ## Cost
 

@@ -1086,14 +1086,17 @@ public class RedisMessageTransportTests(ITestOutputHelper output) : MessageTrans
         transport ??= Transport;
         var expected = new MessageSourceStats { Source = source, Queued = queued, Delayed = delayed, InFlight = inFlight, DeadLettered = deadLettered };
         var deadline = DateTime.UtcNow + (timeout ?? DeliveryTimeout);
-        var stats = await transport.GetStatsAsync(source, TestCancellationToken);
+        // When the oldest queued message became ready is checked by the conformance suite.
+        var stats = await ReadWithoutOldestAsync();
         while (stats != expected && DateTime.UtcNow < deadline)
         {
             await Task.Delay(50, TestCancellationToken);
-            stats = await transport.GetStatsAsync(source, TestCancellationToken);
+            stats = await ReadWithoutOldestAsync();
         }
 
         Assert.Equal(expected, stats);
+
+        async Task<MessageSourceStats?> ReadWithoutOldestAsync() => await transport.GetStatsAsync(source, TestCancellationToken) is { } read ? read with { OldestQueuedAt = null } : null;
     }
 
     private static void AssertWithinReceiveBudget(IReadOnlyList<IncomingMessage> batch, int messageSize, int total)

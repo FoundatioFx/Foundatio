@@ -262,8 +262,10 @@ public sealed class RedisMessageTransport : IMessageTransport
     /// and do not lag. <see cref="MessageSourceStats.Queued"/> includes the messages held behind an unsettled message of
     /// their group, abandoned messages and those whose lease lapsed; <see cref="MessageSourceStats.Delayed"/> includes
     /// retries waiting out their delay. Dead letters older than <see cref="RedisMessageTransportOptions.DeadLetterRetention"/>
-    /// are removed first, so they are not counted. Instance subscriptions are not counted (null): their keys are named
-    /// for the receiver that owns them.
+    /// are removed first, so they are not counted. <see cref="MessageSourceStats.OldestQueuedAt"/> is when the
+    /// longest-waiting queued message became ready, by the Redis server's clock: when it was added to the stream, when its
+    /// delay or retry delay passed, or when its lease lapsed; messages held behind their group's unsettled message are not
+    /// looked at. Instance subscriptions are not counted (null): their keys are named for the receiver that owns them.
     /// </summary>
     /// <exception cref="ArgumentException">The source is a dead-letter source.</exception>
     async Task<MessageSourceStats?> IMessageTransport.GetStatsAsync(MessageSource source, CancellationToken cancellationToken)
@@ -283,7 +285,15 @@ public sealed class RedisMessageTransport : IMessageTransport
             var counts = (long[])(await Database.ScriptEvaluateAsync(StatsScript, [keys.Stream, keys.Leases, keys.Retries, keys.Delayed, keys.Held, keys.DeadLetterStream],
                 [GroupName, DeadLetterMaxLength, DeadLetterRetentionMilliseconds]).AnyContext())!;
 
-            return new MessageSourceStats { Source = source, Queued = counts[0], Delayed = counts[1], InFlight = counts[2], DeadLettered = counts[3] };
+            return new MessageSourceStats
+            {
+                Source = source,
+                Queued = counts[0],
+                Delayed = counts[1],
+                InFlight = counts[2],
+                DeadLettered = counts[3],
+                OldestQueuedAt = counts[4] >= 0 ? DateTimeOffset.FromUnixTimeMilliseconds(counts[4]) : null
+            };
         }
         catch (Exception ex) when (IsRedisFailure(ex))
         {

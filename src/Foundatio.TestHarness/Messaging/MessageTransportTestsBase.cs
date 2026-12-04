@@ -1718,6 +1718,38 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
     }
 
     /// <summary>
+    /// <see cref="MessageSourceStats.OldestQueuedAt"/>, where a transport reports it, is when the oldest queued message
+    /// was sent or became ready, so never before the send or after the read, and null once nothing is queued.
+    /// </summary>
+    [Fact]
+    public async Task GetStats_WhileMessagesAreQueued_ReportsWhenTheOldestWasQueued()
+    {
+        var source = MessageSource.Queue(NewName("stats-oldest"));
+        DeleteAfterTest(source);
+        var empty = await GetStatsOrSkipAsync(source);
+        Assert.SkipWhen(empty.Queued is null, "The transport does not count queued messages.");
+        Assert.Null(empty.OldestQueuedAt);
+        // The broker's clock, which stamps the messages, may differ a little from this process's.
+        var tolerance = TimeSpan.FromSeconds(5);
+        var before = DateTimeOffset.UtcNow;
+
+        await Transport.SendAsync(MessageDestination.Queue(source.Name), [Message("first", "id-first")], TestCancellationToken);
+        await Transport.SendAsync(MessageDestination.Queue(source.Name), [Message("second", "id-second")], TestCancellationToken);
+        var queued = await WaitForStatsAsync(source, "2 queued", s => s.Queued == 2);
+        var read = DateTimeOffset.UtcNow;
+
+        if (queued.OldestQueuedAt is { } oldest)
+            Assert.InRange(oldest, before - tolerance, read + tolerance);
+
+        await using var receiver = await CreateReceiverAsync(source);
+        foreach (var message in await ReceiveAsync(receiver, 2))
+            await receiver.CompleteAsync(message, TestCancellationToken);
+
+        var drained = await WaitForStatsAsync(source, "none queued after both were completed", s => s.Queued == 0);
+        Assert.Null(drained.OldestQueuedAt);
+    }
+
+    /// <summary>
     /// A received message that is not settled yet counts as in flight instead of queued, and as neither once it is
     /// completed. A transport that cannot count in-flight messages may keep counting it as queued until it is settled.
     /// </summary>

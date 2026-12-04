@@ -1,0 +1,158 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Foundatio.Utility;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Foundatio.Messaging;
+
+/// <summary>
+/// Counts the sources of <see cref="BacklogMetricsOptions"/> every interval while the host runs, for the backlog
+/// gauges, which report the latest counts when they are observed instead of reading the broker then.
+/// </summary>
+internal sealed class BacklogMetrics : BackgroundService
+{
+    // The longest one count may take before it is given up for this interval.
+    private static readonly TimeSpan MaxCountTime = TimeSpan.FromSeconds(30);
+
+    private static readonly ConcurrentDictionary<BacklogMetrics, byte> Running = new();
+
+    internal static readonly ObservableGauge<long> Messages = FoundatioDiagnostics.Meter.CreateObservableGauge("foundatio.messaging.source.messages", ObserveMessages, "{message}",
+        "Messages in a queue or durable subscription, by foundatio.message.state (queued, delayed, in_flight, dead_lettered), as its broker last reported them");
+
+    internal static readonly ObservableGauge<double> OldestAge = FoundatioDiagnostics.Meter.CreateObservableGauge("foundatio.messaging.source.oldest_age", ObserveOldestAge, "s",
+        "How long the longest-waiting queued message of a queue or durable subscription has waited; 0 when none is queued");
+
+    private readonly IMessageAdmin _admin;
+    private readonly MessagingRuntime _runtime;
+    private readonly BacklogMetricsOptions _options;
+    private readonly ILogger _logger;
+    private volatile IReadOnlyList<Counted> _counted = [];
+
+    public BacklogMetrics(IMessageAdmin admin, MessagingRuntime runtime, IOptions<BacklogMetricsOptions> options)
+    {
+        _admin = admin;
+        _runtime = runtime;
+        _options = options.Value;
+        _options.Validate();
+        _logger = runtime.LoggerFactory.CreateLogger<BacklogMetrics>();
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        await Task.Yield();
+        var sources = GetSources();
+        var tags = sources.Select(CreateTags).ToList();
+        _logger.LogDebug("Counting the backlog of {Count} sources every {Interval}", sources.Count, _options.Interval);
+
+        Running.TryAdd(this, 0);
+        try
+        {
+            using var timer = new PeriodicTimer(_options.Interval, _runtime.TimeProvider);
+            do
+            {
+                _counted = await CountAsync(sources, tags, stoppingToken).AnyContext();
+            } while (await timer.WaitForNextTickAsync(stoppingToken).AnyContext());
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            Running.TryRemove(this, out _);
+        }
+    }
+
+    /// <summary>The sources of this process's handlers and those the options add, each once.</summary>
+    private List<MessageSource> GetSources()
+    {
+        return _admin.GetSources()
+            .Concat(_options.Sources.Select(resolve => resolve(_admin)))
+            .DistinctBy(s => s.ToString())
+            .ToList();
+    }
+
+    private TagList CreateTags(MessageSource source)
+    {
+        var tags = new TagList
+        {
+            { MessagingInstruments.System, _admin.GetTransportName(source) },
+            { MessagingInstruments.DestinationName, source.Topic ?? source.Name },
+            { MessagingInstruments.SourceKind, MessagingInstruments.GetSourceKind(source) }
+        };
+        if (source.Kind == MessageSourceKind.Subscription)
+            tags.Add(MessagingInstruments.SubscriptionName, source.Name);
+
+        return tags;
+    }
+
+    private async Task<IReadOnlyList<Counted>> CountAsync(List<MessageSource> sources, List<TagList> tags, CancellationToken stoppingToken)
+    {
+        var timeout = _options.Interval < MaxCountTime ? _options.Interval : MaxCountTime;
+        var counted = await Task.WhenAll(sources.Select(async (source, index) =>
+        {
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            cancellation.CancelAfter(timeout);
+            try
+            {
+                return await _admin.GetStatsAsync(source, cancellation.Token).AnyContext() is { } stats ? new Counted(stats, tags[index]) : null;
+            }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "Could not count the messages of {Source} for the backlog metrics; it reports none until the next count", source);
+                return null;
+            }
+        })).AnyContext();
+
+        return counted.OfType<Counted>().ToList();
+    }
+
+    private static IEnumerable<Measurement<long>> ObserveMessages()
+    {
+        foreach (var metrics in Running.Keys)
+        {
+            foreach (var (stats, tags) in metrics._counted)
+            {
+                if (stats.Queued is { } queued)
+                    yield return Measure(queued, tags, "queued");
+                if (stats.Delayed is { } delayed)
+                    yield return Measure(delayed, tags, "delayed");
+                if (stats.InFlight is { } inFlight)
+                    yield return Measure(inFlight, tags, "in_flight");
+                if (stats.DeadLettered is { } deadLettered)
+                    yield return Measure(deadLettered, tags, "dead_lettered");
+            }
+        }
+
+        static Measurement<long> Measure(long value, TagList tags, string state)
+        {
+            tags.Add(MessagingInstruments.MessageState, state);
+            return new Measurement<long>(value, tags);
+        }
+    }
+
+    private static IEnumerable<Measurement<double>> ObserveOldestAge()
+    {
+        foreach (var metrics in Running.Keys)
+        {
+            var now = metrics._runtime.TimeProvider.GetUtcNow();
+            foreach (var (stats, tags) in metrics._counted)
+            {
+                if (stats.Queued == 0)
+                    yield return new Measurement<double>(0, tags);
+                else if (stats is { Queued: > 0, OldestQueuedAt: { } oldest })
+                    yield return new Measurement<double>(Math.Max(0, (now - oldest).TotalSeconds), tags);
+            }
+        }
+    }
+
+    /// <summary>A source's latest counts and the attributes its measurements carry.</summary>
+    private sealed record Counted(MessageSourceStats Stats, TagList Tags);
+}

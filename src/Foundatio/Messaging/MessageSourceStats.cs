@@ -1,3 +1,5 @@
+using System;
+
 namespace Foundatio.Messaging;
 
 /// <summary>
@@ -30,4 +32,14 @@ public sealed record MessageSourceStats
 
     /// <summary>Messages in the source's dead-letter queue.</summary>
     public long? DeadLettered { get; init; }
+
+    /// <summary>
+    /// Since when the longest-waiting of the <see cref="Queued"/> messages has waited, by the broker's clock: null when
+    /// none are queued or the transport cannot tell. How long work has waited, for scaling on latency rather than depth.
+    /// </summary>
+    /// <remarks>
+    /// Transports differ on what starts the wait: most count from when a message became ready (sent, or its delay or
+    /// retry delay passed), some from when it was first sent. Each transport documents which, and which cannot tell.
+    /// </remarks>
+    public DateTimeOffset? OldestQueuedAt { get; init; }
 }
