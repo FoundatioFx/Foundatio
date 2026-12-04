@@ -108,8 +108,9 @@ How it maps to RabbitMQ:
 
 **Monitoring**: `GetStatsAsync(source)` counts a queue's or durable subscription's messages without declaring anything; a source that does not exist counts as empty, and an instance subscription returns `null`.
 
-- Without `ManagementEndpoint`: `Queued` and `DeadLettered` are the ready messages of the queue and its dead-letter queue, from passive declares (one round trip each), current at the moment of the call. `InFlight` is `null`: AMQP does not report delivered, unacknowledged messages, and they are counted nowhere.
-- With `ManagementEndpoint` (credentials from its URI, or else the connection string's): `Queued` is `messages_ready` and `InFlight` is `messages_unacknowledged`, which includes messages a receiver has buffered and not handed out yet; `DeadLettered` counts every message in the dead-letter queue, peeked ones too. The management API refreshes its counts every 5 seconds by default (`collect_statistics_interval`).
+- `Queued` and `DeadLettered` are the ready messages of the queue and its dead-letter queue, from passive declares (one round trip each), current at the moment of the call.
+- Without `ManagementEndpoint`, `InFlight` is `null`: AMQP does not report delivered, unacknowledged messages, and they are counted nowhere.
+- With `ManagementEndpoint` (credentials from its URI, or else the connection string's), `InFlight` is the queue's `messages_unacknowledged` from the management API. It includes the prefetch, messages a receiver has buffered and not handed to a handler yet (twice its concurrency at first, more for fast handlers), so it is higher than the number of handlers running. It lags by up to the API's statistics interval, 5 seconds by default (`collect_statistics_interval`), so a message just delivered may briefly be counted in neither `Queued` nor `InFlight`.
 - `Delayed` is `null`: delayed messages and delayed retries wait in delay queues every source shares.
 - With `ManagementEndpoint` and delayed delivery, a call also has the delay levels, landing queues and the discard queue inspected, at most every 15 seconds and without waiting for it, and logs the warnings described under **Targets that refuse delayed messages**.
 

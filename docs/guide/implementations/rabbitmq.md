@@ -81,11 +81,11 @@ There is no RabbitMQ job store: store [Durable Jobs](/guide/durable-jobs#using-r
 | Count | On RabbitMQ |
 | ----- | ----------- |
 | `Queued` | The queue's ready messages. |
-| `DeadLettered` | The dead-letter queue's ready messages, or every message in it with the management API. |
-| `InFlight` | `null`, or with `ManagementEndpoint` set, the queue's unacknowledged messages, including those a receiver has buffered and not handed out yet. |
+| `DeadLettered` | The dead-letter queue's ready messages. |
+| `InFlight` | `null`, or with `ManagementEndpoint` set, the queue's unacknowledged messages. These include the prefetch, messages a receiver has buffered and not handed to a handler yet (twice its concurrency at first, more for fast handlers), so it is higher than the number of handlers running. |
 | `Delayed` | `null`: delayed messages and retries wait in delay queues that every source shares. |
 
-Without the management API, the counts come from passive declares, one round trip each, and are current; messages delivered and not settled are then counted nowhere, because AMQP does not report them. With it, every count lags by up to the broker's statistics interval (5 seconds by default). A source that does not exist counts as empty; an instance subscription returns `null`.
+`Queued` and `DeadLettered` always come from passive declares, one round trip each, and are current at the moment of the call. Without the management API, messages delivered and not settled are counted nowhere, because AMQP does not report them. With it, only `InFlight` is read from the management API, and it lags by up to the broker's statistics interval (5 seconds by default), so a message just delivered may briefly be counted in neither. A source that does not exist counts as empty; an instance subscription returns `null`.
 
 ## Running the Tests
 

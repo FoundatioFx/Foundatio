@@ -9,9 +9,10 @@ using RabbitMQ.Client.Exceptions;
 namespace Foundatio.Messaging.Transport;
 
 /// <summary>
-/// Reads a source's counts: ready messages from passive declares on a channel of its own (a declare of a queue that
-/// does not exist closes the channel it was sent on), or, with a management endpoint, ready and unacknowledged
-/// messages from the management API, whose details of the source's queue it also hands to the delay inspector.
+/// Reads a source's counts: queued and dead-lettered messages from passive declares on a channel of its own (a declare
+/// of a queue that does not exist closes the channel it was sent on), which count what is in the queue now, and, with a
+/// management endpoint, unacknowledged messages from the management API, whose counts lag by its statistics interval and
+/// whose details of the source's queue it also hands to the delay inspector.
 /// </summary>
 internal sealed class RabbitMQSourceStatsReader : IAsyncDisposable
 {
@@ -29,35 +30,36 @@ internal sealed class RabbitMQSourceStatsReader : IAsyncDisposable
 
     public async Task<MessageSourceStats?> GetAsync(MessageSource source, string queue, string deadLetterQueue, CancellationToken cancellationToken)
     {
-        if (_management is not null)
-        {
-            var counts = await Task.WhenAll(GetCountsAsync(queue, inspect: true, cancellationToken), GetCountsAsync(deadLetterQueue, inspect: false, cancellationToken)).AnyContext();
-            return new MessageSourceStats
-            {
-                Source = source,
-                Queued = counts[0].Ready,
-                InFlight = counts[0].Unacknowledged,
-                DeadLettered = counts[1].Ready + counts[1].Unacknowledged
-            };
-        }
+        // Passive declares count what is in the queue now; the management API's counts lag by its statistics interval,
+        // so it is asked only for what passive declares cannot tell.
+        var inFlight = _management is not null ? CountUnacknowledgedAsync(queue, cancellationToken) : Task.FromResult<long?>(null);
+        var ready = CountReadyAsync(queue, deadLetterQueue, cancellationToken);
+        await Task.WhenAll(inFlight, ready).AnyContext();
 
+        var (queued, deadLettered) = await ready.AnyContext();
+        return new MessageSourceStats
+        {
+            Source = source,
+            Queued = queued,
+            InFlight = await inFlight.AnyContext(),
+            DeadLettered = deadLettered
+        };
+    }
+
+    public ValueTask DisposeAsync() => _channel.DisposeAsync();
+
+    private async Task<(long Queue, long DeadLetterQueue)> CountReadyAsync(string queue, string deadLetterQueue, CancellationToken cancellationToken)
+    {
         await _lock.WaitAsync(cancellationToken).AnyContext();
         try
         {
-            return new MessageSourceStats
-            {
-                Source = source,
-                Queued = await CountReadyAsync(queue, cancellationToken).AnyContext(),
-                DeadLettered = await CountReadyAsync(deadLetterQueue, cancellationToken).AnyContext()
-            };
+            return (await CountReadyAsync(queue, cancellationToken).AnyContext(), await CountReadyAsync(deadLetterQueue, cancellationToken).AnyContext());
         }
         finally
         {
             _lock.Release();
         }
     }
-
-    public ValueTask DisposeAsync() => _channel.DisposeAsync();
 
     private async Task<long> CountReadyAsync(string queue, CancellationToken cancellationToken)
     {
@@ -76,19 +78,18 @@ internal sealed class RabbitMQSourceStatsReader : IAsyncDisposable
         }
     }
 
-    private async Task<(long Ready, long Unacknowledged)> GetCountsAsync(string queue, bool inspect, CancellationToken cancellationToken)
+    private async Task<long?> CountUnacknowledgedAsync(string queue, CancellationToken cancellationToken)
     {
         try
         {
             using var document = await _management!.GetQueueAsync(queue, cancellationToken).AnyContext();
             if (document is null)
-                return (0, 0);
+                return 0;
 
-            if (inspect)
-                _inspector?.InspectTarget(queue, document.RootElement);
+            _inspector?.InspectTarget(queue, document.RootElement);
 
             // A queue that was just declared has no statistics until the broker's next collection.
-            return (GetCount(document.RootElement, "messages_ready"), GetCount(document.RootElement, "messages_unacknowledged"));
+            return GetCount(document.RootElement, "messages_unacknowledged");
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException || ex is TaskCanceledException && !cancellationToken.IsCancellationRequested)
         {

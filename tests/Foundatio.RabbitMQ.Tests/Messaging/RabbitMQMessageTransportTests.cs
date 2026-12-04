@@ -1022,6 +1022,31 @@ public class RabbitMQMessageTransportTests(RabbitMQTransportFixture fixture, ITe
         Assert.Equal(new MessageSourceStats { Source = missing!.Source, Queued = 0, InFlight = 0, DeadLettered = 0 }, missing);
     }
 
+    [Fact]
+    public async Task GetStats_WithTheManagementApi_CountsQueuedAndDeadLetteredMessagesWithoutItsLag()
+    {
+        Assert.SkipWhen(Fixture.ManagementEndpoint is null, "The test broker has no management endpoint.");
+
+        // Arrange
+        var transport = Track(new RabbitMQMessageTransport(CreateOptions() with { ManagementEndpoint = Fixture.ManagementEndpoint }));
+        var source = MessageSource.Queue(NewName("stats-mgmt-now"));
+        DeleteAfterTest(source);
+        await using (var receiver = await transport.CreateReceiverAsync(source, new ReceiverOptions { PrefetchCount = 1 }, TestCancellationToken))
+        {
+            await transport.SendAsync(MessageDestination.Queue(source.Name), [Message("dead")], TestCancellationToken);
+            await receiver.DeadLetterAsync(await ReceiveOneAsync(receiver), "counted", TestCancellationToken);
+        }
+
+        // Act
+        await transport.SendAsync(MessageDestination.Queue(source.Name), [Message("a"), Message("b"), Message("c")], TestCancellationToken);
+        var stats = await transport.GetStatsAsync(source, TestCancellationToken);
+
+        // Assert: a new queue has no management statistics until the broker's next collection, 5 seconds by default.
+        Assert.NotNull(stats);
+        Assert.Equal(3, stats.Queued);
+        Assert.Equal(1, stats.DeadLettered);
+    }
+
     public override async ValueTask DisposeAsync()
     {
         await base.DisposeAsync();

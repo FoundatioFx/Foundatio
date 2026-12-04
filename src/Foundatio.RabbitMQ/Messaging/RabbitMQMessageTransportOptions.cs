@@ -46,7 +46,9 @@ public sealed record RabbitMQMessageTransportOptions
 
     /// <summary>
     /// The RabbitMQ management API, for example "http://guest:guest@localhost:15672", used by
-    /// <see cref="IMessageAdmin.GetStatsAsync"/> to count delivered messages that are not settled yet, and,
+    /// <see cref="IMessageAdmin.GetStatsAsync"/> to count delivered messages that are not settled yet (including the
+    /// ones a receiver has prefetched and not handed to a handler; queued and dead-lettered messages are always counted
+    /// with passive declares, which do not lag), and,
     /// with <see cref="DelayedDelivery"/>, to warn about what holds up delayed delivery: queues whose policy makes them
     /// refuse messages when full, policies that change the delay levels, the landing queues (one per target of delayed
     /// messages, which delivers them) or the discard queue, and delay levels and landing queues whose expired messages
