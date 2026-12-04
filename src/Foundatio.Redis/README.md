@@ -156,8 +156,11 @@ It has the same overloads as the transport: `UseRedis()`, `UseRedis(sp => option
 |---|---|---|
 | `Prefix` | `foundatio:jobs` | Prepended to every key and used as the store's hash tag, so on a cluster the whole store lives on one slot. Cannot contain `{` or `}`. |
 | `Database` | `-1` | The database to use; `-1` is the connection's default. |
+| `LoggerFactory` | from DI | Without `UseRedis`, no logging. |
 
 Every process that enqueues or runs the same jobs must use the same `Prefix` and `Database`.
+
+Job keys have no TTL and must not be evicted: use `maxmemory-policy noeviction`, or `volatile-*` with a TTL on every other key, plus persistence. The store logs a warning the first time it is used when a primary has a `maxmemory` limit and an `allkeys-*` policy, which can evict any key. A separate `Database` doesn't help, since the memory limit and policy are the server's. See [Sharing Redis with a cache](https://foundatio.dev/guide/durable-jobs#sharing-redis-with-a-cache).
 
 ## 📦 Provider Implementations
 

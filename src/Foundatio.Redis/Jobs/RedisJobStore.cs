@@ -12,6 +12,8 @@ using System.Threading.Tasks;
 using Foundatio.Extensions;
 using Foundatio.Messaging.Transport;
 using Foundatio.Redis.Utility;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 
 namespace Foundatio.Jobs.Store;
@@ -65,6 +67,7 @@ public sealed class RedisJobStore : IJobStore
 
     private readonly IConnectionMultiplexer _connection;
     private readonly RedisJobStoreOptions _options;
+    private readonly ILogger _logger;
     private readonly string _prefix;
     private readonly RedisKey _indexKey;
     private readonly RedisKey[] _statusIndexKeys;
@@ -72,6 +75,7 @@ public sealed class RedisJobStore : IJobStore
     private readonly object _sweepLock = new();
     private Task _sweep = Task.CompletedTask;
     private long _nextSweep;
+    private int _evictionPolicyChecked;
 
     /// <summary>Creates a store on <paramref name="connection"/>, which the caller owns and disposes.</summary>
     /// <exception cref="ArgumentException"><see cref="RedisJobStoreOptions.Prefix"/> is empty or contains '{' or '}'.</exception>
@@ -84,6 +88,7 @@ public sealed class RedisJobStore : IJobStore
             throw new ArgumentException("The key prefix cannot contain '{' or '}'; it is used as the store's hash tag.", nameof(options));
 
         _connection = connection;
+        _logger = (_options.LoggerFactory ?? NullLoggerFactory.Instance).CreateLogger<RedisJobStore>();
         _prefix = $"{{{_options.Prefix}}}:";
         _indexKey = _prefix + "index";
         ExpiringKey = _prefix + "expiring";
@@ -138,6 +143,7 @@ public sealed class RedisJobStore : IJobStore
             IndexKey(JobState.Queued, null), IndexKey(JobState.Queued, job.Name), PendingKey(job.Name), ConcurrencyKeysKey(job.Name)
         ];
 
+        CheckEvictionPolicy();
         try
         {
             for (int attempt = 1; ; attempt++)
@@ -157,6 +163,39 @@ public sealed class RedisJobStore : IJobStore
         catch (Exception ex) when (RedisMessageTransport.IsRedisFailure(ex))
         {
             throw Failure($"create job {job.Id}", ex);
+        }
+    }
+
+    private void CheckEvictionPolicy()
+    {
+        if (Volatile.Read(ref _evictionPolicyChecked) == 0 && Interlocked.Exchange(ref _evictionPolicyChecked, 1) == 0)
+            _ = Task.Run(WarnIfJobsCanBeEvictedAsync);
+    }
+
+    /// <summary>
+    /// Warns when a Redis primary evicts keys without a TTL when it is full, as <c>allkeys-*</c> policies do: job keys
+    /// have none, so <c>volatile-*</c> policies never evict them. Checks again on a later call while Redis is not connected.
+    /// </summary>
+    internal async Task WarnIfJobsCanBeEvictedAsync()
+    {
+        try
+        {
+            if (!_connection.IsConnected)
+            {
+                Volatile.Write(ref _evictionPolicyChecked, 0);
+                return;
+            }
+
+            var policies = await RedisEvictionPolicy.ReadAsync(_connection).AnyContext();
+            if (policies.FirstOrDefault(p => p.EvictsAnyKey) is { Server: not null } evicting)
+            {
+                _logger.LogWarning("Redis {Server} evicts any key when it is full (maxmemory-policy {Policy}), so it can evict jobs and their indexes, which are then lost. " +
+                    "Use maxmemory-policy noeviction (or volatile-* if only cache keys have TTLs) with persistence, or a separate Redis or database for jobs", evicting.Server, evicting.Policy);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not read the Redis eviction policy");
         }
     }
 
@@ -238,6 +277,8 @@ public sealed class RedisJobStore : IJobStore
         cancellationToken.ThrowIfCancellationRequested();
         if (request.Names.Count == 0)
             return [];
+
+        CheckEvictionPolicy();
 
         try
         {

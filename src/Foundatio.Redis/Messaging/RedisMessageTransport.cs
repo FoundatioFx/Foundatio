@@ -428,23 +428,11 @@ public sealed class RedisMessageTransport : IMessageTransport
     {
         try
         {
-            foreach (var server in _connection.GetServers().Where(s => s.IsConnected && !s.IsReplica))
+            var policies = await RedisEvictionPolicy.ReadAsync(_connection).AnyContext();
+            if (policies.FirstOrDefault(p => p.EvictsSomeKeys) is { Server: not null } evicting)
             {
-                string? policy = null, maxMemory = null;
-                foreach (var (name, value) in (await server.InfoAsync("memory").AnyContext()).SelectMany(g => g))
-                {
-                    if (name == "maxmemory_policy")
-                        policy = value;
-                    else if (name == "maxmemory")
-                        maxMemory = value;
-                }
-
-                if (policy is not null and not "noeviction" && maxMemory is not null and not "0")
-                {
-                    Logger.LogWarning("Redis {Server} evicts keys when it is full (maxmemory-policy {Policy}); an evicted messaging key loses its messages. " +
-                        "Use maxmemory-policy noeviction, or a Redis that holds only messaging data", server.EndPoint, policy);
-                    return;
-                }
+                Logger.LogWarning("Redis {Server} evicts keys when it is full (maxmemory-policy {Policy}); an evicted messaging key loses its messages. " +
+                    "Use maxmemory-policy noeviction, or a Redis that holds only messaging data", evicting.Server, evicting.Policy);
             }
         }
         catch (Exception ex)

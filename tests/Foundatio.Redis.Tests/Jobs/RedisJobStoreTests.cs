@@ -9,6 +9,7 @@ using Foundatio.Jobs;
 using Foundatio.Jobs.Store;
 using Foundatio.Tests.Jobs;
 using Foundatio.Tests.Utility;
+using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 using StackExchange.Redis.Profiling;
 using Xunit;
@@ -95,6 +96,51 @@ public class RedisJobStoreTests(ITestOutputHelper output) : JobStoreTestsBase(ou
         Assert.True(retried.AvailableAt > DateTimeOffset.UtcNow.AddSeconds(30));
 
         static void AssertNear(DateTimeOffset expected, DateTimeOffset actual) => Assert.True((expected - actual).Duration() < TimeSpan.FromSeconds(1), $"Expected {expected:O}, got {actual:O}.");
+    }
+
+    [Theory]
+    [InlineData("allkeys-lru", "104857600", true)]
+    [InlineData("allkeys-lfu", "104857600", true)]
+    [InlineData("allkeys-random", "104857600", true)]
+    [InlineData("allkeys-lru", "0", false)]
+    [InlineData("volatile-lru", "104857600", false)]
+    [InlineData("volatile-ttl", "104857600", false)]
+    [InlineData("noeviction", "104857600", false)]
+    public async Task WarnIfJobsCanBeEvictedAsync_WarnsOnlyWhenRedisCanEvictKeysWithoutATtl(string policy, string maxMemory, bool warns)
+    {
+        var store = new RedisJobStore(EvictionPolicyConnection.Create(policy, maxMemory), new RedisJobStoreOptions { LoggerFactory = Log });
+
+        await store.WarnIfJobsCanBeEvictedAsync();
+
+        var warnings = Log.LogEntries.Where(e => e.LogLevel == LogLevel.Warning && e.Message.Contains("maxmemory-policy", StringComparison.Ordinal)).ToList();
+        if (!warns)
+        {
+            Assert.Empty(warnings);
+            return;
+        }
+
+        var warning = Assert.Single(warnings);
+        Assert.Contains(policy, warning.Message);
+        Assert.Contains("redis-under-test", warning.Message);
+    }
+
+    [Fact]
+    public async Task ClaimAsync_OnARedisThatEvictsAnyKey_WarnsOnce()
+    {
+        var muxer = SharedConnection.GetMuxer(Log);
+        Assert.SkipWhen(muxer is null, "RedisConnectionString is not configured.");
+        var store = new RedisJobStore(EvictionPolicyConnection.Create("allkeys-lru", "104857600", muxer), new RedisJobStoreOptions { Prefix = NewPrefix(), LoggerFactory = Log });
+        var name = NewName();
+
+        Assert.NotNull(await store.CreateAsync(NewJob(name), TestCancellationToken));
+        for (int i = 0; i < 3; i++)
+            await store.ClaimAsync(Claim(name), TestCancellationToken);
+
+        await WaitUntilAsync(() => Task.FromResult(Log.LogEntries.Any(IsEvictionWarning)));
+        await Task.Delay(100, TestCancellationToken);
+        Assert.Single(Log.LogEntries, IsEvictionWarning);
+
+        static bool IsEvictionWarning(Foundatio.Xunit.LogEntry e) => e.LogLevel == LogLevel.Warning && e.Message.Contains("allkeys-lru", StringComparison.Ordinal);
     }
 
     [Fact]

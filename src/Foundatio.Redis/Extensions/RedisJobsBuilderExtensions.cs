@@ -1,6 +1,7 @@
 using System;
 using Foundatio.Jobs;
 using Foundatio.Jobs.Store;
+using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 
 namespace Microsoft.Extensions.DependencyInjection;
@@ -37,7 +38,7 @@ public static class RedisJobsBuilderExtensions
     public static FoundatioJobsBuilder UseRedis(this FoundatioJobsBuilder builder, RedisJobStoreOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        return builder.UseStore(sp => Create(GetConnection(sp), options ?? new RedisJobStoreOptions()));
+        return builder.UseStore(sp => Create(sp, GetConnection(sp), options ?? new RedisJobStoreOptions()));
     }
 
     /// <summary>
@@ -51,7 +52,7 @@ public static class RedisJobsBuilderExtensions
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(options);
-        return builder.UseStore(sp => Create(GetConnection(sp), options(sp)));
+        return builder.UseStore(sp => Create(sp, GetConnection(sp), options(sp)));
     }
 
     /// <summary>Stores jobs in Redis, on <paramref name="connection"/>, so every instance shares them. The connection stays yours.</summary>
@@ -62,15 +63,15 @@ public static class RedisJobsBuilderExtensions
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(connection);
-        return builder.UseStore(_ => Create(connection, options ?? new RedisJobStoreOptions()));
+        return builder.UseStore(sp => Create(sp, connection, options ?? new RedisJobStoreOptions()));
     }
 
-    private static RedisJobStore Create(IConnectionMultiplexer connection, RedisJobStoreOptions? options)
+    private static RedisJobStore Create(IServiceProvider services, IConnectionMultiplexer connection, RedisJobStoreOptions? options)
     {
         if (options is null)
             throw new InvalidOperationException("The options factory passed to UseRedis returned null.");
 
-        return new RedisJobStore(connection, options);
+        return new RedisJobStore(connection, options with { LoggerFactory = options.LoggerFactory ?? services.GetService<ILoggerFactory>() });
     }
 
     private static IConnectionMultiplexer GetConnection(IServiceProvider services)
