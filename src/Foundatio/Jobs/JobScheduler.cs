@@ -36,7 +36,7 @@ internal sealed class JobScheduler
         _runtime = runtime;
         _client = client;
         _logger = runtime.LoggerFactory.CreateLogger<JobScheduler>();
-        _payloads = runtime.Registrations.Schedules.Values.ToDictionary(s => s.Name,
+        _payloads = runtime.Schedules.Values.ToDictionary(s => s.Name,
             s => s.Arguments is null ? ReadOnlyMemory<byte>.Empty : (ReadOnlyMemory<byte>)runtime.Serializer.SerializeToBytes<object>(s.Arguments), StringComparer.Ordinal);
         Status = new ProcessingStatusTracker(runtime.TimeProvider);
     }
@@ -48,7 +48,7 @@ internal sealed class JobScheduler
 
     public void Start()
     {
-        _logger.LogInformation("Scheduling {Schedules}", String.Join(", ", _runtime.Registrations.Schedules.Values.Select(s => $"{s.Name} ({s.Expression})")));
+        _logger.LogInformation("Scheduling {Schedules}", String.Join(", ", _runtime.Schedules.Values.Select(s => $"{s.Name} ({s.ExpressionText})")));
         Status.MarkRunning();
         _loop = Task.Run(RunAsync, CancellationToken.None);
     }
@@ -66,7 +66,7 @@ internal sealed class JobScheduler
         _startedAt ??= now;
         var nextWake = now.Add(MaxSleep);
         bool failed = false;
-        foreach (var schedule in _runtime.Registrations.Schedules.Values)
+        foreach (var schedule in _runtime.Schedules.Values)
         {
             try
             {

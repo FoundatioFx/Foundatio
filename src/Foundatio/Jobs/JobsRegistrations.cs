@@ -11,4 +11,7 @@ internal sealed class JobsRegistrations
 
     /// <summary>Resolve each <see cref="IJobMiddleware"/> from a run's scope, outermost first.</summary>
     public List<Func<IServiceProvider, IJobMiddleware>> Middleware { get; } = [];
+
+    /// <summary>The <see cref="FoundatioJobsBuilder.RunJobsWhere"/> predicates; a job or schedule runs here when all of them allow it.</summary>
+    public List<Func<IServiceProvider, JobRegistrationInfo, bool>> RunFilters { get; } = [];
 }

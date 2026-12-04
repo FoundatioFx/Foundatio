@@ -102,6 +102,39 @@ public sealed class FoundatioJobsBuilder
     }
 
     /// <summary>
+    /// Runs only the registered jobs and CRON schedules <paramref name="predicate"/> allows in this process, decided
+    /// when the host starts, with the app's services, so which work a process runs can come from options or
+    /// configuration that isn't known yet while services are registered (such as configuration a test host adds).
+    /// Register every job and schedule in every process, and let the predicate pick: for example, a web process that
+    /// runs none and workers that each run a group. It is called once for each job name and once for each schedule;
+    /// each call to this method adds a condition, and a job or schedule runs when all of them return true.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A job left out isn't claimed by this process's worker, and its options factory isn't called, but it stays known:
+    /// enqueuing it here doesn't warn, and the jobs wait for a process that runs it. A schedule left out isn't
+    /// scheduled here, but <see cref="JobsStatus.GetSchedules"/>, <see cref="JobsStatus.GetScheduleHealthAsync"/> and
+    /// the CRON health checks still report on it, from the job store, as they do in a process that runs it.
+    /// </para>
+    /// <para>
+    /// The host logs which jobs and schedules were left out, and warns when none of the registered ones run.
+    /// </para>
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// j.AddCronJob&lt;CleanupJob&gt;("0 * * * *")
+    ///  .AddJob&lt;GenerateReportJob&gt;()
+    ///  .RunJobsWhere((sp, job) => sp.GetRequiredService&lt;IOptions&lt;WorkerOptions&gt;&gt;().Value.Runs(job.JobType));
+    /// </code>
+    /// </example>
+    public FoundatioJobsBuilder RunJobsWhere(Func<IServiceProvider, JobRegistrationInfo, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        _registrations.RunFilters.Add(predicate);
+        return this;
+    }
+
+    /// <summary>
     /// Runs <typeparamref name="TJob"/> in this process when it is enqueued. It implements <see cref="IJobHandler{TArgs}"/>
     /// (enqueued by its arguments), <see cref="IJobHandler"/> (enqueued by its type), or both.
     /// </summary>
@@ -271,9 +304,9 @@ public sealed class FoundatioJobsBuilder
 
         string name = options.Name is { } scheduleName ? Messaging.MessageTypeRegistry.ValidateName(scheduleName, nameof(options.Name)) : jobName;
         CronExpression expression;
+        string trimmed = cronExpression.Trim();
         try
         {
-            string trimmed = cronExpression.Trim();
             expression = CronExpression.Parse(trimmed, trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length == 6 ? CronFormat.IncludeSeconds : CronFormat.Standard);
         }
         catch (CronFormatException ex)
@@ -284,7 +317,7 @@ public sealed class FoundatioJobsBuilder
         if (_registrations.Schedules.ContainsKey(name))
             throw new ArgumentException($"A schedule named \"{name}\" is already registered. Give it a unique CronJobOptions.Name.", nameof(options));
 
-        _registrations.Schedules.Add(name, new CronSchedule(name, jobName, expression, arguments, options));
+        _registrations.Schedules.Add(name, new CronSchedule(name, jobName, expression, arguments, options) { ExpressionText = trimmed });
         return this;
     }
 }

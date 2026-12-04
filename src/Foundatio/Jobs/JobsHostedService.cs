@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Utility;
@@ -33,7 +35,8 @@ internal sealed class JobsHostedService : IHostedLifecycleService, IAsyncDisposa
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        if (_runtime.Jobs.Count == 0 && _runtime.Registrations.Schedules.Count == 0)
+        LogLeftOut();
+        if (_runtime.Jobs.Count == 0 && _runtime.Schedules.Count == 0)
             return Task.CompletedTask;
 
         if (_startupGate is null)
@@ -62,6 +65,36 @@ internal sealed class JobsHostedService : IHostedLifecycleService, IAsyncDisposa
         }, CancellationToken.None);
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Says which registered jobs and CRON schedules <see cref="FoundatioJobsBuilder.RunJobsWhere"/> left out, so a
+    /// process that runs fewer than expected, or knows schedules it doesn't run, isn't silent.
+    /// </summary>
+    private void LogLeftOut()
+    {
+        var registrations = _runtime.Registrations;
+        int jobs = registrations.Jobs.Count, schedules = registrations.Schedules.Count;
+        if (jobs == _runtime.Jobs.Count && schedules == _runtime.Schedules.Count)
+            return;
+
+        var logger = _runtime.LoggerFactory.CreateLogger<JobsHostedService>();
+        if (_runtime.Jobs.Count == 0 && _runtime.Schedules.Count == 0)
+        {
+            logger.LogWarning("RunJobsWhere left none of the {Jobs} registered jobs and {Schedules} CRON schedules to run in this process, so it only enqueues "
+                + "and reports on them. If it should run jobs or schedules, check the configuration the predicate reads", jobs, schedules);
+            return;
+        }
+
+        if (!logger.IsEnabled(LogLevel.Information))
+            return;
+
+        var leftOutJobs = registrations.Jobs.Keys.Where(name => !_runtime.Jobs.ContainsKey(name)).Order(StringComparer.Ordinal).ToList();
+        var leftOutSchedules = registrations.Schedules.Keys.Where(name => !_runtime.Schedules.ContainsKey(name)).Order(StringComparer.Ordinal).ToList();
+        logger.LogInformation("Running {RunningJobs} of {Jobs} registered jobs and {RunningSchedules} of {Schedules} CRON schedules; RunJobsWhere left out jobs {LeftOutJobs} "
+            + "and schedules {LeftOutSchedules}", _runtime.Jobs.Count, jobs, _runtime.Schedules.Count, schedules, Describe(leftOutJobs), Describe(leftOutSchedules));
+
+        static string Describe(List<string> names) => names.Count > 0 ? String.Join(", ", names) : "(none)";
     }
 
     public Task StartingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -122,7 +155,7 @@ internal sealed class JobsHostedService : IHostedLifecycleService, IAsyncDisposa
             _worker.Start();
         }
 
-        if (_runtime.Registrations.Schedules.Count > 0 && _runtime.RunSchedules)
+        if (_runtime.Schedules.Count > 0 && _runtime.RunSchedules)
         {
             _scheduler = new JobScheduler(_runtime, _client);
             _runtime.Scheduler = _scheduler;

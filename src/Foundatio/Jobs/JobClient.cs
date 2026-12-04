@@ -71,7 +71,7 @@ internal sealed class JobClient : IJobClient, IDisposable
         if (!_namedJobs.TryGetValue(jobName ?? throw new ArgumentNullException(nameof(jobName)), out var name))
         {
             Messaging.MessageTypeRegistry.ValidateName(jobName, nameof(jobName));
-            if (_runtime.Jobs.TryGetValue(jobName, out var registration) && registration.ArgumentsType is { } argumentsType)
+            if (_runtime.Registrations.Jobs.TryGetValue(jobName, out var registration) && registration.ArgumentsType is { } argumentsType)
             {
                 throw new ArgumentException($"Job {jobName} takes {argumentsType.Name} arguments, so it can't be enqueued by name. "
                     + "Enqueue its arguments with EnqueueAsync(arguments) instead.", nameof(jobName));
@@ -96,11 +96,12 @@ internal sealed class JobClient : IJobClient, IDisposable
 
     /// <summary>
     /// Warns once per job name when this process runs jobs but not this one: usually a forgotten <c>AddJob</c>. A
-    /// process that runs no jobs is a producer, and its jobs are run elsewhere.
+    /// process that runs no jobs is a producer, and its jobs are run elsewhere; a job registered here and left out by
+    /// <c>RunJobsWhere</c> is run elsewhere on purpose.
     /// </summary>
     private void WarnIfNotRunHere(string name)
     {
-        if (_runtime.Jobs.Count == 0 || _runtime.Jobs.ContainsKey(name) || _reportedNotRunHere.Count >= MaxCachedTypes || !_reportedNotRunHere.TryAdd(name, 0))
+        if (_runtime.Jobs.Count == 0 || _runtime.Registrations.Jobs.ContainsKey(name) || _reportedNotRunHere.Count >= MaxCachedTypes || !_reportedNotRunHere.TryAdd(name, 0))
             return;
 
         _logger.LogWarning("Enqueued job {JobName}, which no job registered in this process runs. It waits until a process that "

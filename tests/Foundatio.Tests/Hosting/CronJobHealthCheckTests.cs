@@ -45,6 +45,21 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task AddFoundatioCronJob_InAStartedProcessThatRunJobsWhereLeavesTheScheduleOut_ReportsWhatTheRunnerRan()
+    {
+        var runner = await StartAsync(runsSchedule: true);
+        var web = await StartAsync(runsSchedule: true, runJobsWhere: (_, _) => false);
+        await WaitForSucceededAsync(1);
+
+        var entry = await CheckAsync(web);
+
+        Assert.Equal(HealthStatus.Healthy, entry.Status);
+        Assert.Equal(await CheckAsync(runner), entry, (a, b) => a.Status == b.Status && a.Description == b.Description);
+        Assert.Empty(web.GetRequiredService<JobsStatus>().GetComponents());
+        Assert.False(Assert.Single(web.GetRequiredService<JobsStatus>().GetSchedules()).RunsHere);
+    }
+
+    [Fact]
     public async Task AddFoundatioCronJob_WithZeroRetention_ReportsHealthyUntilTheWindowPassesWithoutASuccessThenDegraded()
     {
         var runner = await StartAsync(runsSchedule: true);
@@ -470,15 +485,20 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
     }
 
     private async Task<ServiceProvider> StartAsync(bool runsSchedule, HealthStatus? failureStatus = null, string scheduleName = Schedule,
-        string cron = "*/5 * * * * *", TimeSpan? succeededWithin = null, CronJobOptions? cronOptions = null, IJobStore? store = null)
+        string cron = "*/5 * * * * *", TimeSpan? succeededWithin = null, CronJobOptions? cronOptions = null, IJobStore? store = null,
+        Func<IServiceProvider, JobRegistrationInfo, bool>? runJobsWhere = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton<ILoggerFactory>(Log);
         services.AddSingleton(typeof(ILogger<>), typeof(Logger<>));
-        services.AddFoundatioJobs(j => j
-            .UseStore(store ?? _store)
-            .Configure(o => { o.TimeProvider = _time; o.ShutdownTimeout = TimeSpan.Zero; })
-            .AddCronJob<CountEventsJob>(cron, cronOptions ?? new CronJobOptions { RetainSucceededFor = TimeSpan.Zero }));
+        services.AddFoundatioJobs(j =>
+        {
+            j.UseStore(store ?? _store)
+                .Configure(o => { o.TimeProvider = _time; o.ShutdownTimeout = TimeSpan.Zero; })
+                .AddCronJob<CountEventsJob>(cron, cronOptions ?? new CronJobOptions { RetainSucceededFor = TimeSpan.Zero });
+            if (runJobsWhere is not null)
+                j.RunJobsWhere(runJobsWhere);
+        });
         services.AddHealthChecks().AddFoundatioCronJob(scheduleName, succeededWithin ?? TimeSpan.FromSeconds(15), name: Check, failureStatus: failureStatus);
 
         var provider = services.BuildServiceProvider();

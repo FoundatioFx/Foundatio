@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Foundatio.Jobs;
 using Foundatio.Jobs.Store;
@@ -59,17 +60,18 @@ public static class JobsServiceCollectionExtensions
             ?? services.GetService<IJobStore>()
             ?? throw new InvalidOperationException("No job store is configured. Inside AddFoundatioJobs, call UseInMemory(), UseRedis() from Foundatio.Redis, or UseStore().");
 
-        foreach (var job in registrations.Jobs.Values)
+        var (jobs, schedules) = SelectRun(services, registrations);
+        foreach (var job in jobs.Values)
         {
             job.Resolve(services, options.TestRetryDelay);
             job.UseMiddleware(registrations.Middleware);
         }
 
         var loggerFactory = services.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance;
-        if (registrations.Jobs.Count > 0)
+        if (jobs.Count > 0)
         {
             var logger = loggerFactory.CreateLogger<JobsRuntime>();
-            foreach (var schedule in registrations.Schedules.Values.Where(s => !registrations.Jobs.ContainsKey(s.JobName)))
+            foreach (var schedule in schedules.Values.Where(s => !registrations.Jobs.ContainsKey(s.JobName)))
             {
                 logger.LogWarning("CRON schedule {Schedule} enqueues job {JobName}, which no job registered in this process runs. Its occurrences wait until a process "
                     + "that registers it with AddJob runs them; if this process should, register the job here", schedule.Name, schedule.JobName);
@@ -82,8 +84,33 @@ public static class JobsServiceCollectionExtensions
             loggerFactory,
             options.TimeProvider ?? services.GetService<TimeProvider>() ?? TimeProvider.System)
         {
+            Jobs = jobs,
+            Schedules = schedules,
             Observer = services.GetService<IJobsObserver>(),
             Tracker = services.GetRequiredService<WorkTracker>()
         };
+    }
+
+    /// <summary>The registered jobs and schedules every <see cref="FoundatioJobsBuilder.RunJobsWhere"/> predicate allows to run in this process.</summary>
+    private static (IReadOnlyDictionary<string, JobRegistration> Jobs, IReadOnlyDictionary<string, CronSchedule> Schedules) SelectRun(IServiceProvider services, JobsRegistrations registrations)
+    {
+        var filters = registrations.RunFilters;
+        if (filters.Count == 0)
+            return (registrations.Jobs, registrations.Schedules);
+
+        var jobs = registrations.Jobs
+            .Where(j => filters.All(runs => runs(services, new JobRegistrationInfo(j.Key, JobNaming.GetNamedType(j.Value.JobType), j.Value.ArgumentsType, null))))
+            .ToDictionary(StringComparer.Ordinal);
+
+        var schedules = registrations.Schedules
+            .Where(s =>
+            {
+                var job = registrations.Jobs.GetValueOrDefault(s.Value.JobName);
+                var info = new JobRegistrationInfo(s.Value.JobName, job is null ? null : JobNaming.GetNamedType(job.JobType), s.Value.Arguments?.GetType() ?? job?.ArgumentsType, s.Key);
+                return filters.All(runs => runs(services, info));
+            })
+            .ToDictionary(StringComparer.Ordinal);
+
+        return (jobs, schedules);
     }
 }

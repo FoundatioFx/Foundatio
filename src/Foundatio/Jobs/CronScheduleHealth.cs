@@ -18,6 +18,13 @@ public sealed record CronScheduleHealth
     /// </summary>
     public JobDetails? LastSucceeded { get; init; }
 
+    /// <summary>
+    /// The job of the newest occurrence scheduled in the last <see cref="SucceededWithin"/> that the store keeps, in
+    /// whatever state it is: queued, running, succeeded, failed or cancelled; null when it keeps none. It is
+    /// <see cref="LastSucceeded"/> when the newest occurrence succeeded. Only the newest 16 occurrences in the window are read.
+    /// </summary>
+    public JobDetails? LatestOccurrence { get; init; }
+
     /// <summary>When the schedule's next occurrence is due, or null when it has none.</summary>
     public DateTimeOffset? NextDue { get; init; }
 

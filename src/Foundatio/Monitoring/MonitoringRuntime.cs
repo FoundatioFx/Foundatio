@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
@@ -62,10 +63,13 @@ internal sealed class MonitoringRuntime : IAsyncDisposable
     public string GetInstanceKey(string instanceId) => $"{Options.KeyPrefix}:instance:{instanceId}";
 
     /// <summary>Whether this process handles any messages or runs any jobs, and so belongs in the monitor.</summary>
-    public bool HasWork => RunsHandlers || _services.GetService<JobsRegistrations>()?.Jobs.Count > 0;
+    public bool HasWork => RunsHandlers || RunJobs?.Count > 0;
 
     /// <summary>Whether this process runs message handlers: some are registered, and <c>RunHandlersWhere</c> left some of them in.</summary>
     private bool RunsHandlers => _services.GetService<MessagingRegistrations>()?.Handlers.Count > 0 && _services.GetService<MessagingRuntime>()?.Handlers.Count > 0;
+
+    /// <summary>The jobs this process runs: those registered, less those <c>RunJobsWhere</c> left out.</summary>
+    private IReadOnlyDictionary<string, JobRegistration>? RunJobs => _services.GetService<JobsRegistrations>()?.Jobs.Count > 0 ? _services.GetService<JobsRuntime>()?.Jobs : null;
 
     public InstanceSnapshot CreateSnapshot()
     {
@@ -73,7 +77,7 @@ internal sealed class MonitoringRuntime : IAsyncDisposable
         var sources = RunsHandlers && _services.GetService<MessagingRuntime>() is { } messaging
             ? messaging.GetProcessors().Select(p => p.Source.ToString()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList()
             : [];
-        var jobNames = _services.GetService<JobsRegistrations>()?.Jobs.Keys.Order(StringComparer.Ordinal).ToList() ?? [];
+        var jobNames = RunJobs?.Keys.Order(StringComparer.Ordinal).ToList() ?? [];
 
         return new InstanceSnapshot
         {

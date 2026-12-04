@@ -26,6 +26,8 @@ internal sealed class JobsRuntime
         Store = store;
         Options = options;
         Registrations = registrations;
+        Jobs = registrations.Jobs;
+        Schedules = registrations.Schedules;
         Serializer = serializer;
         ScopeFactory = scopeFactory;
         LoggerFactory = loggerFactory;
@@ -39,8 +41,14 @@ internal sealed class JobsRuntime
 
     public IJobStore Store { get; }
     public JobWorkerOptions Options { get; }
+    /// <summary>Every job and CRON schedule registered in this process, including those <see cref="FoundatioJobsBuilder.RunJobsWhere"/> left out.</summary>
     public JobsRegistrations Registrations { get; }
-    public IReadOnlyDictionary<string, JobRegistration> Jobs => Registrations.Jobs;
+
+    /// <summary>The registered jobs this process runs: all of them, unless <see cref="FoundatioJobsBuilder.RunJobsWhere"/> left some out.</summary>
+    public IReadOnlyDictionary<string, JobRegistration> Jobs { get; init; }
+
+    /// <summary>The registered CRON schedules this process schedules: all of them, unless <see cref="FoundatioJobsBuilder.RunJobsWhere"/> left some out.</summary>
+    public IReadOnlyDictionary<string, CronSchedule> Schedules { get; init; }
     public ISerializer Serializer { get; }
     public IServiceScopeFactory ScopeFactory { get; }
     public ILoggerFactory LoggerFactory { get; }
@@ -77,7 +85,6 @@ internal sealed class JobsRuntime
         set => _scheduler = value;
     }
 
-    /// <summary>Completes when a job is enqueued in this process, so an idle local worker starts it at once.</summary>
     /// <summary>
     /// Completes when a job is enqueued here after it was read. Reading it marks it awaited, after reading it, so a
     /// signal that skips it came before the reader's next claim, which then sees the job.

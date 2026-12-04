@@ -295,6 +295,22 @@ j.AddCronJob<EnqueueDueSchedulesJob>("*/10 * * * * *", new CronJobOptions { Reta
 - The CRON parser here is the [Cronos](https://www.nuget.org/packages/Cronos) package, which Foundatio's scheduler is based on; `CronFormat.IncludeSeconds` reads six-field expressions as `AddCronJob` does, `CronFormat.Standard` five-field ones.
 - A schedule's runs show in `QueryAsync` and the monitor under the job's name, not the schedule's, and the [CRON health checks](#health-checks) don't cover them.
 
+## Choosing which jobs and schedules a process runs
+
+To run the same app as a web process that only enqueues and workers that each run a group of jobs, register every job and schedule in every process and let `RunJobsWhere` pick when the host starts:
+
+```csharp
+j.AddJob<GenerateReportJob>()
+ .AddCronJob<CleanupJob>("0 * * * *")
+ .AddCronJob<LegacyJob<NightlyExportJob>>("0 2 * * *")
+ .RunJobsWhere((sp, job) => job.JobType is { } type
+     && sp.GetRequiredService<IOptions<WorkerOptions>>().Value.Groups.Contains(GroupOf(type)));
+```
+
+The predicate runs once for each job name and once for each schedule when the host starts, with the app's services, so it can read options and configuration that a test host adds after `AddFoundatioJobs` runs. `job.JobType` is the job class (`NightlyExportJob` for a `LegacyJob<NightlyExportJob>`); a schedule carries the class of the job it enqueues, so a predicate about the class decides a job and its schedules alike. `job.ScheduleName` is set when it is deciding a schedule, and `job.JobType` is null for a schedule of arguments whose job this process doesn't register. Each call adds a condition, and a job or schedule runs when all of them allow it.
+
+A job left out isn't claimed by this process and its options factory isn't called, but it stays known: enqueuing it here doesn't warn, and its jobs wait for a process that runs it. A schedule left out isn't scheduled here, but this process can still read it: `JobsStatus.GetSchedules()` lists every registered schedule with its expression, time zone, next occurrence and `RunsHere`, and `GetScheduleHealthAsync` and the [CRON health check](#health-checks) report on it from the store as they do where it runs. So a web app's admin page can show every schedule without running any. At startup the host logs at Information which jobs and schedules were left out, and warns when it runs none of the registered ones. Under the test harness, a wait for a left-out job says so.
+
 ## Existing IJob and JobBase jobs
 
 `AddJob<T>()` and `AddCronJob<T>()` take `IJobHandler` and `IJobHandler<TArgs>` classes, and reject a legacy `IJob`. To run an existing `IJob` or `JobBase` class as a durable job without changing it, wrap it in `LegacyJob<T>`:
@@ -366,11 +382,11 @@ app.MapHealthChecks("/health/jobs", new HealthCheckOptions { Predicate = check =
 
 It is Healthy when an occurrence scheduled in the last `succeededWithin` has succeeded, and Degraded when the schedule is overdue (pass `failureStatus` to report something else). `AddFoundatioCronJob<TJob>` checks the schedule `AddCronJob<TJob>` adds without a `CronJobOptions.Name`; for a legacy job, `TJob` and `LegacyJob<TJob>` both work, and for `AddCronJob(expression, arguments)`, the arguments type and the `IJobHandler<TArgs>` class that handles them both work. For a schedule you named, pass its `CronJobOptions.Name`. `JobNames.Of<TJob>()` returns a job's name, by the same rules; a class that handles several arguments types throws, since each is a job of its own.
 
-Make `succeededWithin` longer than the longest time between occurrences plus the job's longest run: 15 seconds for a schedule every 5 seconds, 65 minutes for an hourly one, 25 hours for a daily one, 73 hours for one on weekdays only. The host fails to start when this process doesn't register the schedule, or when the window isn't longer than the schedule's longest gap between occurrences, which would report it overdue while it waits for the next one. That gap is read over the next year, daylight saving time included: a daily schedule in a zone that changes its clocks has a 25 hour gap once a year, so give it 26 hours.
+Make `succeededWithin` longer than the longest time between occurrences plus the job's longest run: 15 seconds for a schedule every 5 seconds, 65 minutes for an hourly one, 25 hours for a daily one, 73 hours for one on weekdays only. The host fails to start when this process doesn't register the schedule (registering it and leaving it out with `RunJobsWhere` is enough), or when the window isn't longer than the schedule's longest gap between occurrences, which would report it overdue while it waits for the next one. That gap is read over the next year, daylight saving time included: a daily schedule in a zone that changes its clocks has a 25 hour gap once a year, so give it 26 hours.
 
 A new schedule is not overdue: on a fresh job store (a first deployment, or a restart with the in-memory store) an hourly or daily schedule reports Healthy, described as new, instead of failing until its first occurrence. The check fails only when the schedule has been known for at least `succeededWithin`, by this process since it set up its jobs or by the store since the oldest of the schedule's jobs it keeps, or when one of its jobs failed or was cancelled. So once a schedule has history, a replica that restarts reports what the others do. The exception is an instance that starts after all of the schedule's jobs have expired: it treats the schedule as new until it has run for `succeededWithin`.
 
-An occurrence's job is kept, whatever its `RetainSucceededFor` (even zero), until the occurrence after next is due, so the newest success stays in the store until a newer one could have replaced it, and the check works for frequent schedules that keep no history. A run that takes longer than the time between occurrences can outlast that, so give such a schedule a `RetainSucceededFor` of at least `succeededWithin`. The check reads the newest occurrences' jobs by id, one or two reads while the schedule succeeds, so other jobs of the same name don't affect it. Your own code can call `JobsStatus.GetScheduleHealthAsync(scheduleName, succeededWithin)` for the same answer: the last success, when the next occurrence is due, and whether the schedule is new or overdue.
+An occurrence's job is kept, whatever its `RetainSucceededFor` (even zero), until the occurrence after next is due, so the newest success stays in the store until a newer one could have replaced it, and the check works for frequent schedules that keep no history. A run that takes longer than the time between occurrences can outlast that, so give such a schedule a `RetainSucceededFor` of at least `succeededWithin`. The check reads the newest occurrences' jobs by id, one or two reads while the schedule succeeds, so other jobs of the same name don't affect it. Your own code can call `JobsStatus.GetScheduleHealthAsync(scheduleName, succeededWithin)` for the same answer: the last success, the newest occurrence's job in whatever state (`LatestOccurrence`: queued, running, failed or succeeded), when the next occurrence is due, and whether the schedule is new or overdue. Both work in any process that registers the schedule, including one that [doesn't run it](#choosing-which-jobs-and-schedules-a-process-runs).
 
 ## Testing
 

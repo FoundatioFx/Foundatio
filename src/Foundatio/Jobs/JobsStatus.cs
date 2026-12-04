@@ -42,17 +42,41 @@ public sealed class JobsStatus
             result.Add(_runtime.Worker?.GetStatus() ?? NotStarted("worker", hostState) with { ActiveByName = idle });
         }
 
-        if (_runtime.Registrations.Schedules.Count > 0 && _runtime.RunSchedules)
+        if (_runtime.Schedules.Count > 0 && _runtime.RunSchedules)
             result.Add(_runtime.Scheduler?.GetStatus() ?? NotStarted("scheduler", hostState));
 
         return result;
     }
 
     /// <summary>
+    /// Every CRON schedule registered in this process, ordered by name, with when it is next due and whether this
+    /// process schedules it: one that <see cref="FoundatioJobsBuilder.RunJobsWhere"/> left out is listed too, so a
+    /// process that runs no schedules, such as a web app's admin page, can show them all. Read nothing from the job
+    /// store; call <see cref="GetScheduleHealthAsync"/> for how a schedule is faring.
+    /// </summary>
+    public IReadOnlyList<CronScheduleInfo> GetSchedules()
+    {
+        var now = _runtime.TimeProvider.GetUtcNow();
+        return _runtime.Registrations.Schedules.Values
+            .OrderBy(s => s.Name, StringComparer.Ordinal)
+            .Select(s => new CronScheduleInfo
+            {
+                Name = s.Name,
+                JobName = s.JobName,
+                CronExpression = s.ExpressionText,
+                TimeZone = s.TimeZone,
+                NextDue = s.GetNextOccurrence(now),
+                RunsHere = _runtime.RunSchedules && _runtime.Schedules.ContainsKey(s.Name)
+            })
+            .ToList();
+    }
+
+    /// <summary>
     /// How the CRON schedule <paramref name="scheduleName"/> is faring across every instance: the newest of its
     /// occurrences scheduled in the last <paramref name="succeededWithin"/> that has succeeded, whichever instance ran
     /// it, when its next occurrence is due, and whether it is new or overdue. Read from the job store, so every instance
-    /// gives the same answer. Foundatio.Extensions.Hosting's CRON health check reports it.
+    /// gives the same answer, including a process that registers the schedule but doesn't run it (see
+    /// <see cref="FoundatioJobsBuilder.RunJobsWhere"/>). Foundatio.Extensions.Hosting's CRON health check reports it.
     /// </summary>
     /// <remarks>
     /// Make <paramref name="succeededWithin"/> longer than the time between occurrences plus the job's longest run. The
@@ -73,12 +97,13 @@ public sealed class JobsStatus
         var now = _runtime.TimeProvider.GetUtcNow();
         var since = now - succeededWithin;
 
-        JobInfo? succeeded = null;
+        JobInfo? succeeded = null, latest = null;
         bool failed = false;
         var occurrence = schedule.GetLatestOccurrence(since, now);
         for (int read = 0; occurrence is { } due && due >= since && read < MaxOccurrencesToRead; read++)
         {
             var job = await _runtime.Store.GetAsync(schedule.GetJobId(due), cancellationToken).AnyContext();
+            latest ??= job;
             if (job?.State is JobState.Succeeded)
             {
                 succeeded = job;
@@ -89,11 +114,13 @@ public sealed class JobsStatus
             occurrence = schedule.GetPreviousOccurrence(due);
         }
 
+        var lastSucceeded = succeeded is null ? null : new JobDetails(succeeded, _runtime.Serializer);
         return new CronScheduleHealth
         {
             ScheduleName = schedule.Name,
             SucceededWithin = succeededWithin,
-            LastSucceeded = succeeded is null ? null : new JobDetails(succeeded, _runtime.Serializer),
+            LastSucceeded = lastSucceeded,
+            LatestOccurrence = latest is null ? null : ReferenceEquals(latest, succeeded) ? lastSucceeded : new JobDetails(latest, _runtime.Serializer),
             NextDue = schedule.GetNextOccurrence(now),
             IsNew = succeeded is null && !failed && await IsNewAsync(schedule, since, cancellationToken).AnyContext()
         };

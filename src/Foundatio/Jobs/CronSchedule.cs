@@ -14,6 +14,9 @@ internal sealed record CronSchedule(string Name, string JobName, Cronos.CronExpr
     /// <summary>Added to how long an occurrence's job is kept, for schedulers whose clocks are behind the store's.</summary>
     private static readonly TimeSpan ClockMargin = TimeSpan.FromMinutes(1);
 
+    /// <summary>The CRON expression as it was registered.</summary>
+    public string ExpressionText { get; init; } = Expression.ToString();
+
     public TimeZoneInfo TimeZone => Options.TimeZone ?? TimeZoneInfo.Utc;
 
     /// <summary>The id of an occurrence's job. Every instance derives the same id, so the store keeps one job per occurrence.</summary>

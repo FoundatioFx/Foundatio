@@ -532,8 +532,11 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
         return await WaitForAsync(() => JobRuns.Where(r => names.Contains(r.JobName) && r.State.IsTerminal()).ToList(), count, timeout, (limit, found) =>
         {
             var runs = JobRuns.Where(r => names.Contains(r.JobName)).ToList();
+            bool leftOut = Jobs is { } jobs && names.Any(name => jobs.Registrations.Jobs.ContainsKey(name) && !jobs.Jobs.ContainsKey(name));
             string seen = runs.Count == 0
-                ? $"No run of {displayName} has finished. Is it registered with AddJob, and has the host started?"
+                ? leftOut
+                    ? $"No run of {displayName} has finished: it is registered, but RunJobsWhere leaves it out of this host."
+                    : $"No run of {displayName} has finished. Is it registered with AddJob, and has the host started?"
                 : $"Runs of {displayName}: {String.Join(", ", runs.GroupBy(r => r.State).Select(g => $"{g.Count()} {g.Key}"))}."
                     + (runs.LastOrDefault(r => r.Error is not null) is { } failed ? $" Last error: {failed.Error}" : "");
 
@@ -806,6 +809,9 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
 
         if (sources.Count == 0 && names.Count == 0)
         {
+            if (Jobs is { } known && GetJobNames(type).Any(known.Registrations.Jobs.ContainsKey))
+                throw new InvalidOperationException($"{JobNaming.GetDisplayName(type)}'s job is registered, but RunJobsWhere leaves it out of this host.");
+
             throw new InvalidOperationException($"Nothing in this app handles or runs {JobNaming.GetDisplayName(type)}: no handler registered with AddConsumer or AddSubscriber "
                 + "takes it, and no job registered with AddJob takes it as arguments or is that job.");
         }
@@ -956,7 +962,7 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
     private object? TryDeserializeArguments(JobInfo job)
     {
         var jobs = Jobs;
-        if (jobs is null || !jobs.Jobs.TryGetValue(job.Name, out var registration) || registration.ArgumentsType is not { } argumentsType)
+        if (jobs is null || !jobs.Registrations.Jobs.TryGetValue(job.Name, out var registration) || registration.ArgumentsType is not { } argumentsType)
             return null;
 
         try
