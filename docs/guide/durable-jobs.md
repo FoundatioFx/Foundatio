@@ -67,6 +67,16 @@ builder.Services.AddFoundatioJobs(j => j
 - `RedisJobStoreOptions` is in `Foundatio.Jobs.Store`. Every process that enqueues or runs the same jobs must use the same `Prefix` and `Database`.
 - The prefix is the store's hash tag, so on a cluster the whole store lives on one shard. Give each application its own prefix.
 
+### Sharing Redis with a cache
+
+Job keys have no TTL, and a job Redis evicts or loses on a restart is gone: its worker never runs it, and `WaitForCompletionAsync` never sees it finish. A cache Redis is usually set up the other way, to evict when full and often without persistence. To run both:
+
+- **Best: a separate Redis for jobs** (and messaging), with `maxmemory-policy noeviction`, AOF or RDB persistence, and a replica. Pass it as `UseRedis(jobsConnection, options)` and keep the cache on its own connection.
+- **One Redis for both** works only under a `volatile-*` policy (`volatile-lru`, `volatile-lfu`, `volatile-ttl`), with a TTL on every cache entry: Redis then evicts only cache entries. When nothing with a TTL is left and Redis is full, writes fail, and enqueuing throws `JobStoreException` instead of losing jobs. The Redis needs persistence for the jobs either way.
+- **A separate database number doesn't separate them**: `maxmemory` and the eviction policy apply to the whole server, and Redis Cluster has only database 0. `RedisJobStoreOptions.Database` only keeps the keys apart, for example from a `FLUSHDB` of the cache's database.
+- Under an `allkeys-*` policy, Redis can evict any job key. The store logs a warning the first time it is used when a primary has a `maxmemory` limit and such a policy; it doesn't stop it working.
+- All of a store's jobs live on one cluster shard, so give that shard the memory for them (see [Retention and memory](#retention-and-memory)).
+
 ## Running a job
 
 - **Return** to succeed. **Throw** to fail; the job is retried by its `RetryPolicy` (5 attempts with backoff by default).
@@ -245,6 +255,45 @@ When no instance was running at an occurrence, the first instance to start withi
 An immediate job, or one with a `Delay`, becomes available by the job store's clock (Redis's, for the Redis store), so a producer whose clock is off neither holds its jobs back nor runs them early. `RunAt` and CRON occurrences are absolute times.
 
 A CRON job's `context.ScheduledFor` is the occurrence it runs for, even when it runs late after a misfire, a retry or a shutdown that interrupted it. Use it, not the clock, to choose the window to process, and as the key that makes a repeated run safe. `JobDetails.ScheduledFor` shows the same time; `JobDetails.AvailableAt` is when the job can run next, which a retry moves.
+
+### Schedules that change at runtime
+
+`AddCronJob` schedules live in code. Schedules that are the app's data, created, edited, paused and run from an admin screen, perhaps thousands of them, aren't stored by Foundatio yet. Until they are, keep them in the app's own table and let one code schedule turn the due ones into jobs:
+
+```csharp
+// The app's table: Id, Cron, TimeZoneId, Paused, NextRunAt (UTC), and what the job needs, such as ImportId.
+public sealed class EnqueueDueSchedulesJob(AppDbContext db, IJobClient jobs) : IJobHandler
+{
+    public async Task HandleAsync(IJobContext context, CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var due = await db.ImportSchedules.Where(s => !s.Paused && s.NextRunAt <= now).OrderBy(s => s.NextRunAt).Take(500).ToListAsync(ct);
+        foreach (var schedule in due)
+        {
+            // Enqueue first, then advance: after a crash in between, the same id is enqueued again and returns the existing job.
+            await jobs.EnqueueAsync(new RunImport(schedule.ImportId), new EnqueueOptions
+            {
+                JobId = $"schedule.{schedule.Id}.{schedule.NextRunAt.UtcDateTime:yyyyMMdd'T'HHmmss'Z'}",
+                RunAt = schedule.NextRunAt
+            }, ct);
+
+            var zone = TimeZoneInfo.FindSystemTimeZoneById(schedule.TimeZoneId);
+            schedule.NextRunAt = CronExpression.Parse(schedule.Cron, CronFormat.IncludeSeconds).GetNextOccurrence(now, zone) ?? DateTimeOffset.MaxValue;
+            await db.SaveChangesAsync(ct);
+        }
+    }
+}
+
+j.AddJob<RunImportJob>();
+j.AddCronJob<EnqueueDueSchedulesJob>("*/10 * * * * *", new CronJobOptions { RetainSucceededFor = TimeSpan.Zero });
+```
+
+- Each pass is one job, and CRON jobs don't overlap by default (`AllowConcurrent = false`), so only one instance reads the table at a time; no leader or row locks are needed.
+- The deterministic `JobId` makes each occurrence one job, as `AddCronJob` does, as long as the job is still retained when it is enqueued again. The default retention is a day; don't set `RunImportJob`'s `RetainSucceededFor` to zero.
+- Computing the next run from now, not from the occurrence, runs a schedule that was missed during an outage once, late, rather than once per missed occurrence.
+- Pause by setting `Paused`, edit by changing `Cron` and recomputing `NextRunAt`, and run now with `jobs.EnqueueAsync(new RunImport(id))`. Health is the app's to check, for example an enabled schedule whose `NextRunAt` is well in the past.
+- The CRON parser here is the [Cronos](https://www.nuget.org/packages/Cronos) package, which Foundatio's scheduler is based on; `CronFormat.IncludeSeconds` reads six-field expressions as `AddCronJob` does, `CronFormat.Standard` five-field ones.
+- A schedule's runs show in `QueryAsync` and the monitor under the job's name, not the schedule's, and the [CRON health checks](#health-checks) don't cover them.
 
 ## Existing IJob and JobBase jobs
 
