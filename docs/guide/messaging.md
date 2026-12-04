@@ -422,7 +422,7 @@ public sealed class SubmitBatchHandler(BatchService batches) : IMessageHandler<S
 }
 ```
 
-- It runs when attempts run out, when the exception is one the policy doesn't retry (`DoNotRetry<T>()`), when the retry policy throws, and when a handler calls `context.DeadLetter(...)` (`exception` is then null). It doesn't run on a retry, or when shutdown or a lost lease interrupts the last attempt, since the message is delivered again; checking `context.Attempt` yourself gets those cases wrong.
+- It runs when attempts run out, when the exception is one the policy doesn't retry (`DoNotRetry<T>()`), when the retry policy throws, and when a handler calls `context.DeadLetter(...)`, or `context.Retry(...)` on the last attempt (`exception` is then null, and for a retry the reason is "Retry requested"). It doesn't run on a retry, or when shutdown or a lost lease interrupts the last attempt, since the message is delivered again; checking `context.Attempt` yourself gets those cases wrong.
 - It doesn't run when no handler ran: a body that can't be deserialized, or a type no handler on a queue takes. Those are logged as errors, counted in `foundatio.messaging.dead_lettered` (see [monitoring](./monitoring)) and kept in the dead-letter queue.
 - It runs just before the message moves to the dead-letter queue, on a new handler instance from a new scope. A crash in between runs it again on the redelivery, so make it idempotent. If it throws, the error is logged and the message is dead-lettered anyway.
 - On a shared subscription it runs for each handler of the delivery that implements it; on an instance subscription, whose failed messages are dropped, too.

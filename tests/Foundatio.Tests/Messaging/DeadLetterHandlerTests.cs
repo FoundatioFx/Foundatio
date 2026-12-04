@@ -72,6 +72,22 @@ public class DeadLetterHandlerTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task OnDeadLetteredAsync_CancelledByShutdown_IsNotLoggedAsAnError()
+    {
+        var log = new SubmissionLog { WaitForCancellation = true };
+        await StartAsync(m => m.AddConsumer<SubmitBatchHandler>(new HandlerOptions { RetryPolicy = RetryPolicy.None }), log,
+            s => s.Configure<MessagingOptions>(o => o.ShutdownTimeout = TimeSpan.FromMilliseconds(100)));
+        var client = _host!.Services.GetRequiredService<IMessageClient>();
+
+        await client.SendAsync(new SubmitBatch(5, Fail: true), cancellationToken: TestCancellationToken);
+        await log.Waiting.Task.WaitAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+        await _host.StopAsync(TestCancellationToken);
+
+        Assert.Single(log.Faulted);
+        Assert.DoesNotContain(Log.LogEntries, e => e.Message.Contains("threw while handling the dead-lettering", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task OnDeadLetteredAsync_OnASharedSubscription_RunsForTheHandlersThatImplementIt()
     {
         var log = new SubmissionLog();
@@ -109,11 +125,12 @@ public class DeadLetterHandlerTests : TestWithLoggingBase
         await base.DisposeAsync();
     }
 
-    private async Task<FoundatioTestHarness> StartAsync(Action<FoundatioMessagingBuilder> configure, SubmissionLog log)
+    private async Task<FoundatioTestHarness> StartAsync(Action<FoundatioMessagingBuilder> configure, SubmissionLog log, Action<IServiceCollection>? services = null)
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<ILoggerFactory>(Log);
         builder.Services.AddSingleton(log);
+        services?.Invoke(builder.Services);
         builder.Services.AddFoundatioMessaging(m => configure(m.UseServiceName("batches")));
         builder.Services.AddFoundatioTestHarness(o => o.RetryDelay = TimeSpan.Zero);
         _host = builder.Build();
@@ -130,13 +147,22 @@ public class DeadLetterHandlerTests : TestWithLoggingBase
     public sealed class SubmissionLog
     {
         public bool FailToMarkFaulted { get; init; }
+        public bool WaitForCancellation { get; init; }
+        public TaskCompletionSource Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ConcurrentQueue<int> Submitted { get; } = new();
         public ConcurrentQueue<(int BatchId, int Attempt, string Reason, Type? Exception)> Faulted { get; } = new();
 
-        public Task MarkFaultedAsync(int batchId, IMessageContext context, string reason, Exception? exception)
+        public async Task MarkFaultedAsync(int batchId, IMessageContext context, string reason, Exception? exception, CancellationToken cancellationToken)
         {
             Faulted.Enqueue((batchId, context.Attempt, reason, exception?.GetType()));
-            return FailToMarkFaulted ? throw new InvalidOperationException("The database is down") : Task.CompletedTask;
+            if (FailToMarkFaulted)
+                throw new InvalidOperationException("The database is down");
+
+            if (WaitForCancellation)
+            {
+                Waiting.TrySetResult();
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
         }
     }
 
@@ -159,7 +185,7 @@ public class DeadLetterHandlerTests : TestWithLoggingBase
         }
 
         public Task OnDeadLetteredAsync(SubmitBatch message, IMessageContext context, string reason, Exception? exception, CancellationToken cancellationToken)
-            => log.MarkFaultedAsync(message.BatchId, context, reason, exception);
+            => log.MarkFaultedAsync(message.BatchId, context, reason, exception, cancellationToken);
     }
 
     public sealed class BatchSettledAuditor(SubmissionLog log) : IMessageHandler<BatchSettled>, IDeadLetterHandler<BatchSettled>
@@ -167,7 +193,7 @@ public class DeadLetterHandlerTests : TestWithLoggingBase
         public Task HandleAsync(BatchSettled message, IMessageContext context, CancellationToken cancellationToken) => Task.CompletedTask;
 
         public Task OnDeadLetteredAsync(BatchSettled message, IMessageContext context, string reason, Exception? exception, CancellationToken cancellationToken)
-            => log.MarkFaultedAsync(message.BatchId, context, reason, exception);
+            => log.MarkFaultedAsync(message.BatchId, context, reason, exception, cancellationToken);
     }
 
     public sealed class MismatchedHandler : IMessageHandler<SubmitBatch>, IDeadLetterHandler<BatchSettled>

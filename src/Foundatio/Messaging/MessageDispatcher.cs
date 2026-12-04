@@ -312,6 +312,10 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
                 var payload = FindPayload(notice.Payloads, notice.PayloadCount, match.PayloadType)!;
                 await notify(scope.ServiceProvider, payload, context, reason, error, notice.CancellationToken).AnyContext();
             }
+            catch (OperationCanceledException) when (notice.CancellationToken.IsCancellationRequested)
+            {
+                _logger.LogDebug("{Handler} was cancelled by shutdown or a lost lease while handling the dead-lettering of message {MessageId}", match.Handler.HandlerName, context.MessageId);
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "{Handler} threw while handling the dead-lettering of message {MessageId}; the message is dead-lettered anyway", match.Handler.HandlerName, context.MessageId);

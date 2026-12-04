@@ -41,7 +41,10 @@ public interface IDeadLetterHandler<in T> where T : class
     /// <param name="message">The deserialized message.</param>
     /// <param name="context">The context of the delivery that failed; <see cref="IHandlerContext.Attempt"/> is its attempt.</param>
     /// <param name="reason">The dead-letter reason: the last exception's type and message, or the reason passed to <see cref="IMessageContext.DeadLetter"/>.</param>
-    /// <param name="exception">The exception the last attempt threw, or null when a handler called <see cref="IMessageContext.DeadLetter"/>.</param>
+    /// <param name="exception">
+    /// The exception the last attempt threw, or null when a handler or middleware called <see cref="IMessageContext.DeadLetter"/>,
+    /// or called <see cref="IMessageContext.Retry"/> on the last attempt (the reason is then "Retry requested").
+    /// </param>
     /// <param name="cancellationToken">Cancelled at shutdown or when the message's lease is lost.</param>
     Task OnDeadLetteredAsync(T message, IMessageContext context, string reason, Exception? exception, CancellationToken cancellationToken);
 }
