@@ -20,6 +20,14 @@ namespace Foundatio.Messaging;
 /// and <see cref="IMessageContext.DeadLetter"/> or <see cref="IMessageContext.Retry"/> settle it so when it returns.
 /// The legacy <see cref="IMessageBus"/> subscribers of <c>AddLegacyMessageBus()</c> do not go through it.
 /// </para>
+/// <para>
+/// It also runs around <see cref="IDeadLetterHandler{T}.OnDeadLetteredAsync"/> when a message is dead-lettered, once
+/// per handler that implements it, in that call's scope. <see cref="IMessageContext.IsDeadLettering"/> is then true
+/// and <c>next</c> calls the dead-letter handler. The message is dead-lettered whatever the middleware does: throwing
+/// is logged, not calling <c>next</c> skips the dead-letter handler, and <see cref="IMessageContext.DeadLetter"/> and
+/// <see cref="IMessageContext.Retry"/> have no effect. A middleware that records messages as processed, for
+/// idempotency, should not record one that is being dead-lettered.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

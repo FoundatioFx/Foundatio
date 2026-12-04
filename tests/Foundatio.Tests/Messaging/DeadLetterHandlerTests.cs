@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -104,6 +105,57 @@ public class DeadLetterHandlerTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task OnDeadLetteredAsync_RunsInsideTheMiddleware_WhichSeesIsDeadLettering()
+    {
+        var log = new SubmissionLog();
+        var harness = await StartAsync(m => m
+            .UseMiddleware<TenantMiddleware>()
+            .AddConsumer<TenantBatchHandler>(new HandlerOptions { RetryPolicy = RetryPolicy.None }), log);
+        var client = _host!.Services.GetRequiredService<IMessageClient>();
+
+        await client.SendAsync(new SubmitBatch(5, Fail: true), new SendOptions { Headers = new Dictionary<string, string> { ["tenant-id"] = "acme" } }, TestCancellationToken);
+        await harness.WaitForIdleAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+
+        Assert.Equal(MessageOutcome.DeadLettered, Assert.Single(harness.HandledMessages).Outcome);
+        Assert.Equal([
+            "middleware: dead-lettering False",
+            "handle: acme",
+            "middleware: dead-lettering True",
+            "dead-lettered: acme"
+        ], log.Calls);
+    }
+
+    [Fact]
+    public async Task OnDeadLetteredAsync_WhenTheMiddlewareSkipsOrThrowsWhileDeadLettering_StillDeadLettersTheMessage()
+    {
+        var log = new SubmissionLog();
+        var harness = await StartAsync(m => m
+            .UseMiddleware((message, context, next, _) =>
+            {
+                if (!context.IsDeadLettering)
+                    return next();
+
+                if (message is SubmitBatch { BatchId: 2 })
+                    throw new InvalidOperationException("Tracking store is down");
+
+                context.Retry();
+                context.DeadLetter("Changed by the middleware");
+                return Task.CompletedTask;
+            })
+            .AddConsumer<SubmitBatchHandler>(new HandlerOptions { RetryPolicy = RetryPolicy.None }), log);
+        var client = _host!.Services.GetRequiredService<IMessageClient>();
+
+        await client.SendBatchAsync([new SubmitBatch(1, Fail: true), new SubmitBatch(2, Fail: true)], cancellationToken: TestCancellationToken);
+        await harness.WaitForIdleAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+
+        Assert.Empty(log.Faulted);
+        var handled = harness.HandledMessages.OrderBy(m => ((SubmitBatch)m.Message!).BatchId).ToList();
+        Assert.All(handled, m => Assert.Equal(MessageOutcome.DeadLettered, m.Outcome));
+        Assert.Equal(["InvalidOperationException: Bank rejected batch 1", "InvalidOperationException: Bank rejected batch 2"], handled.Select(m => m.Error));
+        Assert.Contains(Log.LogEntries, e => e.LogLevel == LogLevel.Error && e.Message.Contains("SubmitBatchHandler", StringComparison.Ordinal) && e.Message.Contains("dead-letter", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void AddConsumer_WithADeadLetterHandlerForATypeItDoesNotHandle_Throws()
     {
         var services = new ServiceCollection();
@@ -130,6 +182,7 @@ public class DeadLetterHandlerTests : TestWithLoggingBase
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<ILoggerFactory>(Log);
         builder.Services.AddSingleton(log);
+        builder.Services.AddScoped<TenantContext>();
         services?.Invoke(builder.Services);
         builder.Services.AddFoundatioMessaging(m => configure(m.UseServiceName("batches")));
         builder.Services.AddFoundatioTestHarness(o => o.RetryDelay = TimeSpan.Zero);
@@ -150,6 +203,7 @@ public class DeadLetterHandlerTests : TestWithLoggingBase
         public bool WaitForCancellation { get; init; }
         public TaskCompletionSource Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ConcurrentQueue<int> Submitted { get; } = new();
+        public ConcurrentQueue<string> Calls { get; } = new();
         public ConcurrentQueue<(int BatchId, int Attempt, string Reason, Type? Exception)> Faulted { get; } = new();
 
         public async Task MarkFaultedAsync(int batchId, IMessageContext context, string reason, Exception? exception, CancellationToken cancellationToken)
@@ -186,6 +240,36 @@ public class DeadLetterHandlerTests : TestWithLoggingBase
 
         public Task OnDeadLetteredAsync(SubmitBatch message, IMessageContext context, string reason, Exception? exception, CancellationToken cancellationToken)
             => log.MarkFaultedAsync(message.BatchId, context, reason, exception, cancellationToken);
+    }
+
+    public sealed class TenantContext
+    {
+        public string? TenantId { get; set; }
+    }
+
+    public sealed class TenantMiddleware(TenantContext tenant, SubmissionLog log) : IMessageMiddleware
+    {
+        public Task InvokeAsync(object message, IMessageContext context, Func<Task> next, CancellationToken cancellationToken)
+        {
+            tenant.TenantId = context.Headers.GetValueOrDefault("tenant-id");
+            log.Calls.Enqueue($"middleware: dead-lettering {context.IsDeadLettering}");
+            return next();
+        }
+    }
+
+    public sealed class TenantBatchHandler(TenantContext tenant, SubmissionLog log) : IMessageHandler<SubmitBatch>, IDeadLetterHandler<SubmitBatch>
+    {
+        public Task HandleAsync(SubmitBatch message, IMessageContext context, CancellationToken cancellationToken)
+        {
+            log.Calls.Enqueue($"handle: {tenant.TenantId}");
+            throw new InvalidOperationException($"Bank rejected batch {message.BatchId}");
+        }
+
+        public Task OnDeadLetteredAsync(SubmitBatch message, IMessageContext context, string reason, Exception? exception, CancellationToken cancellationToken)
+        {
+            log.Calls.Enqueue($"dead-lettered: {tenant.TenantId}");
+            return Task.CompletedTask;
+        }
     }
 
     public sealed class BatchSettledAuditor(SubmissionLog log) : IMessageHandler<BatchSettled>, IDeadLetterHandler<BatchSettled>

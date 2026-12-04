@@ -156,8 +156,9 @@ public sealed class FoundatioMessagingBuilder
     }
 
     /// <summary>
-    /// Runs <typeparamref name="TMiddleware"/> around every message handler, for each delivery, resolved from the
-    /// handler's DI scope; see <see cref="IMessageMiddleware"/>. Middleware added first runs outermost. The sending side
+    /// Runs <typeparamref name="TMiddleware"/> around every message handler, for each delivery, and around each
+    /// <see cref="IDeadLetterHandler{T}"/> call, resolved from the handler's DI scope; see <see cref="IMessageMiddleware"/>.
+    /// Middleware added first runs outermost. The sending side
     /// is <see cref="DecorateClient{TDecorator}"/>.
     /// </summary>
     /// <remarks>
@@ -178,8 +179,8 @@ public sealed class FoundatioMessagingBuilder
     }
 
     /// <summary>
-    /// Runs <paramref name="middleware"/> around every message handler, for each delivery; see
-    /// <see cref="IMessageMiddleware.InvokeAsync"/> for its arguments. Middleware added first runs outermost.
+    /// Runs <paramref name="middleware"/> around every message handler, for each delivery, and around each
+    /// <see cref="IDeadLetterHandler{T}"/> call; see <see cref="IMessageMiddleware"/>. Middleware added first runs outermost.
     /// </summary>
     /// <example>
     /// <code>

@@ -106,6 +106,7 @@ internal sealed class MessageContext : TrackedWork, IMessageContext
     public ILogger? Logger { get; init; }
 
     public string? DeadLetterReason { get; private set; }
+    public bool IsDeadLettering { get; set; }
     public bool RetryRequested { get; private set; }
     public TimeSpan? RetryDelay { get; private set; }
 
@@ -133,13 +134,16 @@ internal sealed class MessageContext : TrackedWork, IMessageContext
     public void DeadLetter(string reason)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reason);
-        DeadLetterReason = reason;
+        if (!IsDeadLettering)
+            DeadLetterReason = reason;
     }
 
     public void Retry(TimeSpan? delay = null)
     {
         if (delay is { } value)
             ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero, nameof(delay));
+        if (IsDeadLettering)
+            return;
 
         RetryRequested = true;
         RetryDelay = delay;

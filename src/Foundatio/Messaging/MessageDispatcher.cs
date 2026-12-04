@@ -293,24 +293,26 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
     }
 
     /// <summary>
-    /// Calls <see cref="IDeadLetterHandler{T}.OnDeadLetteredAsync"/> on each handler of the delivery that implements it,
-    /// each from a new scope, before the message is dead-lettered. An error is logged; the message is dead-lettered anyway.
+    /// Calls <see cref="IDeadLetterHandler{T}.OnDeadLetteredAsync"/>, inside the app's middleware, on each handler of the
+    /// delivery that implements it, each from a new scope, before the message is dead-lettered. An error is logged; the
+    /// message is dead-lettered anyway.
     /// </summary>
     private async ValueTask NotifyDeadLetteredAsync(DeadLetterNotice notice, MessageContext context, string reason, Exception? error)
     {
         foreach (var match in notice.Matches)
         {
-            if (match.Handler.OnDeadLettered is not { } notify)
+            if (match.Handler.OnDeadLettered is null)
                 continue;
 
             var previous = MessageContext.Current;
             MessageContext.Current = context;
+            context.IsDeadLettering = true;
             try
             {
                 await using var scope = _runtime.ScopeFactory.CreateAsyncScope();
                 context.Services = scope.ServiceProvider;
                 var payload = FindPayload(notice.Payloads, notice.PayloadCount, match.PayloadType)!;
-                await notify(scope.ServiceProvider, payload, context, reason, error, notice.CancellationToken).AnyContext();
+                await match.Handler.InvokeDeadLetteredAsync(scope.ServiceProvider, payload, context, reason, error, notice.CancellationToken).AnyContext();
             }
             catch (OperationCanceledException) when (notice.CancellationToken.IsCancellationRequested)
             {
@@ -322,6 +324,7 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
             }
             finally
             {
+                context.IsDeadLettering = false;
                 MessageContext.Current = previous;
             }
         }

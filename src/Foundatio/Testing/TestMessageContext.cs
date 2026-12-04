@@ -38,6 +38,8 @@ public sealed class TestMessageContext : IMessageContext
     public string Source { get; init; } = "queue:test";
     /// <inheritdoc />
     public IServiceProvider Services { get; init; } = EmptyServiceProvider.Instance;
+    /// <inheritdoc />
+    public bool IsDeadLettering { get; init; }
 
     /// <summary>Set when the handler called <see cref="DeadLetter"/>.</summary>
     public string? DeadLetterReason { get; private set; }

@@ -20,8 +20,12 @@ namespace Foundatio.Messaging;
 /// It runs before the message moves to the dead-letter queue, on a new instance of the handler from a new DI scope,
 /// so a crash in between runs it again when the message is delivered again: make it idempotent. When it throws, the
 /// error is logged and the message is dead-lettered anyway. On a shared subscription it runs for each handler of the
-/// delivery that implements it. <see cref="IMessageMiddleware"/> does not run around it; read what it needs, such as
-/// a tenant, from <see cref="IHandlerContext.Headers"/>.
+/// delivery that implements it.
+/// </para>
+/// <para>
+/// <see cref="IMessageMiddleware"/> runs around it, in the same scope, as it runs around
+/// <see cref="IMessageHandler{T}.HandleAsync"/>, so a tenant or tracking id the middleware sets up is set here too.
+/// <see cref="IMessageContext.IsDeadLettering"/> is true meanwhile, so a middleware can tell the two apart.
 /// </para>
 /// </remarks>
 /// <example>

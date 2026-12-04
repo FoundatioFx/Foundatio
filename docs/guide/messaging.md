@@ -359,6 +359,25 @@ services.AddFoundatioMessaging(m => m
 - It runs for every handler registered with `AddConsumer` or `AddSubscriber` or subscribed at runtime with `SubscribeAsync`, once per handler and delivery, inside the handler's DI scope: a middleware class is resolved from it (registered as scoped unless you registered it), so the `TenantContext` it sets is the one the handler's constructor gets. Delegate handlers get the same scope through `context.Services`.
 - Middleware added first runs outermost, and `next` runs the rest and then the handler.
 - It decides the outcome as handler code would: throwing is a failed attempt and is retried, returning without calling `next` skips the handler and completes the message, and `context.DeadLetter(...)` or `context.Retry(...)` settle it that way.
+- It also runs around each [`IDeadLetterHandler<T>`](#acting-when-a-message-is-dead-lettered) call, with `context.IsDeadLettering` true and `next` calling the dead-letter handler. The message is dead-lettered whatever the middleware does there: throwing is logged, not calling `next` skips the dead-letter handler, and `DeadLetter` and `Retry` have no effect. A middleware that records messages as processed, for idempotency, should skip one that is being dead-lettered, so a replay of it still runs:
+
+  ```csharp
+  public async Task InvokeAsync(object message, IMessageContext context, Func<Task> next, CancellationToken ct)
+  {
+      if (context.IsDeadLettering)
+      {
+          await next();
+          return;
+      }
+
+      if (await processed.ExistsAsync(context.MessageId, ct))
+          return;
+
+      await next();
+      await processed.AddAsync(context.MessageId, ct);
+  }
+  ```
+
 - The legacy `IMessageBus` subscribers of `AddLegacyMessageBus()` don't go through it. Jobs have their own, `j.UseMiddleware<T>()` with `IJobMiddleware` (see [durable jobs](./durable-jobs#middleware)); a class may implement both.
 - Without middleware a delivery costs nothing extra. Each middleware adds two small allocations per handler call.
 
@@ -430,7 +449,7 @@ public sealed class SubmitBatchHandler(BatchService batches) : IMessageHandler<S
 - It doesn't run when no handler ran: a body that can't be deserialized, or a type no handler on a queue takes. Those are logged as errors, counted in `foundatio.messaging.dead_lettered` (see [monitoring](./monitoring)) and kept in the dead-letter queue.
 - It runs just before the message moves to the dead-letter queue, on a new handler instance from a new scope. A crash in between runs it again on the redelivery, so make it idempotent. If it throws, the error is logged and the message is dead-lettered anyway.
 - On a shared subscription it runs for each handler of the delivery that implements it; on an instance subscription, whose failed messages are dropped, too.
-- Middleware doesn't run around it: read what it needs, such as a tenant, from `context.Headers`.
+- [Middleware](#middleware) runs around it, in its scope, as around `HandleAsync`, so the tenant or tracking id it sets up is set here too. `context.IsDeadLettering` is true meanwhile.
 - Registering a handler that implements `IDeadLetterHandler<T>` for a type it doesn't handle throws.
 
 Dead-lettering is at least once, like delivery: on transports that move a message by copying it to the dead-letter queue and then removing the original (RabbitMQ, SQS and Kafka), a connection or lease lost in between delivers the original again, and it can be dead-lettered a second time. A dead-letter queue may then hold two entries with the same message id, which a replay sends twice; replayed handlers should be idempotent too.

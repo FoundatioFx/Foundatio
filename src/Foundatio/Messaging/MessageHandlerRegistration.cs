@@ -35,6 +35,7 @@ internal sealed class MessageHandlerRegistration
     public Func<IServiceProvider, object, IMessageContext, CancellationToken, Task> Pipeline => _pipeline ?? Invoke;
 
     private Func<IServiceProvider, object, IMessageContext, CancellationToken, Task>? _pipeline;
+    private IReadOnlyList<Func<IServiceProvider, IMessageMiddleware>> _middleware = [];
 
     /// <summary>Calls the handler's <see cref="IDeadLetterHandler{T}.OnDeadLetteredAsync"/> for its message type, or null when the handler does not implement it.</summary>
     public Func<IServiceProvider, object, IMessageContext, string, Exception?, CancellationToken, Task>? OnDeadLettered { get; private init; }
@@ -74,6 +75,7 @@ internal sealed class MessageHandlerRegistration
     /// </summary>
     public void UseMiddleware(IReadOnlyList<Func<IServiceProvider, IMessageMiddleware>> middleware)
     {
+        _middleware = middleware;
         if (middleware.Count == 0)
         {
             _pipeline = null;
@@ -90,6 +92,24 @@ internal sealed class MessageHandlerRegistration
         }
 
         _pipeline = pipeline;
+    }
+
+    /// <summary>
+    /// Calls <see cref="OnDeadLettered"/> inside the same middleware as <see cref="Pipeline"/>, each resolved from
+    /// <see cref="IMessageContext.Services"/>. Only for a handler that implements <see cref="IDeadLetterHandler{T}"/>.
+    /// </summary>
+    public Task InvokeDeadLetteredAsync(IServiceProvider services, object message, IMessageContext context, string reason, Exception? exception, CancellationToken cancellationToken)
+    {
+        var onDeadLettered = OnDeadLettered ?? throw new InvalidOperationException($"{HandlerName} does not implement IDeadLetterHandler<{MessageType.Name}>.");
+        Func<Task> next = () => onDeadLettered(services, message, context, reason, exception, cancellationToken);
+        for (int i = _middleware.Count - 1; i >= 0; i--)
+        {
+            var resolve = _middleware[i];
+            var inner = next;
+            next = () => resolve(context.Services).InvokeAsync(message, context, inner, cancellationToken);
+        }
+
+        return next();
     }
 
     private void SetOptions(HandlerOptions options)

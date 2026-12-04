@@ -30,6 +30,14 @@ public interface IMessageContext : IHandlerContext
     /// <summary>The DI scope created for this handler invocation. Handler classes should prefer constructor injection.</summary>
     IServiceProvider Services { get; }
 
+    /// <summary>
+    /// True while the message is being dead-lettered and <see cref="IDeadLetterHandler{T}.OnDeadLetteredAsync"/> runs
+    /// instead of <see cref="IMessageHandler{T}.HandleAsync"/>, so <see cref="IMessageMiddleware"/>, which runs around
+    /// both, can tell them apart: an idempotency middleware, for example, should not record the message as processed.
+    /// <see cref="DeadLetter"/> and <see cref="Retry"/> then have no effect.
+    /// </summary>
+    bool IsDeadLettering { get; }
+
     /// <summary>When the handler returns, move the message to the dead-letter queue instead of completing it.</summary>
     void DeadLetter(string reason);
 
