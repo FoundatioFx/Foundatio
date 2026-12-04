@@ -59,7 +59,6 @@ public sealed class SqlServerJobStore : IJobStore
     private readonly string _jobs;
     private readonly string _keys;
     private readonly string _createSql;
-    private readonly string _getSql;
     private readonly string _claimSql;
     private readonly string _renewSql;
     private readonly string _progressSql;
@@ -124,8 +123,6 @@ public sealed class SqlServerJobStore : IJobStore
             SELECT @id;
             """;
 
-        _getSql = $"SELECT {Columns} FROM {_jobs} WHERE id = @id AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME());";
-
         string claimRequest = "OPENJSON(@request) WITH (name nvarchar(200) '$.n', most int '$.m') n";
         string claimUpdate = $"""
             state = 1, attempt = j.attempt + 1, claim_token = LOWER(REPLACE(CONVERT(nvarchar(36), NEWID()), N'-', N'')),
@@ -162,11 +159,11 @@ public sealed class SqlServerJobStore : IJobStore
 
             DECLARE @names TABLE (name nvarchar(200) {SqlServerDatabase.Ordinal} PRIMARY KEY, most int NOT NULL);
             DECLARE @c TABLE (
-                id nvarchar(450) {SqlServerDatabase.Ordinal} PRIMARY KEY,
+                seq bigint NOT NULL PRIMARY KEY,
+                id nvarchar(450) {SqlServerDatabase.Ordinal} NOT NULL,
                 name nvarchar(200) {SqlServerDatabase.Ordinal} NOT NULL,
                 concurrency_key nvarchar(400) {SqlServerDatabase.Ordinal} NULL,
                 due_at datetime2(7) NOT NULL,
-                seq bigint NOT NULL,
                 queued bit NOT NULL,
                 holder nvarchar(450) {SqlServerDatabase.Ordinal} NULL,
                 first_of_key bit NOT NULL DEFAULT 0,
@@ -196,7 +193,7 @@ public sealed class SqlServerJobStore : IJobStore
                 FROM @c c JOIN {_keys} k WITH (UPDLOCK, ROWLOCK, FORCESEEK) ON k.name = c.name AND k.concurrency_key = c.concurrency_key OPTION (KEEPFIXED PLAN);
 
                 UPDATE @c SET park = 1 WHERE queued = 1 AND holder IS NOT NULL AND holder <> id;
-                UPDATE j SET due_at = NULL, waiting = 1 FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id WHERE c.park = 1 OPTION (KEEPFIXED PLAN);
+                UPDATE j SET due_at = NULL, waiting = 1 FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.seq = c.seq WHERE c.park = 1 OPTION (KEEPFIXED PLAN);
                 SET @parked = @@ROWCOUNT;
             END
 
@@ -214,14 +211,14 @@ public sealed class SqlServerJobStore : IJobStore
                     AND (e.due_at < c.due_at OR (e.due_at = c.due_at AND e.seq < c.seq)) AND e.state = 0) OPTION (KEEPFIXED PLAN);
 
             WITH eligible AS (
-                SELECT c.id, c.due_at, c.seq, n.most, ROW_NUMBER() OVER (PARTITION BY c.name ORDER BY c.due_at, c.seq) AS name_rank
+                SELECT c.seq, c.due_at, n.most, ROW_NUMBER() OVER (PARTITION BY c.name ORDER BY c.due_at, c.seq) AS name_rank
                 FROM @c c JOIN @names n ON n.name = c.name
                 WHERE c.park = 0 AND (c.concurrency_key IS NULL OR c.holder = c.id OR (c.holder IS NULL AND c.first_of_key = 1 AND c.behind = 0))),
-            ranked AS (SELECT id, ROW_NUMBER() OVER (ORDER BY due_at, seq) AS batch_rank FROM eligible WHERE name_rank <= most)
-            UPDATE c SET pick = 1 FROM @c c JOIN ranked r ON r.id = c.id WHERE r.batch_rank <= @max;
+            ranked AS (SELECT seq, ROW_NUMBER() OVER (ORDER BY due_at, seq) AS batch_rank FROM eligible WHERE name_rank <= most)
+            UPDATE c SET pick = 1 FROM @c c JOIN ranked r ON r.seq = c.seq WHERE r.batch_rank <= @max;
 
             -- The other candidates of a key a picked job takes wait for it.
-            UPDATE j SET due_at = NULL, waiting = 1 FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id
+            UPDATE j SET due_at = NULL, waiting = 1 FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.seq = c.seq
             WHERE c.pick = 0 AND c.park = 0 AND c.queued = 1 AND c.concurrency_key IS NOT NULL
                 AND EXISTS (SELECT 1 FROM @c p WHERE p.pick = 1 AND p.name = c.name AND p.concurrency_key = c.concurrency_key) OPTION (KEEPFIXED PLAN);
 
@@ -230,7 +227,7 @@ public sealed class SqlServerJobStore : IJobStore
 
             UPDATE j SET {claimUpdate}
             OUTPUT {claimOutput}, c.due_at, c.seq
-            FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id
+            FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.seq = c.seq
             WHERE c.pick = 1 OPTION (KEEPFIXED PLAN);
             COMMIT;
             """;
@@ -255,9 +252,9 @@ public sealed class SqlServerJobStore : IJobStore
         _completeSql = $"""
             SET NOCOUNT ON; SET XACT_ABORT ON;
             {Now}DECLARE @available datetime2(7) = {AddMicroseconds("@now", "@retry_us")};
-            DECLARE @name nvarchar(200), @key nvarchar(400), @retain_until datetime2(7);
+            DECLARE @name nvarchar(200), @key nvarchar(400), @retain_until datetime2(7), @seq bigint;
             BEGIN TRAN;
-            SELECT @name = name, @key = concurrency_key, @retain_until = retain_until FROM {_jobs} WITH (UPDLOCK, ROWLOCK)
+            SELECT @seq = seq, @name = name, @key = concurrency_key, @retain_until = retain_until FROM {_jobs} WITH (UPDLOCK, ROWLOCK)
             WHERE id = @id AND claim_token = @claim_token AND state = 1 OPTION (KEEPFIXED PLAN);
             IF @@ROWCOUNT = 0
             BEGIN
@@ -267,7 +264,7 @@ public sealed class SqlServerJobStore : IJobStore
             END
             -- A run that finishes with no retention left is deleted at once rather than left for the sweep.
             IF @state <> 0 AND @retain_us = 0 AND (@retain_until IS NULL OR @retain_until <= @now)
-                DELETE FROM {_jobs} WHERE id = @id OPTION (KEEPFIXED PLAN);
+                DELETE FROM {_jobs} WHERE seq = @seq OPTION (KEEPFIXED PLAN);
             ELSE
             UPDATE {_jobs} SET state = @state, claim_token = NULL, worker_id = NULL, lease_expires_at = NULL, updated_at = @now,
                 available_at = CASE WHEN @state = 0 THEN @available ELSE available_at END,
@@ -278,7 +275,7 @@ public sealed class SqlServerJobStore : IJobStore
                 message = CASE WHEN @state <> 0 AND @has_message = 1 THEN @message ELSE message END,
                 error = CASE WHEN @has_error = 1 THEN @error WHEN @state = 2 THEN NULL ELSE error END,
                 payload = CASE WHEN @state = 2 THEN NULL ELSE payload END
-            WHERE id = @id OPTION (KEEPFIXED PLAN);
+            WHERE seq = @seq OPTION (KEEPFIXED PLAN);
             IF @key IS NOT NULL
             BEGIN
                 DELETE FROM {_keys} WHERE name = @name AND concurrency_key = @key AND job_id = @id;
@@ -299,18 +296,18 @@ public sealed class SqlServerJobStore : IJobStore
             {Now}DECLARE @c TABLE (
                 id nvarchar(450) {Ordinal} PRIMARY KEY, claim_token nvarchar(64) {Ordinal} NOT NULL, state tinyint NOT NULL, retry_us bigint NOT NULL,
                 retain_us bigint NOT NULL, refund bit NOT NULL, has_message bit NOT NULL, message nvarchar(max) NULL, has_error bit NOT NULL, error nvarchar(max) NULL,
-                done bit NOT NULL DEFAULT 0, remove bit NOT NULL DEFAULT 0, name nvarchar(200) {Ordinal} NULL, concurrency_key nvarchar(400) {Ordinal} NULL);
+                done bit NOT NULL DEFAULT 0, remove bit NOT NULL DEFAULT 0, seq bigint NULL, name nvarchar(200) {Ordinal} NULL, concurrency_key nvarchar(400) {Ordinal} NULL);
             DECLARE @released TABLE (name nvarchar(200) {Ordinal}, concurrency_key nvarchar(400) {Ordinal});
             INSERT INTO @c (id, claim_token, state, retry_us, retain_us, refund, has_message, message, has_error, error)
             SELECT id, claim_token, state, retry_us, retain_us, refund, has_message, message, has_error, error
             FROM OPENJSON(@completions) WITH (id nvarchar(450) '$.i', claim_token nvarchar(64) '$.t', state tinyint '$.s', retry_us bigint '$.r',
                 retain_us bigint '$.k', refund bit '$.f', has_message bit '$.hm', message nvarchar(max) '$.m', has_error bit '$.he', error nvarchar(max) '$.e');
             BEGIN TRAN;
-            UPDATE c SET done = 1, name = j.name, concurrency_key = j.concurrency_key,
+            UPDATE c SET done = 1, seq = j.seq, name = j.name, concurrency_key = j.concurrency_key,
                 remove = CASE WHEN c.state <> 0 AND c.retain_us = 0 AND (j.retain_until IS NULL OR j.retain_until <= @now) THEN 1 ELSE 0 END
             FROM @c c JOIN {_jobs} j WITH (UPDLOCK, ROWLOCK, FORCESEEK) ON j.id = c.id
             WHERE j.claim_token = c.claim_token AND j.state = 1 OPTION (KEEPFIXED PLAN);
-            DELETE j FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id WHERE c.done = 1 AND c.remove = 1 OPTION (KEEPFIXED PLAN);
+            DELETE j FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.seq = c.seq WHERE c.done = 1 AND c.remove = 1 OPTION (KEEPFIXED PLAN);
             UPDATE j SET state = c.state, claim_token = NULL, worker_id = NULL, lease_expires_at = NULL, updated_at = @now,
                 available_at = CASE WHEN c.state = 0 THEN {batchRetry} ELSE j.available_at END,
                 due_at = CASE WHEN c.state = 0 THEN {batchRetry} ELSE NULL END,
@@ -320,7 +317,7 @@ public sealed class SqlServerJobStore : IJobStore
                 message = CASE WHEN c.state <> 0 AND c.has_message = 1 THEN c.message ELSE j.message END,
                 error = CASE WHEN c.has_error = 1 THEN c.error WHEN c.state = 2 THEN NULL ELSE j.error END,
                 payload = CASE WHEN c.state = 2 THEN NULL ELSE j.payload END
-            FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id
+            FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.seq = c.seq
             WHERE c.done = 1 AND c.remove = 0 OPTION (KEEPFIXED PLAN);
             IF EXISTS (SELECT 1 FROM @c WHERE done = 1 AND concurrency_key IS NOT NULL)
             BEGIN
@@ -329,10 +326,10 @@ public sealed class SqlServerJobStore : IJobStore
                 WHERE c.done = 1;
                 UPDATE j SET waiting = 0, due_at = j.available_at
                 FROM @released r CROSS APPLY (
-                    SELECT TOP (1) w.id FROM {_jobs} w WITH (UPDLOCK, ROWLOCK, INDEX([IX_jobs_waiting]))
+                    SELECT TOP (1) w.seq FROM {_jobs} w WITH (UPDLOCK, ROWLOCK, INDEX([IX_jobs_waiting]))
                     WHERE w.name = r.name AND w.concurrency_key = r.concurrency_key AND w.waiting = 1
                     ORDER BY w.available_at, w.seq) n
-                JOIN {_jobs} j WITH (FORCESEEK) ON j.id = n.id;
+                JOIN {_jobs} j WITH (FORCESEEK) ON j.seq = n.seq;
             END
             COMMIT;
             SELECT id FROM @c WHERE done = 1;
@@ -399,6 +396,7 @@ public sealed class SqlServerJobStore : IJobStore
             """;
 
         _sweepSql = $"""
+            SET DEADLOCK_PRIORITY LOW;
             WITH expired AS (
                 SELECT TOP ({SweepBatchSize}) id FROM {_jobs} WITH (ROWLOCK, READPAST, INDEX([IX_jobs_expires]))
                 WHERE expires_at IS NOT NULL AND expires_at <= SYSUTCDATETIME())
@@ -452,16 +450,16 @@ public sealed class SqlServerJobStore : IJobStore
                     waiting bit NOT NULL,
                     expires_at datetime2(7) NULL,
                     seq bigint IDENTITY(1, 1) NOT NULL,
-                    CONSTRAINT [PK_jobs] PRIMARY KEY CLUSTERED (id)
+                    CONSTRAINT [PK_jobs] PRIMARY KEY CLUSTERED (seq)
                 );
+            {Index("UX_jobs_id", $"CREATE UNIQUE INDEX [UX_jobs_id] ON {jobs} (id)")}
             {Index("IX_jobs_due", $"CREATE INDEX [IX_jobs_due] ON {jobs} (name, due_at, seq) INCLUDE (concurrency_key, state) WHERE due_at IS NOT NULL")}
             {Index("IX_jobs_key_due", $"CREATE INDEX [IX_jobs_key_due] ON {jobs} (name, concurrency_key, due_at, seq) INCLUDE (state) WHERE due_at IS NOT NULL AND concurrency_key IS NOT NULL")}
             {Index("IX_jobs_waiting", $"CREATE INDEX [IX_jobs_waiting] ON {jobs} (name, concurrency_key, available_at, seq) WHERE waiting = 1")}
             {Index("UX_jobs_deduplication", $"CREATE UNIQUE INDEX [UX_jobs_deduplication] ON {jobs} (name, deduplication_key) WHERE deduplication_active = 1")}
-            {Index("IX_jobs_created", $"CREATE INDEX [IX_jobs_created] ON {jobs} (created_at DESC, id DESC) INCLUDE (expires_at)")}
-            {Index("IX_jobs_name_created", $"CREATE INDEX [IX_jobs_name_created] ON {jobs} (name, created_at DESC, id DESC) INCLUDE (expires_at)")}
-            {Index("IX_jobs_state_created", $"CREATE INDEX [IX_jobs_state_created] ON {jobs} (state, created_at DESC, id DESC) INCLUDE (expires_at)")}
-            {Index("IX_jobs_state_name_created", $"CREATE INDEX [IX_jobs_state_name_created] ON {jobs} (state, name, created_at DESC, id DESC) INCLUDE (expires_at)")}
+            {Index("IX_jobs_created", $"CREATE INDEX [IX_jobs_created] ON {jobs} (created_at DESC, seq DESC)")}
+            {Index("IX_jobs_name_created", $"CREATE INDEX [IX_jobs_name_created] ON {jobs} (name, created_at DESC, seq DESC)")}
+            {Index("IX_jobs_state_name_created", $"CREATE INDEX [IX_jobs_state_name_created] ON {jobs} (state, name, created_at DESC, seq DESC) INCLUDE (expires_at)")}
             {Index("IX_jobs_expires", $"CREATE INDEX [IX_jobs_expires] ON {jobs} (expires_at) WHERE expires_at IS NOT NULL")}
             IF OBJECT_ID(N'{schema}.job_keys', N'U') IS NULL
                 CREATE TABLE {keys} (
@@ -534,10 +532,9 @@ public sealed class SqlServerJobStore : IJobStore
         try
         {
             await using var connection = await _database.OpenAsync(cancellationToken).AnyContext();
-            await using var command = SqlServerDatabase.Command(connection, _getSql);
-            command.Parameters.Add(Text("@id", jobId, MaxIdLength));
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken).AnyContext();
-            return await reader.ReadAsync(cancellationToken).AnyContext() ? ReadJob(reader) : null;
+            return await ReadAsync(connection, hint => $"SELECT {Columns} FROM {_jobs}{hint} WHERE id = @id AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME());",
+                parameters => parameters.Add(Text("@id", jobId, MaxIdLength)),
+                async reader => await reader.ReadAsync(cancellationToken).AnyContext() ? ReadJob(reader) : null, cancellationToken).AnyContext();
         }
         catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
         {
@@ -553,56 +550,63 @@ public sealed class SqlServerJobStore : IJobStore
         cancellationToken.ThrowIfCancellationRequested();
 
         DateTime? afterCreated = null;
-        string? afterId = null;
+        long afterSequence = 0;
         if (query.ContinuationToken is { } token)
         {
             int separator = token.IndexOf('|');
             if (separator != 16 || !Int64.TryParse(token.AsSpan(0, 16), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out long ticks)
-                || ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks)
+                || ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks
+                || !Int64.TryParse(token.AsSpan(17), NumberStyles.None, CultureInfo.InvariantCulture, out afterSequence))
                 throw new ArgumentException("The continuation token is not valid.", nameof(query));
 
             afterCreated = new DateTime(ticks, DateTimeKind.Utc);
-            afterId = token[17..];
         }
 
         try
         {
             SweepIfDue();
-            var sql = new StringBuilder($"SELECT TOP (@limit) {Columns} FROM {_jobs} WHERE (expires_at IS NULL OR expires_at > SYSUTCDATETIME())");
+            var sql = new StringBuilder(" WHERE (expires_at IS NULL OR expires_at > SYSUTCDATETIME())");
             if (query.State is not null)
                 sql.Append(" AND state = @state");
             if (query.Name is not null)
                 sql.Append(" AND name = @name");
             if (afterCreated is not null)
-                sql.Append(" AND (created_at < @after_created OR (created_at = @after_created AND id < @after_id))");
-            sql.Append(" ORDER BY created_at DESC, id DESC;");
+                sql.Append(" AND (created_at < @after_created OR (created_at = @after_created AND seq < @after_seq))");
+            sql.Append(" ORDER BY created_at DESC, seq DESC;");
 
+            string filter = sql.ToString();
             await using var connection = await _database.OpenAsync(cancellationToken).AnyContext();
-            await using var command = SqlServerDatabase.Command(connection, sql.ToString());
-            command.Parameters.Add(new SqlParameter("@limit", SqlDbType.Int) { Value = query.Limit + 1 });
-            if (query.State is { } state)
-                command.Parameters.Add(new SqlParameter("@state", SqlDbType.TinyInt) { Value = (byte)state });
-            if (query.Name is not null)
-                command.Parameters.Add(Text("@name", query.Name, MaxNameLength));
-            if (afterCreated is { } created)
+            var (jobs, lastSequence) = await ReadAsync(connection, hint => $"SELECT TOP (@limit) {Columns}, seq FROM {_jobs}{hint}{filter}", parameters =>
             {
-                command.Parameters.Add(new SqlParameter("@after_created", SqlDbType.DateTime2) { Value = created });
-                command.Parameters.Add(Text("@after_id", afterId, MaxIdLength));
-            }
-
-            var jobs = new List<JobInfo>(Math.Min(query.Limit + 1, 64));
-            await using (var reader = await command.ExecuteReaderAsync(cancellationToken).AnyContext())
+                parameters.Add(new SqlParameter("@limit", SqlDbType.Int) { Value = query.Limit + 1 });
+                if (query.State is { } state)
+                    parameters.Add(new SqlParameter("@state", SqlDbType.TinyInt) { Value = (byte)state });
+                if (query.Name is not null)
+                    parameters.Add(Text("@name", query.Name, MaxNameLength));
+                if (afterCreated is { } created)
+                {
+                    parameters.Add(new SqlParameter("@after_created", SqlDbType.DateTime2) { Value = created });
+                    parameters.Add(new SqlParameter("@after_seq", SqlDbType.BigInt) { Value = afterSequence });
+                }
+            }, async reader =>
             {
+                var read = new List<JobInfo>(Math.Min(query.Limit + 1, 64));
+                long last = 0;
                 while (await reader.ReadAsync(cancellationToken).AnyContext())
-                    jobs.Add(ReadJob(reader));
-            }
+                {
+                    if (read.Count < query.Limit)
+                        last = reader.GetInt64(24);
+                    read.Add(ReadJob(reader));
+                }
+
+                return (read, last);
+            }, cancellationToken).AnyContext();
 
             if (jobs.Count <= query.Limit)
                 return new JobPage<JobInfo>(jobs, null);
 
             jobs.RemoveAt(jobs.Count - 1);
-            var last = jobs[^1];
-            return new JobPage<JobInfo>(jobs, $"{last.CreatedAt.UtcTicks:x16}|{last.Id}");
+            return new JobPage<JobInfo>(jobs, String.Create(CultureInfo.InvariantCulture, $"{jobs[^1].CreatedAt.UtcTicks:x16}|{lastSequence}"));
         }
         catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
         {
@@ -614,19 +618,23 @@ public sealed class SqlServerJobStore : IJobStore
     async Task<long> IJobStore.CountAsync(JobState? state, string? name, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string sql = $"SELECT COUNT_BIG(*) FROM {_jobs} WHERE (expires_at IS NULL OR expires_at > SYSUTCDATETIME())"
+        string filter = " WHERE (expires_at IS NULL OR expires_at > SYSUTCDATETIME())"
             + (state is null ? "" : " AND state = @state") + (name is null ? "" : " AND name = @name") + ";";
 
         try
         {
             await using var connection = await _database.OpenAsync(cancellationToken).AnyContext();
-            await using var command = SqlServerDatabase.Command(connection, sql);
-            if (state is { } value)
-                command.Parameters.Add(new SqlParameter("@state", SqlDbType.TinyInt) { Value = (byte)value });
-            if (name is not null)
-                command.Parameters.Add(Text("@name", name, MaxNameLength));
-
-            return (long)(await command.ExecuteScalarAsync(cancellationToken).AnyContext())!;
+            return await ReadAsync(connection, hint => $"SELECT COUNT_BIG(*) FROM {_jobs}{hint}{filter}", parameters =>
+            {
+                if (state is { } value)
+                    parameters.Add(new SqlParameter("@state", SqlDbType.TinyInt) { Value = (byte)value });
+                if (name is not null)
+                    parameters.Add(Text("@name", name, MaxNameLength));
+            }, async reader =>
+            {
+                await reader.ReadAsync(cancellationToken).AnyContext();
+                return reader.GetInt64(0);
+            }, cancellationToken).AnyContext();
         }
         catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
         {
@@ -933,6 +941,21 @@ public sealed class SqlServerJobStore : IJobStore
             Interlocked.Exchange(ref _nextSweepWarning, now + SweepWarningIntervalMilliseconds);
             _logger.LogWarning(ex, "Could not delete the jobs whose retention ran out; finished jobs stay in the table until a sweep succeeds: {Message}", ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Runs a read of jobs, built by <paramref name="sql"/> around a table hint, again when it was chosen as a deadlock
+    /// victim.
+    /// </summary>
+    private static Task<T> ReadAsync<T>(SqlConnection connection, Func<string, string> sql, Action<SqlParameterCollection> addParameters, Func<SqlDataReader, Task<T>> read, CancellationToken cancellationToken)
+    {
+        return SqlServerDatabase.RetryOnDeadlockAsync(async () =>
+        {
+            await using var command = SqlServerDatabase.Command(connection, sql(""));
+            addParameters(command.Parameters);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).AnyContext();
+            return await read(reader).AnyContext();
+        });
     }
 
     private static string WriteClaimRequest(List<string> names, IReadOnlyDictionary<string, int>? maxPerName, int claimCount)
