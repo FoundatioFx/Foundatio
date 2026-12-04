@@ -38,13 +38,19 @@ public class MessagingRegistrationTests : TestWithLoggingBase
                 m.AddConsumer(handler, new HandlerOptions { MaxConcurrency = 2 });
             foreach (var handler in subscribers)
                 m.AddSubscriber(handler, _ => new SubscriptionOptions { Name = "audit" });
+            m.ProvisionSubscription(typeof(OrderPlaced), "billing");
         });
 
         await host.Client.SendAsync(new PlaceOrder(1), cancellationToken: TestCancellationToken);
         await host.Client.PublishAsync(new OrderPlaced(2), cancellationToken: TestCancellationToken);
         await _calls.WaitForAsync(2, TestCancellationToken);
+        var admin = host.Services.GetRequiredService<IMessageAdmin>();
 
         Assert.Equal(["OrderPlaced 2", "PlaceOrder 1"], _calls.Values.Order());
+        Assert.Equal(MessageSource.Queue("tests.orders"), admin.GetQueue(typeof(PlaceOrder)));
+        Assert.Equal(admin.GetSubscription<OrderPlaced>("billing"), admin.GetSubscription(typeof(OrderPlaced), "billing"));
+        Assert.Equal(1, _transport.GetMessageCount(admin.GetSubscription(typeof(OrderPlaced), "billing")));
+        Assert.Throws<ArgumentNullException>(() => admin.GetQueue(null!));
         var processors = host.Services.GetRequiredService<MessagingStatus>().GetProcessors().Select(p => p.Name).Order().ToList();
         Assert.Equal(["queue:tests.orders", $"subscription:{NameOf<OrderPlaced>()}/audit"], processors);
     }
@@ -61,6 +67,9 @@ public class MessagingRegistrationTests : TestWithLoggingBase
         Assert.Throws<ArgumentException>(() => services.AddFoundatioMessaging(m => m.AddSubscriber(typeof(IMessageHandler<PlaceOrder>))));
         Assert.Throws<ArgumentException>(() => services.AddFoundatioMessaging(m => m.MapMessage(typeof(int), "tests.int")));
         Assert.Throws<ArgumentException>(() => services.AddFoundatioMessaging(m => m.MapMessage(typeof(List<>), "tests.list")));
+        Assert.Throws<ArgumentNullException>(() => services.AddFoundatioMessaging(m => m.ProvisionSubscription(null!, "billing")));
+        Assert.Throws<ArgumentException>(() => services.AddFoundatioMessaging(m => m.ProvisionSubscription(typeof(int), "billing")));
+        Assert.Throws<ArgumentNullException>(() => new BacklogMetricsOptions().AddQueue(null!));
 
         Assert.Contains("IMessageHandler<T>", notAHandler.Message);
         services.AddFoundatioMessaging(m => m.MapMessage(typeof(IOrderEvent), "tests.order-event"));

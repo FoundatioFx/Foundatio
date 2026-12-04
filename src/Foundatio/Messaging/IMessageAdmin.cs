@@ -38,6 +38,17 @@ public interface IMessageAdmin
     /// </exception>
     MessageSource GetSubscription<T>(string? name = null) where T : class;
 
+    /// <summary>Like <see cref="GetQueue{T}"/>, for a message type found at runtime.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="messageType"/> is null.</exception>
+    MessageSource GetQueue(Type messageType);
+
+    /// <summary>Like <see cref="GetSubscription{T}"/>, for a message type found at runtime.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="messageType"/> is null.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <paramref name="name"/> is null and no service name is set, on a transport that needs one.
+    /// </exception>
+    MessageSource GetSubscription(Type messageType, string? name = null);
+
     /// <summary>
     /// The name of the transport that carries <paramref name="source"/>, as the <c>messaging.system</c> of its metrics
     /// and traces: the OpenTelemetry name of its broker (<c>kafka</c>, <c>rabbitmq</c>, <c>aws_sqs</c>, <c>servicebus</c>),

@@ -47,17 +47,26 @@ internal sealed class MessageAdmin : IMessageAdmin
             .ToList();
     }
 
-    public MessageSource GetQueue<T>() where T : class => MessageSource.Queue(_runtime.Types.GetRoute(typeof(T)).Queue);
+    public MessageSource GetQueue<T>() where T : class => GetQueue(typeof(T));
 
-    public MessageSource GetSubscription<T>(string? name = null) where T : class
+    public MessageSource GetSubscription<T>(string? name = null) where T : class => GetSubscription(typeof(T), name);
+
+    public MessageSource GetQueue(Type messageType)
     {
+        ArgumentNullException.ThrowIfNull(messageType);
+        return MessageSource.Queue(_runtime.Types.GetRoute(messageType).Queue);
+    }
+
+    public MessageSource GetSubscription(Type messageType, string? name = null)
+    {
+        ArgumentNullException.ThrowIfNull(messageType);
         if (name is null && !_runtime.CanNameSubscriptionsByDefault)
         {
-            throw new InvalidOperationException($"No service name is set, so {typeof(T).Name} has no default subscription on this transport. "
+            throw new InvalidOperationException($"No service name is set, so {messageType.Name} has no default subscription on this transport. "
                 + "Pass the subscription name, or set one with UseServiceName.");
         }
 
-        return MessageSource.Subscription(_runtime.Types.GetRoute(typeof(T)).Topic, name ?? _runtime.ServiceName);
+        return MessageSource.Subscription(_runtime.Types.GetRoute(messageType).Topic, name ?? _runtime.ServiceName);
     }
 
     public string GetTransportName(MessageSource source)

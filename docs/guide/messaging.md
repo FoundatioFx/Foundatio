@@ -508,7 +508,7 @@ A convention fills only what a type leaves unset: `MapMessage` wins, then `[Mess
 
 ## Registering handlers found by reflection
 
-`AddConsumer`, `AddSubscriber` and `MapMessage` each have a `Type` overload, for handlers and message types an app finds by scanning its assemblies:
+`AddConsumer`, `AddSubscriber`, `MapMessage` and `ProvisionSubscription` each have a `Type` overload, for handlers and message types an app finds by scanning its assemblies, and so do `IMessageAdmin.GetQueue` and `GetSubscription` and the backlog metrics' `AddQueue` and `AddSubscription`:
 
 ```csharp
 foreach (var handler in catalog.Consumers)

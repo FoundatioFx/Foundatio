@@ -23,9 +23,14 @@ public sealed class BacklogMetricsOptions
     /// Also counts the queue messages of type <typeparamref name="T"/> are sent to, such as one this process sends to
     /// and another runs, so an autoscaler can start the other from zero.
     /// </summary>
-    public BacklogMetricsOptions AddQueue<T>() where T : class
+    public BacklogMetricsOptions AddQueue<T>() where T : class => AddQueue(typeof(T));
+
+    /// <summary>Like <see cref="AddQueue{T}"/>, for a message type found at runtime.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="messageType"/> is null.</exception>
+    public BacklogMetricsOptions AddQueue(Type messageType)
     {
-        Sources.Add(admin => admin.GetQueue<T>());
+        ArgumentNullException.ThrowIfNull(messageType);
+        Sources.Add(admin => admin.GetQueue(messageType));
         return this;
     }
 
@@ -33,9 +38,14 @@ public sealed class BacklogMetricsOptions
     /// Also counts the durable subscription named <paramref name="name"/> to the topic messages of type
     /// <typeparamref name="T"/> are published to; by default this service's (see <see cref="IMessageAdmin.GetSubscription{T}"/>).
     /// </summary>
-    public BacklogMetricsOptions AddSubscription<T>(string? name = null) where T : class
+    public BacklogMetricsOptions AddSubscription<T>(string? name = null) where T : class => AddSubscription(typeof(T), name);
+
+    /// <summary>Like <see cref="AddSubscription{T}"/>, for a message type found at runtime.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="messageType"/> is null.</exception>
+    public BacklogMetricsOptions AddSubscription(Type messageType, string? name = null)
     {
-        Sources.Add(admin => admin.GetSubscription<T>(name));
+        ArgumentNullException.ThrowIfNull(messageType);
+        Sources.Add(admin => admin.GetSubscription(messageType, name));
         return this;
     }
 

@@ -325,10 +325,7 @@ public sealed class FoundatioMessagingBuilder
     public FoundatioMessagingBuilder MapMessage(Type messageType, string name, string? queue = null, string? topic = null, MessageKind kind = MessageKind.Unspecified)
     {
         ThrowIfForTopics();
-        ArgumentNullException.ThrowIfNull(messageType);
-        if (messageType.IsValueType || messageType.ContainsGenericParameters)
-            throw new ArgumentException($"{messageType.FullName ?? messageType.Name} must be a class or interface with no open generic parameters.", nameof(messageType));
-
+        ValidateMessageType(messageType);
         MessageTypeRegistry.ValidateName(name, nameof(name));
         if (!Enum.IsDefined(kind))
             throw new ArgumentOutOfRangeException(nameof(kind), kind, "Pass MessageKind.Command, Event or Unspecified.");
@@ -363,11 +360,17 @@ public sealed class FoundatioMessagingBuilder
     ///     .ProvisionSubscription&lt;OrderPlaced&gt;("shipping"));
     /// </code>
     /// </example>
-    public FoundatioMessagingBuilder ProvisionSubscription<T>(string subscription) where T : class
+    public FoundatioMessagingBuilder ProvisionSubscription<T>(string subscription) where T : class => ProvisionSubscription(typeof(T), subscription);
+
+    /// <summary>Like <see cref="ProvisionSubscription{T}"/>, for a message type found at runtime, for example by scanning assemblies.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="messageType"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="messageType"/> is a value type or an open generic type, or <paramref name="subscription"/> is not a valid name.</exception>
+    public FoundatioMessagingBuilder ProvisionSubscription(Type messageType, string subscription)
     {
         ThrowIfForTopics();
+        ValidateMessageType(messageType);
         MessageTypeRegistry.ValidateName(subscription, nameof(subscription));
-        var entry = (typeof(T), MessageTypeRegistry.NormalizeName(subscription));
+        var entry = (messageType, MessageTypeRegistry.NormalizeName(subscription));
         if (!_registrations.ProvisionedSubscriptions.Contains(entry))
             _registrations.ProvisionedSubscriptions.Add(entry);
 
@@ -557,6 +560,13 @@ public sealed class FoundatioMessagingBuilder
         }
 
         return this;
+    }
+
+    private static void ValidateMessageType(Type messageType)
+    {
+        ArgumentNullException.ThrowIfNull(messageType);
+        if (messageType.IsValueType || messageType.ContainsGenericParameters)
+            throw new ArgumentException($"{messageType.FullName ?? messageType.Name} must be a class or interface with no open generic parameters.", nameof(messageType));
     }
 
     private static void ValidateHandlerType(Type handlerType)
