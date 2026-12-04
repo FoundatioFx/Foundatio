@@ -158,7 +158,22 @@ public sealed class AzureStorageQueueMessageTransport : IMessageTransport
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         if (messages.Count == 0)
+        {
+            // A send of nothing to a subscription creates its queue, so it keeps later publishes.
+            if (destination.Kind == MessageDestinationKind.Subscription)
+            {
+                try
+                {
+                    await SubscribeAsync(destination.Name, destination.SubscriptionName!, cancellationToken).AnyContext();
+                }
+                catch (RequestFailedException ex)
+                {
+                    throw new MessageBusException($"Could not create {destination}: {ex.Message}", ex);
+                }
+            }
+
             return;
+        }
 
         var now = TimeProvider.GetUtcNow();
         var encoded = new AzureStorageQueueEncodedMessage[messages.Count];

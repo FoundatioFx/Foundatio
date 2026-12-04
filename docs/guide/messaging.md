@@ -216,7 +216,7 @@ m.UseRabbitMQ(new RabbitMQMessageTransportOptions { Prefix = "myapp" });
 | Who gets it | One consumer | Every subscribing service |
 | Register with | `AddConsumer<THandler>()` | `AddSubscriber<THandler>()` |
 | Replicas of one service | Compete | Compete for the service's copy |
-| While no one is listening | Waits in the queue | Copies wait in each existing subscription; with no subscriptions it is dropped |
+| While no one is listening | Waits in the queue | Copies wait in each existing subscription; with no subscriptions it is dropped ([provision them](#subscriptions-for-services-that-start-later)) |
 
 `AddConsumer<THandler>()` and `AddSubscriber<THandler>()` register every `IMessageHandler<T>` the class implements. For a class that handles a command and subscribes to an event, name the message type, so the command gets only a queue and the event only a subscription:
 
@@ -254,6 +254,24 @@ m.MapMessage<PlanChanged>("plan-changed", topic: "notifications")
 ```
 
 Map them the same way in every service that publishes or subscribes to them. A service that subscribes to only some of the topic's types still receives the others and skips them.
+
+### Subscriptions for services that start later
+
+A service's subscription exists once the service has started at least once. Until then, events published to its topic don't reach it: on a first deployment, or a rolling deploy where the producer starts before a new subscriber, those events are lost. A producer that knows who subscribes can create their subscriptions when it starts:
+
+```csharp
+services.AddFoundatioMessaging(m => m
+    .UseServiceName("web")
+    .ProvisionSubscription<OrderPlaced>("billing")
+    .ProvisionSubscription<OrderPlaced>("shipping"));
+```
+
+- The name is the subscribing service's `UseServiceName`, or its subscriber's `SubscriptionOptions.Name` when it sets one. Map `OrderPlaced` the same way in both services, so they agree on the topic.
+- The host creates them when it starts, before its own handlers start, on the topics' transport. It doesn't receive from them, join a Kafka consumer group or open a RabbitMQ consumer, so a subscription the service already receives from isn't disturbed, and creating one that exists changes nothing. If the broker can't be reached then, the error is logged and creating it is retried in the background.
+- Any process may do it, including one that only publishes. Each process that publishes the event before its subscribers start needs it.
+- A provisioned subscription is durable: one that no service ever receives from keeps every copy until you delete it with `IMessageAdmin.DeleteAsync`.
+
+Commands don't need this: a send waits in its queue whether or not a consumer has started.
 
 ### Service names and shared subscriptions
 

@@ -38,6 +38,29 @@ public class MessagingTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task ProvisionSubscription_WhenTheBrokerFailsAtStart_LogsAndCreatesItInTheBackground()
+    {
+        int failures = 1;
+        var transport = new InterceptingMessageTransport(_transport)
+        {
+            OnSend = (_, messages) =>
+            {
+                if (messages.Count == 0 && Interlocked.Decrement(ref failures) >= 0)
+                    throw new MessageBusException("The broker is unreachable");
+            }
+        };
+        var source = MessageSource.Subscription(QueueName<OrderShipped>(), "billing");
+
+        await using var web = await MessagingTestHost.StartAsync(transport, Log, "web", m => m.ProvisionSubscription<OrderShipped>("billing").ProvisionSubscription<OrderShipped>("billing"));
+        Assert.Contains(Log.LogEntries, e => e.LogLevel == Microsoft.Extensions.Logging.LogLevel.Error && e.Message.StartsWith("Could not create subscription billing", StringComparison.Ordinal));
+        await WaitForAsync(() => Log.LogEntries.Any(e => e.Message.StartsWith("Created subscription billing", StringComparison.Ordinal)));
+        await web.Client.PublishAsync(new OrderShipped(1), cancellationToken: TestCancellationToken);
+
+        Assert.Equal(1, _transport.GetMessageCount(source));
+        Assert.Throws<ArgumentException>(() => BuildServices(m => m.ProvisionSubscription<OrderShipped>("billing service")));
+    }
+
+    [Fact]
     public async Task HandlerClass_IsResolvedFromANewScopePerMessage()
     {
         var recorder = new Recorder();

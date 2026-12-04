@@ -30,7 +30,10 @@ public interface IMessageTransport : IAsyncDisposable
     /// Sends messages to a queue, publishes them to a topic, or sends them to one durable subscription of a topic.
     /// Sending to a queue or subscription must not lose messages because it does not exist yet; publishing to a
     /// topic with no subscriptions may discard them. A message sent to a subscription reaches only that
-    /// subscription, not the topic's others.
+    /// subscription, not the topic's others. A send to a subscription creates it, as opening a receiver does, so it
+    /// gets copies of messages published afterwards; a send of no messages to a subscription only creates it, without
+    /// joining it or touching its messages (Foundatio provisions a subscription for a service that has not started yet
+    /// this way).
     /// </summary>
     /// <remarks>
     /// Throw if any message could not be sent; messages before the failure may already have been sent. Remember a

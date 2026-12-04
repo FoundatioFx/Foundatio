@@ -167,7 +167,22 @@ public sealed class SqsMessageTransport : IMessageTransport
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         if (messages.Count == 0)
+        {
+            // A send of nothing to a subscription creates its queue and SNS subscription, so it keeps later publishes.
+            if (destination.Kind == MessageDestinationKind.Subscription)
+            {
+                try
+                {
+                    await SubscribeAsync(destination.Name, _names.Subscription(destination.Name, destination.SubscriptionName!), cancellationToken).AnyContext();
+                }
+                catch (AmazonServiceException ex)
+                {
+                    throw new MessageBusException($"Could not create {destination}: {ex.Message}", ex);
+                }
+            }
+
             return;
+        }
 
         var now = TimeProvider.GetUtcNow();
         var encoded = messages.Select(m => Encode(destination, m, now)).ToList();

@@ -168,7 +168,22 @@ public sealed class KafkaMessageTransport : IMessageTransport
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         if (messages.Count == 0)
+        {
+            // A send of nothing to a subscription creates it, without joining its group, so it keeps later publishes.
+            if (destination.Kind == MessageDestinationKind.Subscription)
+            {
+                try
+                {
+                    await EnsureSubscriptionAsync(destination.Name, Names.SubscriptionInbox(destination.Name, destination.SubscriptionName!), cancellationToken).AnyContext();
+                }
+                catch (KafkaException ex)
+                {
+                    throw new MessageBusException($"Could not create {destination}: {ex.Error.Reason}", ex);
+                }
+            }
+
             return;
+        }
 
         string topic = destination.Kind switch
         {

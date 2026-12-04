@@ -1039,6 +1039,27 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
             await receiver.CompleteAsync(message, TestCancellationToken);
     }
 
+    /// <summary>
+    /// A send of no messages to a subscription creates it, from any process, without receiving: messages published
+    /// afterwards wait in it for its first receiver. Sent again to the subscription once it holds messages, it leaves
+    /// them as they were.
+    /// </summary>
+    [Fact]
+    public virtual async Task SendToSubscription_WithNoMessages_CreatesTheSubscriptionWithoutTouchingItsMessages()
+    {
+        string topic = NewName("provisioned");
+        var source = MessageSource.Subscription(topic, "provisioned");
+        DeleteAfterTest(source);
+        await PeerTransport.SendAsync(MessageDestination.For(source), [], TestCancellationToken);
+        await Transport.SendAsync(MessageDestination.Topic(topic), [Message("published", "id-published")], TestCancellationToken);
+        await PeerTransport.SendAsync(MessageDestination.For(source), [], TestCancellationToken);
+
+        await using var receiver = await CreateReceiverAsync(source);
+        var message = await ReceiveOneAsync(receiver);
+        Assert.Equal(("id-published", 1), (message.MessageId, message.DeliveryCount));
+        await receiver.CompleteAsync(message, TestCancellationToken);
+    }
+
     /// <summary>Deleting a queue removes its pending messages and its dead letters.</summary>
     [Fact]
     public async Task Delete_Queue_RemovesItsMessagesAndDeadLetters()
@@ -1899,6 +1920,34 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
             Assert.Equal(1, copies.Count(r => r.StartsWith("shipping:service:")));
             Assert.Equal([$"billing1:instance:{value}", $"billing2:instance:{value}", $"shipping:instance:{value}"], copies.Where(r => r.Contains(":instance:")).Order());
         }
+    }
+
+    /// <summary>
+    /// End to end: a producer that provisions another service's subscription with <c>ProvisionSubscription</c> keeps the
+    /// events it publishes before that service first starts, and the service gets each of them once.
+    /// </summary>
+    [Fact]
+    public async Task Messaging_ProvisionedSubscription_KeepsEventsPublishedBeforeTheSubscriberFirstStarts()
+    {
+        string name = NewName("provisioned-evt");
+        DeleteAfterTest(MessageSource.Subscription(name, "billing"));
+        var received = new ConcurrentBag<int>();
+
+        await using (var web = await MessagingTestHost.StartAsync(Transport, Log, "web", m => m.MapMessage<ConformanceMessage>(name).ProvisionSubscription<ConformanceMessage>("billing")))
+        {
+            await web.Client.PublishAsync(new ConformanceMessage(1), cancellationToken: TestCancellationToken);
+            await web.Client.PublishAsync(new ConformanceMessage(2), cancellationToken: TestCancellationToken);
+        }
+
+        await using var billing = await MessagingTestHost.StartAsync(PeerTransport, Log, "billing", m => m.MapMessage<ConformanceMessage>(name).AddSubscriber<ConformanceMessage>((message, _, _) =>
+        {
+            received.Add(message.Value);
+            return Task.CompletedTask;
+        }));
+        await WaitForAsync(() => received.Count >= 2);
+        await Task.Delay(TimeSpan.FromMilliseconds(200), TestCancellationToken);
+
+        Assert.Equal([1, 2], received.Order());
     }
 
     /// <summary>

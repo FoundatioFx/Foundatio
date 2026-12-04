@@ -20,4 +20,7 @@ internal sealed class MessagingRegistrations
 
     /// <summary>Resolve each <see cref="IMessageMiddleware"/> from a handler's scope, outermost first.</summary>
     public List<Func<IServiceProvider, IMessageMiddleware>> Middleware { get; } = [];
+
+    /// <summary>Durable subscriptions of other services to create when the host starts: a message type, whose topic they subscribe to, and their names.</summary>
+    public List<(Type Type, string Name)> ProvisionedSubscriptions { get; } = [];
 }

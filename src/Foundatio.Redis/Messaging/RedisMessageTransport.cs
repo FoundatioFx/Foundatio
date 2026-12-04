@@ -166,7 +166,12 @@ public sealed class RedisMessageTransport : IMessageTransport
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         if (messages.Count == 0)
+        {
+            if (destination.Kind == MessageDestinationKind.Subscription)
+                await CreateSubscriptionAsync(MessageSource.Subscription(destination.Name, destination.SubscriptionName!)).AnyContext();
+
             return;
+        }
 
         try
         {
@@ -241,7 +246,7 @@ public sealed class RedisMessageTransport : IMessageTransport
                 var keys = GetKeys(source);
                 await CreateGroupAsync(keys).AnyContext();
                 if (source.Kind == MessageSourceKind.Subscription)
-                    await Database.SetAddAsync(new RedisTopicKeys(Options.Prefix, source.Topic!).Subscriptions, source.Name).AnyContext();
+                    await RegisterSubscriptionAsync(source).AnyContext();
 
                 await Database.ScriptEvaluateAsync(PruneScript, [keys.Stream, keys.Idle], [GroupName, ReleasedConsumer, (long)ConsumerPruneIdleTime.TotalMilliseconds]).AnyContext();
                 receiver = new RedisMessageReceiver(this, source, keys, options, null);
@@ -300,6 +305,22 @@ public sealed class RedisMessageTransport : IMessageTransport
             throw new MessageBusException($"Could not read the counts of {source}: {ex.Message}", ex);
         }
     }
+
+    /// <summary>Creates a durable subscription's stream and group and registers it with its topic, as a receiver would, without receiving.</summary>
+    private async Task CreateSubscriptionAsync(MessageSource source)
+    {
+        try
+        {
+            await CreateGroupAsync(GetKeys(source)).AnyContext();
+            await RegisterSubscriptionAsync(source).AnyContext();
+        }
+        catch (Exception ex) when (IsRedisFailure(ex))
+        {
+            throw new MessageBusException($"Could not create {source}: {ex.Message}", ex);
+        }
+    }
+
+    private Task RegisterSubscriptionAsync(MessageSource source) => Database.SetAddAsync(new RedisTopicKeys(Options.Prefix, source.Topic!).Subscriptions, source.Name);
 
     /// <summary>
     /// Deletes a queue or durable subscription with its messages and dead letters, or only the dead letters of a

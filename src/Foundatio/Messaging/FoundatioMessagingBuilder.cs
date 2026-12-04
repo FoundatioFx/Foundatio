@@ -336,6 +336,43 @@ public sealed class FoundatioMessagingBuilder
     }
 
     /// <summary>
+    /// Creates the durable subscription <paramref name="subscription"/> to <typeparamref name="T"/>'s topic when the
+    /// host starts, without receiving from it, so events this process publishes before that service first starts wait
+    /// for it instead of being dropped. For a producer whose subscribers may start after it: a first deployment, a
+    /// rolling deploy, or a worker that scales from zero.
+    /// </summary>
+    /// <param name="subscription">
+    /// The subscribing service's name, as it passes to <see cref="UseServiceName"/>, or the subscriber's
+    /// <see cref="SubscriptionOptions.Name"/> when it sets one.
+    /// </param>
+    /// <remarks>
+    /// The subscription is created on the topics' transport (see <see cref="ForTopics"/>) through the provider SPI, so
+    /// it works on every transport, and creating one that exists changes nothing. Map <typeparamref name="T"/> the way
+    /// the subscriber does, so both use the same topic. A subscription is durable state: one no service ever
+    /// receives from keeps every copy until you delete it with <see cref="IMessageAdmin.DeleteAsync"/>. If the broker
+    /// can't be reached at start, the error is logged and creating it is retried in the background.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// services.AddFoundatioMessaging(m => m
+    ///     .UseRedis(connectionString)
+    ///     .UseServiceName("web")
+    ///     .ProvisionSubscription&lt;OrderPlaced&gt;("billing")
+    ///     .ProvisionSubscription&lt;OrderPlaced&gt;("shipping"));
+    /// </code>
+    /// </example>
+    public FoundatioMessagingBuilder ProvisionSubscription<T>(string subscription) where T : class
+    {
+        ThrowIfForTopics();
+        MessageTypeRegistry.ValidateName(subscription, nameof(subscription));
+        var entry = (typeof(T), MessageTypeRegistry.NormalizeName(subscription));
+        if (!_registrations.ProvisionedSubscriptions.Contains(entry))
+            _registrations.ProvisionedSubscriptions.Add(entry);
+
+        return this;
+    }
+
+    /// <summary>
     /// Handles messages sent with <see cref="IMessageClient.SendAsync{T}"/> for every <see cref="IMessageHandler{T}"/>
     /// that <typeparamref name="THandler"/> implements. Replicas compete, so each message is handled once.
     /// </summary>

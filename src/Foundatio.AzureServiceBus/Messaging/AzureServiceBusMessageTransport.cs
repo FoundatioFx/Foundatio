@@ -118,7 +118,22 @@ public sealed class AzureServiceBusMessageTransport : IMessageTransport
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         if (messages.Count == 0)
+        {
+            // A send of nothing to a subscription creates it with its rule, so it keeps later publishes.
+            if (destination.Kind == MessageDestinationKind.Subscription)
+            {
+                try
+                {
+                    await Entities.EnsureSubscriptionAsync(Names.Topic(destination.Name), AzureServiceBusMessageTransportNames.Subscription(destination.SubscriptionName!), cancellationToken).AnyContext();
+                }
+                catch (Exception ex) when (ex is ServiceBusException or UnauthorizedAccessException)
+                {
+                    throw new MessageBusException($"Could not create {destination}: {ex.Message}", ex);
+                }
+            }
+
             return;
+        }
 
         foreach (var message in messages)
         {

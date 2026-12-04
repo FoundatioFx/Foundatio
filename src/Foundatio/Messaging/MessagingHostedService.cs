@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Foundatio.Messaging.Transport;
 using Foundatio.Utility;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -35,23 +36,24 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
         _logger = runtime.LoggerFactory.CreateLogger<MessagingHostedService>();
     }
 
-    public Task StartAsync(CancellationToken cancellationToken)
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
         _logger.LogInformation("Messaging uses {QueueTransport} for queues and {TopicTransport} for topics",
             MessagingInstruments.GetSystemName(_runtime.QueueTransport), MessagingInstruments.GetSystemName(_runtime.TopicTransport));
 
         LogLeftOutHandlers();
+        await ProvisionSubscriptionsAsync(cancellationToken).AnyContext();
         if (_runtime.Handlers.Count == 0)
-            return Task.CompletedTask;
+            return;
 
         if (_startupGate is null)
         {
             _runtime.HostState = ProcessingState.Running;
-            return StartProcessorsAsync(cancellationToken);
+            await StartProcessorsAsync(cancellationToken).AnyContext();
+            return;
         }
 
         _gatedStart = Task.Run(StartWhenTheGateOpensAsync, CancellationToken.None);
-        return Task.CompletedTask;
     }
 
     public Task StartingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -171,6 +173,67 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
         var leftOut = _registrations.Handlers.Except(_runtime.Handlers).Select(h => $"{h.HandlerName} ({_runtime.Types.GetRoute(h.MessageType).Name})");
         _logger.LogInformation("Running {Running} of {Registered} registered message handlers; RunHandlersWhere left out {LeftOut}",
             _runtime.Handlers.Count, registered, String.Join(", ", leftOut));
+    }
+
+    /// <summary>
+    /// Creates the subscriptions of <see cref="FoundatioMessagingBuilder.ProvisionSubscription{T}"/> with a send of no
+    /// messages, before the processors start and without waiting for the startup gate, since they run no handlers. One
+    /// that fails is logged and retried in the background until it succeeds or the host stops.
+    /// </summary>
+    private async Task ProvisionSubscriptionsAsync(CancellationToken cancellationToken)
+    {
+        if (_registrations.ProvisionedSubscriptions.Count == 0)
+            return;
+
+        var destinations = _registrations.ProvisionedSubscriptions
+            .Select(s => MessageDestination.Subscription(_runtime.Types.GetRoute(s.Type).Topic, s.Name))
+            .Distinct()
+            .ToList();
+        var created = await Task.WhenAll(destinations.Select(d => TryProvisionAsync(d, cancellationToken))).AnyContext();
+        foreach (var destination in destinations.Where((_, i) => !created[i]))
+            _ = Task.Run(() => RetryProvisionAsync(destination), CancellationToken.None);
+    }
+
+    private async Task<bool> TryProvisionAsync(MessageDestination destination, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _runtime.TopicTransport.SendAsync(destination, [], cancellationToken).AnyContext();
+            _logger.LogDebug("Created subscription {Subscription} of topic {Topic}", destination.SubscriptionName, destination.Name);
+            return true;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "Could not create subscription {Subscription} of topic {Topic}; retrying in the background. Events published meanwhile don't reach it",
+                destination.SubscriptionName, destination.Name);
+            return false;
+        }
+    }
+
+    private async Task RetryProvisionAsync(MessageDestination destination)
+    {
+        var delay = TimeSpan.FromSeconds(1);
+        while (!_stopping.IsCancellationRequested)
+        {
+            try
+            {
+                await _runtime.TimeProvider.SafeDelay(delay, _stopping.Token).AnyContext();
+                if (_stopping.IsCancellationRequested)
+                    return;
+
+                await _runtime.TopicTransport.SendAsync(destination, [], _stopping.Token).AnyContext();
+                _logger.LogInformation("Created subscription {Subscription} of topic {Topic}", destination.SubscriptionName, destination.Name);
+                return;
+            }
+            catch (Exception ex)
+            {
+                if (_stopping.IsCancellationRequested)
+                    return;
+
+                delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, TimeSpan.FromMinutes(1).Ticks));
+                _logger.LogError(ex, "Could not create subscription {Subscription} of topic {Topic}; retrying in {Delay}", destination.SubscriptionName, destination.Name, delay);
+            }
+        }
     }
 
     private Task StartProcessorsAsync(CancellationToken cancellationToken)

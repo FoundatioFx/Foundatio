@@ -90,6 +90,8 @@ public static class MessagingServiceCollectionExtensions
             types.Map(type, name, queue, topic, kind);
         foreach (var handler in registrations.Handlers)
             types.GetRoute(handler.MessageType);
+        foreach (var (type, _) in registrations.ProvisionedSubscriptions)
+            types.GetRoute(type);
 
         string serviceName = options.ServiceName
             ?? services.GetService<IHostEnvironment>()?.ApplicationName

@@ -175,7 +175,22 @@ public sealed class RabbitMQMessageTransport : IMessageTransport
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         if (messages.Count == 0)
+        {
+            // A send of nothing to a subscription declares its queue and binding, without consuming, so it keeps later publishes.
+            if (destination.Kind == MessageDestinationKind.Subscription)
+            {
+                try
+                {
+                    await Topology.EnsureSubscriptionAsync(Names.Topic(destination.Name), Names.Subscription(destination.Name, destination.SubscriptionName!), cancellationToken).AnyContext();
+                }
+                catch (MessageBusException ex)
+                {
+                    throw new MessageBusException($"Could not create {destination}: {ex.Message}", ex);
+                }
+            }
+
             return;
+        }
 
         string target = destination.Kind switch
         {
