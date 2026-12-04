@@ -167,12 +167,23 @@ Prove it with `OutboxTestsBase`: implement `AddOutbox`, `BeginAsync` (a unit of 
 
 ## Registration helpers
 
-Give apps a `Use*` extension on `FoundatioMessagingBuilder` or `FoundatioJobsBuilder` that calls `UseTransport(factory)` or `UseStore(factory)`, so the service provider creates and disposes your transport or store. In the factory:
+Give apps a `Use*` extension that calls `UseTransport(factory)` or `UseStore(factory)`, so the service provider creates and disposes your transport or store. A transport's extends `IMessagingTransportBuilder` generically, so it works both on `AddFoundatioMessaging`'s builder and inside `ForTopics`, and returns the builder it was called on; a store's extends `FoundatioJobsBuilder`:
+
+```csharp
+public static TBuilder UseMyBroker<TBuilder>(this TBuilder builder, string connectionString, MyBrokerOptions? options = null)
+    where TBuilder : IMessagingTransportBuilder
+{
+    builder.UseTransport(sp => new MyBrokerTransport((options ?? new MyBrokerOptions()) with { ConnectionString = connectionString }));
+    return builder;
+}
+```
+
+In the factory:
 
 - Fill a logger factory left unset from the service provider (`sp.GetService<ILoggerFactory>()`). Fill a clock left unset with `MessagingOptions.ResolveTimeProvider(sp)` for a transport, or `JobWorkerOptions.ResolveTimeProvider(sp)` for a store that keeps time in the process: they return the clock messaging or jobs run on, which apps and the test harness set to keep Foundatio on one clock while tests move the app's.
 - Use a client the app registered (a connection, an SDK client) when the options don't say how to connect, and leave it open on dispose; dispose only what you created.
-- Offer a `Use*(connectionString)` overload for the common case.
-- Only call `UseTransport(factory)` or `UseStore(factory)` and register services on `Services`. Apps call a transport's `Use*` inside `ForTopics(t => t.UseYours())` too, where every other builder call (`Configure`, `MapMessage`, handlers) throws; take settings as options of your transport instead.
+- Offer the overloads every in-repo provider has: `(connectionString, options = null)`, `(options)` with a `ConnectionString` on your options type, `(Func<IServiceProvider, TOptions>)`, and `(client, options = null)` when your SDK has a client apps own.
+- Only call `UseTransport(factory)` or `UseStore(factory)` and register services on `Services`; take settings as options of your transport.
 
 ## Experimental API {#experimental-api}
 

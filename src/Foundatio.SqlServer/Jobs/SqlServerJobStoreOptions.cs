@@ -4,6 +4,12 @@ namespace Foundatio.Jobs.Store;
 public sealed record SqlServerJobStoreOptions
 {
     /// <summary>
+    /// The SqlClient connection string, for <c>UseSqlServer(options)</c> and an options factory; ignored when a
+    /// connection string is passed to <c>UseSqlServer</c> or the constructor.
+    /// </summary>
+    public string? ConnectionString { get; init; }
+
+    /// <summary>
     /// The database schema the store's tables (<c>jobs</c> and <c>job_keys</c>) live in: letters, digits and
     /// underscores. Defaults to <c>foundatio</c>.
     /// </summary>

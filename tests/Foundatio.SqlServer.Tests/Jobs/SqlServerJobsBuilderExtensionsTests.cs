@@ -24,7 +24,7 @@ public class SqlServerJobsBuilderExtensionsTests(ITestOutputHelper output) : Tes
         services.AddSingleton<ILoggerFactory>(Log);
         services.AddSingleton(new AppSettings(connectionString));
         services.AddFoundatioJobs(j => j
-            .UseSqlServer(sp => sp.GetRequiredService<AppSettings>().ConnectionString)
+            .UseSqlServer(sp => new SqlServerJobStoreOptions { ConnectionString = sp.GetRequiredService<AppSettings>().ConnectionString })
             .AddJob<GreetJob>());
         var provider = services.BuildServiceProvider();
         var hostedServices = provider.GetServices<IHostedService>().ToList();
@@ -49,12 +49,14 @@ public class SqlServerJobsBuilderExtensionsTests(ITestOutputHelper output) : Tes
     public async Task UseSqlServer_WhenTheFactoryReturnsNoConnectionString_ThrowsWhenTheStoreIsCreated()
     {
         var services = new ServiceCollection();
-        services.AddFoundatioJobs(j => j.UseSqlServer(_ => ""));
+        services.AddFoundatioJobs(j => j.UseSqlServer(_ => new SqlServerJobStoreOptions()));
         await using var provider = services.BuildServiceProvider();
 
         var exception = Assert.Throws<InvalidOperationException>(() => provider.GetRequiredService<IJobStore>());
 
         Assert.Contains("UseSqlServer", exception.Message);
+        Assert.Contains("ConnectionString", exception.Message);
+        Assert.Throws<ArgumentException>(() => new ServiceCollection().AddFoundatioJobs(j => j.UseSqlServer(new SqlServerJobStoreOptions())));
     }
 
     private sealed record AppSettings(string ConnectionString);

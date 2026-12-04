@@ -138,11 +138,10 @@ public class MessagingRegistrationTests : TestWithLoggingBase
     }
 
     [Fact]
-    public void UseMessageConventions_InsideForTopics_Throws()
+    public void UseMessageConventions_WithoutAConfigureCallback_Throws()
     {
         var services = new ServiceCollection();
 
-        Assert.Throws<InvalidOperationException>(() => services.AddFoundatioMessaging(m => m.UseInMemory().ForTopics(t => t.UseInMemory().UseMessageConventions(c => c.Name = _ => "x"))));
         Assert.Throws<ArgumentNullException>(() => services.AddFoundatioMessaging(m => m.UseMessageConventions(null!)));
     }
 

@@ -7,6 +7,12 @@ namespace Foundatio.Messaging.Transport;
 public sealed record SqlServerMessageTransportOptions
 {
     /// <summary>
+    /// The SqlClient connection string, for <c>UseSqlServer(options)</c> and an options factory; ignored when a
+    /// connection string is passed to <c>UseSqlServer</c> or the constructor.
+    /// </summary>
+    public string? ConnectionString { get; init; }
+
+    /// <summary>
     /// The database schema the transport's tables (<c>messages</c>, <c>message_subscriptions</c> and
     /// <c>message_deduplication</c>) live in: letters, digits and underscores. Defaults to <c>foundatio</c>.
     /// </summary>

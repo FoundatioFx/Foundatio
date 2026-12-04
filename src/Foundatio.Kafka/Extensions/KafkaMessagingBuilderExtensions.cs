@@ -12,41 +12,44 @@ public static class KafkaMessagingBuilderExtensions
     /// Uses Kafka as the message transport, with the default options. The service provider creates and disposes the
     /// transport.
     /// </summary>
-    /// <param name="builder">The messaging builder.</param>
+    /// <param name="builder">The messaging builder, or the builder <c>ForTopics</c> passes.</param>
     /// <param name="bootstrapServers">The brokers to connect to, for example "localhost:9092".</param>
-    public static FoundatioMessagingBuilder UseKafka(this FoundatioMessagingBuilder builder, string bootstrapServers)
+    /// <param name="options">The transport's other options; <paramref name="bootstrapServers"/> replaces their BootstrapServers. Logger and clock are filled as for the options overload.</param>
+    public static TBuilder UseKafka<TBuilder>(this TBuilder builder, string bootstrapServers, KafkaMessageTransportOptions? options = null) where TBuilder : IMessagingTransportBuilder
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(bootstrapServers);
-        return builder.UseKafka(new KafkaMessageTransportOptions { BootstrapServers = bootstrapServers });
+        return builder.UseKafka(options is null ? new KafkaMessageTransportOptions { BootstrapServers = bootstrapServers } : options with { BootstrapServers = bootstrapServers });
     }
 
     /// <summary>Uses Kafka as the message transport. The service provider creates and disposes the transport.</summary>
-    /// <param name="builder">The messaging builder.</param>
+    /// <param name="builder">The messaging builder, or the builder <c>ForTopics</c> passes.</param>
     /// <param name="options">
     /// The transport's options. A <see cref="KafkaMessageTransportOptions.LoggerFactory"/> or
     /// <see cref="KafkaMessageTransportOptions.TimeProvider"/> left unset is taken from the service provider: the clock is <see cref="MessagingOptions.TimeProvider"/> when that is set.
     /// </param>
-    public static FoundatioMessagingBuilder UseKafka(this FoundatioMessagingBuilder builder, KafkaMessageTransportOptions options)
+    public static TBuilder UseKafka<TBuilder>(this TBuilder builder, KafkaMessageTransportOptions options) where TBuilder : IMessagingTransportBuilder
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(options);
-        return builder.UseTransport(sp => Create(sp, options));
+        builder.UseTransport(sp => Create(sp, options));
+        return builder;
     }
 
     /// <summary>
     /// Uses Kafka as the message transport, with options built from the service provider, for example from
     /// configuration. The service provider creates and disposes the transport.
     /// </summary>
-    /// <param name="builder">The messaging builder.</param>
+    /// <param name="builder">The messaging builder, or the builder <c>ForTopics</c> passes.</param>
     /// <param name="options">
     /// Builds the transport's options. A <see cref="KafkaMessageTransportOptions.LoggerFactory"/> or
     /// <see cref="KafkaMessageTransportOptions.TimeProvider"/> left unset is taken from the service provider: the clock is <see cref="MessagingOptions.TimeProvider"/> when that is set.
     /// </param>
-    public static FoundatioMessagingBuilder UseKafka(this FoundatioMessagingBuilder builder, Func<IServiceProvider, KafkaMessageTransportOptions> options)
+    public static TBuilder UseKafka<TBuilder>(this TBuilder builder, Func<IServiceProvider, KafkaMessageTransportOptions> options) where TBuilder : IMessagingTransportBuilder
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(options);
-        return builder.UseTransport(sp => Create(sp, options(sp)));
+        builder.UseTransport(sp => Create(sp, options(sp)));
+        return builder;
     }
 
     private static KafkaMessageTransport Create(IServiceProvider services, KafkaMessageTransportOptions? options)

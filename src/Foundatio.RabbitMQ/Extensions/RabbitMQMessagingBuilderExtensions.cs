@@ -13,12 +13,13 @@ public static class RabbitMQMessagingBuilderExtensions
     /// Uses RabbitMQ as the message transport, connecting to <paramref name="connectionString"/> with the default
     /// options. The service provider creates and disposes the transport and its connections.
     /// </summary>
-    /// <param name="builder">The messaging builder.</param>
+    /// <param name="builder">The messaging builder, or the builder <c>ForTopics</c> passes.</param>
     /// <param name="connectionString">An <c>amqp://</c> or <c>amqps://</c> URI, for example "amqp://guest:guest@localhost:5672".</param>
-    public static FoundatioMessagingBuilder UseRabbitMQ(this FoundatioMessagingBuilder builder, string connectionString)
+    /// <param name="options">The transport's other options; <paramref name="connectionString"/> replaces their ConnectionString. Logger and clock are filled as for the options overload.</param>
+    public static TBuilder UseRabbitMQ<TBuilder>(this TBuilder builder, string connectionString, RabbitMQMessageTransportOptions? options = null) where TBuilder : IMessagingTransportBuilder
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        return builder.UseRabbitMQ(new RabbitMQMessageTransportOptions { ConnectionString = connectionString });
+        return builder.UseRabbitMQ((options ?? new RabbitMQMessageTransportOptions()) with { ConnectionString = connectionString });
     }
 
     /// <summary>
@@ -27,16 +28,17 @@ public static class RabbitMQMessagingBuilderExtensions
     /// service collection (for example by Aspire's RabbitMQ client integration), which stays the app's. The service
     /// provider creates and disposes the transport.
     /// </summary>
-    /// <param name="builder">The messaging builder.</param>
+    /// <param name="builder">The messaging builder, or the builder <c>ForTopics</c> passes.</param>
     /// <param name="options">
     /// The transport's options. A <see cref="RabbitMQMessageTransportOptions.LoggerFactory"/> or
     /// <see cref="RabbitMQMessageTransportOptions.TimeProvider"/> left unset is taken from the service provider: the clock is <see cref="MessagingOptions.TimeProvider"/> when that is set.
     /// </param>
     /// <exception cref="InvalidOperationException">There is no connection string and no <see cref="IConnection"/> is registered when the transport is created.</exception>
-    public static FoundatioMessagingBuilder UseRabbitMQ(this FoundatioMessagingBuilder builder, RabbitMQMessageTransportOptions? options = null)
+    public static TBuilder UseRabbitMQ<TBuilder>(this TBuilder builder, RabbitMQMessageTransportOptions? options = null) where TBuilder : IMessagingTransportBuilder
     {
         ArgumentNullException.ThrowIfNull(builder);
-        return builder.UseTransport(sp => Create(sp, null, options ?? new RabbitMQMessageTransportOptions()));
+        builder.UseTransport(sp => Create(sp, null, options ?? new RabbitMQMessageTransportOptions()));
+        return builder;
     }
 
     /// <summary>
@@ -45,24 +47,25 @@ public static class RabbitMQMessagingBuilderExtensions
     /// connections; without one, it uses the <see cref="IConnection"/> registered in the service collection, which
     /// stays the app's. The service provider creates and disposes the transport.
     /// </summary>
-    /// <param name="builder">The messaging builder.</param>
+    /// <param name="builder">The messaging builder, or the builder <c>ForTopics</c> passes.</param>
     /// <param name="options">
     /// Builds the transport's options. A <see cref="RabbitMQMessageTransportOptions.LoggerFactory"/> or
     /// <see cref="RabbitMQMessageTransportOptions.TimeProvider"/> left unset is taken from the service provider: the clock is <see cref="MessagingOptions.TimeProvider"/> when that is set.
     /// </param>
     /// <exception cref="InvalidOperationException">There is no connection string and no <see cref="IConnection"/> is registered when the transport is created.</exception>
-    public static FoundatioMessagingBuilder UseRabbitMQ(this FoundatioMessagingBuilder builder, Func<IServiceProvider, RabbitMQMessageTransportOptions> options)
+    public static TBuilder UseRabbitMQ<TBuilder>(this TBuilder builder, Func<IServiceProvider, RabbitMQMessageTransportOptions> options) where TBuilder : IMessagingTransportBuilder
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(options);
-        return builder.UseTransport(sp => Create(sp, null, options(sp)));
+        builder.UseTransport(sp => Create(sp, null, options(sp)));
+        return builder;
     }
 
     /// <summary>
     /// Uses RabbitMQ as the message transport, on <paramref name="connection"/>. The service provider creates and
     /// disposes the transport; the connection stays yours.
     /// </summary>
-    /// <param name="builder">The messaging builder.</param>
+    /// <param name="builder">The messaging builder, or the builder <c>ForTopics</c> passes.</param>
     /// <param name="connection">The connection to publish and receive on.</param>
     /// <param name="options">
     /// The transport's options; its <see cref="RabbitMQMessageTransportOptions.ConnectionString"/> is only used for the
@@ -70,11 +73,12 @@ public static class RabbitMQMessagingBuilderExtensions
     /// <see cref="RabbitMQMessageTransportOptions.LoggerFactory"/> or <see cref="RabbitMQMessageTransportOptions.TimeProvider"/>
     /// left unset is taken from the service provider: the clock is <see cref="MessagingOptions.TimeProvider"/> when that is set.
     /// </param>
-    public static FoundatioMessagingBuilder UseRabbitMQ(this FoundatioMessagingBuilder builder, IConnection connection, RabbitMQMessageTransportOptions? options = null)
+    public static TBuilder UseRabbitMQ<TBuilder>(this TBuilder builder, IConnection connection, RabbitMQMessageTransportOptions? options = null) where TBuilder : IMessagingTransportBuilder
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(connection);
-        return builder.UseTransport(sp => Create(sp, connection, options ?? new RabbitMQMessageTransportOptions()));
+        builder.UseTransport(sp => Create(sp, connection, options ?? new RabbitMQMessageTransportOptions()));
+        return builder;
     }
 
     private static RabbitMQMessageTransport Create(IServiceProvider services, IConnection? connection, RabbitMQMessageTransportOptions? options)

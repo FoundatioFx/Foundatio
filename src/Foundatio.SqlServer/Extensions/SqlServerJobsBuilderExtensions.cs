@@ -13,7 +13,7 @@ public static class SqlServerJobsBuilderExtensions
     /// </summary>
     /// <param name="builder">The jobs builder.</param>
     /// <param name="connectionString">The SqlClient connection string, for example "Server=.;Database=app;Integrated Security=true;TrustServerCertificate=true".</param>
-    /// <param name="options">The store's options.</param>
+    /// <param name="options">The store's options; <paramref name="connectionString"/> replaces their connection string.</param>
     public static FoundatioJobsBuilder UseSqlServer(this FoundatioJobsBuilder builder, string connectionString, SqlServerJobStoreOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -22,26 +22,45 @@ public static class SqlServerJobsBuilderExtensions
     }
 
     /// <summary>
-    /// Stores jobs in SQL Server, with the connection string read from the service provider when the store is created,
-    /// for example <c>sp =&gt; sp.GetRequiredService&lt;IConfiguration&gt;().GetConnectionString("App")!</c>.
+    /// Stores jobs in the SQL Server database <see cref="SqlServerJobStoreOptions.ConnectionString"/> names; see
+    /// <see cref="UseSqlServer(FoundatioJobsBuilder, string, SqlServerJobStoreOptions?)"/>.
     /// </summary>
     /// <param name="builder">The jobs builder.</param>
-    /// <param name="connectionString">Returns the SqlClient connection string.</param>
-    /// <param name="options">The store's options.</param>
-    /// <exception cref="InvalidOperationException"><paramref name="connectionString"/> returns null or an empty string when the store is created.</exception>
-    public static FoundatioJobsBuilder UseSqlServer(this FoundatioJobsBuilder builder, Func<IServiceProvider, string> connectionString, SqlServerJobStoreOptions? options = null)
+    /// <param name="options">The store's options, with its connection string.</param>
+    /// <exception cref="ArgumentException"><paramref name="options"/> has no connection string.</exception>
+    public static FoundatioJobsBuilder UseSqlServer(this FoundatioJobsBuilder builder, SqlServerJobStoreOptions options)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        ArgumentNullException.ThrowIfNull(connectionString);
-        return builder.UseStore(sp => new SqlServerJobStore(Resolve(connectionString, sp), options));
+        ArgumentNullException.ThrowIfNull(options);
+        if (String.IsNullOrWhiteSpace(options.ConnectionString))
+            throw new ArgumentException("Set ConnectionString in the options, or pass the connection string to UseSqlServer(connectionString, options).", nameof(options));
+
+        return builder.UseStore(_ => new SqlServerJobStore(options.ConnectionString, options));
     }
 
-    internal static string Resolve(Func<IServiceProvider, string> connectionString, IServiceProvider services)
+    /// <summary>
+    /// Stores jobs in SQL Server, with options built from the service provider when the store is created, for example
+    /// <c>sp =&gt; new SqlServerJobStoreOptions { ConnectionString = sp.GetRequiredService&lt;IConfiguration&gt;().GetConnectionString("App") }</c>.
+    /// </summary>
+    /// <param name="builder">The jobs builder.</param>
+    /// <param name="options">Builds the store's options, with its connection string.</param>
+    /// <exception cref="InvalidOperationException"><paramref name="options"/> returns null, or options without a connection string, when the store is created.</exception>
+    public static FoundatioJobsBuilder UseSqlServer(this FoundatioJobsBuilder builder, Func<IServiceProvider, SqlServerJobStoreOptions> options)
     {
-        string value = connectionString(services);
-        if (String.IsNullOrWhiteSpace(value))
-            throw new InvalidOperationException("The connection string factory passed to UseSqlServer returned an empty connection string.");
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(options);
+        return builder.UseStore(sp =>
+        {
+            var created = options(sp) ?? throw new InvalidOperationException("The options factory passed to UseSqlServer returned null.");
+            return new SqlServerJobStore(RequireConnectionString(created.ConnectionString), created);
+        });
+    }
 
-        return value;
+    internal static string RequireConnectionString(string? connectionString)
+    {
+        if (String.IsNullOrWhiteSpace(connectionString))
+            throw new InvalidOperationException("The options factory passed to UseSqlServer returned options without a ConnectionString.");
+
+        return connectionString;
     }
 }

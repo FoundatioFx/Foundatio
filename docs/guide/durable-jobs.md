@@ -86,9 +86,12 @@ builder.Services.AddFoundatioJobs(j => j
     .UseSqlServer(builder.Configuration.GetConnectionString("App")!)
     .AddJob<GenerateReportJob>());
 
-// Or read the connection string when the store is created, and keep the tables in a schema of your choice
-j.UseSqlServer(sp => sp.GetRequiredService<IConfiguration>().GetConnectionString("App")!,
-    new SqlServerJobStoreOptions { Schema = "jobs" });
+// Or build the options, connection string included, when the store is created, and keep the tables in a schema of your choice
+j.UseSqlServer(sp => new SqlServerJobStoreOptions
+{
+    ConnectionString = sp.GetRequiredService<IConfiguration>().GetConnectionString("App"),
+    Schema = "jobs"
+});
 ```
 
 - Jobs are rows of a `jobs` table (plus `job_keys` for held concurrency keys) in the `foundatio` schema. The store creates them on first use, which needs permission to create tables. To create them in your migrations instead, set `CreateSchema = false` and run `SqlServerJobStore.GetSchemaScript(options)`, for example `migrationBuilder.Sql(SqlServerJobStore.GetSchemaScript())` in an EF Core migration. Every process that enqueues or runs the same jobs must use the same database and `Schema`.

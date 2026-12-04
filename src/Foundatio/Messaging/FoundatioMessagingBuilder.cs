@@ -14,17 +14,14 @@ using Microsoft.Extensions.Logging;
 namespace Foundatio.Messaging;
 
 /// <summary>Configures Foundatio messaging. Every call to <c>AddFoundatioMessaging</c> adds to the same configuration.</summary>
-public sealed class FoundatioMessagingBuilder
+public sealed class FoundatioMessagingBuilder : IMessagingTransportBuilder
 {
     private readonly MessagingRegistrations _registrations;
-    private readonly bool _forTopics;
-    private bool _transportChosen;
 
-    internal FoundatioMessagingBuilder(IServiceCollection services, MessagingRegistrations registrations, bool forTopics = false)
+    internal FoundatioMessagingBuilder(IServiceCollection services, MessagingRegistrations registrations)
     {
         Services = services;
         _registrations = registrations;
-        _forTopics = forTopics;
     }
 
     /// <summary>The service collection being configured, for provider extensions that register their own services.</summary>
@@ -41,16 +38,8 @@ public sealed class FoundatioMessagingBuilder
     public FoundatioMessagingBuilder UseTransport(IMessageTransport transport)
     {
         ArgumentNullException.ThrowIfNull(transport);
-        _transportChosen = true;
         if (TestHarnessRegistration.IsRegistered(Services))
             return this;
-
-        if (_forTopics)
-        {
-            Services.RemoveAll<TopicTransportRegistration>();
-            Services.AddSingleton(new TopicTransportRegistration(transport));
-            return this;
-        }
 
         Services.RemoveAll<IMessageTransport>();
         Services.AddSingleton(transport);
@@ -62,27 +51,25 @@ public sealed class FoundatioMessagingBuilder
     public FoundatioMessagingBuilder UseTransport(Func<IServiceProvider, IMessageTransport> factory)
     {
         ArgumentNullException.ThrowIfNull(factory);
-        _transportChosen = true;
         if (TestHarnessRegistration.IsRegistered(Services))
             return this;
-
-        if (_forTopics)
-        {
-            // Created by the service provider, so the provider disposes it, and with it the transport.
-            Services.ReplaceSingleton(sp => new TopicTransportRegistration(factory(sp), sp.GetService<ILoggerFactory>()?.CreateLogger<TopicTransportRegistration>()));
-            return this;
-        }
 
         Services.ReplaceSingleton(factory);
         return this;
     }
+
+    IMessagingTransportBuilder IMessagingTransportBuilder.UseInMemory() => UseInMemory();
+
+    IMessagingTransportBuilder IMessagingTransportBuilder.UseTransport(IMessageTransport transport) => UseTransport(transport);
+
+    IMessagingTransportBuilder IMessagingTransportBuilder.UseTransport(Func<IServiceProvider, IMessageTransport> factory) => UseTransport(factory);
 
     /// <summary>
     /// Puts topics on a transport of their own: every publish, every subscriber (service and instance scope), their
     /// dead letters, and the legacy <see cref="IMessageBus"/> of <see cref="AddLegacyMessageBus"/>. Queues (sends,
     /// consumers, their dead letters and delays) stay on the transport this builder uses. Choose the topics' transport
     /// inside <paramref name="configure"/> with the same calls, for example <c>UseRedis()</c>; handlers and settings
-    /// belong outside it.
+    /// belong outside it, which <paramref name="configure"/>'s <see cref="IMessagingTransportBuilder"/> doesn't offer.
     /// </summary>
     /// <remarks>
     /// For example, queues on Azure Storage Queues, which are durable and cheap but poll, and events on Redis, which
@@ -100,15 +87,13 @@ public sealed class FoundatioMessagingBuilder
     /// </code>
     /// </example>
     /// <exception cref="ArgumentException"><paramref name="configure"/> chose no transport.</exception>
-    /// <exception cref="InvalidOperationException"><paramref name="configure"/> registered a handler or changed a setting, which belong outside it.</exception>
-    public FoundatioMessagingBuilder ForTopics(Action<FoundatioMessagingBuilder> configure)
+    public FoundatioMessagingBuilder ForTopics(Action<IMessagingTransportBuilder> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
-        ThrowIfForTopics();
 
-        var topics = new FoundatioMessagingBuilder(Services, _registrations, forTopics: true);
+        var topics = new TopicTransportBuilder(Services);
         configure(topics);
-        if (!topics._transportChosen)
+        if (!topics.TransportChosen)
             throw new ArgumentException("Choose the topics' transport inside ForTopics, for example ForTopics(t => t.UseRedis()).", nameof(configure));
 
         return this;
@@ -120,7 +105,6 @@ public sealed class FoundatioMessagingBuilder
     /// </summary>
     public FoundatioMessagingBuilder UseServiceName(string serviceName)
     {
-        ThrowIfForTopics();
         MessageTypeRegistry.ValidateName(serviceName, nameof(serviceName));
         return Configure(o => o.ServiceName = serviceName);
     }
@@ -141,7 +125,6 @@ public sealed class FoundatioMessagingBuilder
     /// </example>
     public FoundatioMessagingBuilder DecorateClient(Func<IMessageClient, IMessageClient> decorate)
     {
-        ThrowIfForTopics();
         ArgumentNullException.ThrowIfNull(decorate);
         _registrations.ClientDecorators.Add((_, inner) => decorate(inner) ?? throw new InvalidOperationException("A DecorateClient callback returned null."));
         return this;
@@ -154,7 +137,6 @@ public sealed class FoundatioMessagingBuilder
     /// </summary>
     public FoundatioMessagingBuilder DecorateClient<TDecorator>() where TDecorator : class, IMessageClient
     {
-        ThrowIfForTopics();
         _registrations.ClientDecorators.Add((services, inner) => ActivatorUtilities.CreateInstance<TDecorator>(services, inner));
         return this;
     }
@@ -175,7 +157,6 @@ public sealed class FoundatioMessagingBuilder
     /// </example>
     public FoundatioMessagingBuilder UseMiddleware<TMiddleware>() where TMiddleware : class, IMessageMiddleware
     {
-        ThrowIfForTopics();
         Services.TryAddScoped<TMiddleware>();
         _registrations.Middleware.Add(static services => ActivatorUtilities.GetServiceOrCreateInstance<TMiddleware>(services));
         return this;
@@ -196,7 +177,6 @@ public sealed class FoundatioMessagingBuilder
     /// </example>
     public FoundatioMessagingBuilder UseMiddleware(Func<object, IMessageContext, Func<Task>, CancellationToken, Task> middleware)
     {
-        ThrowIfForTopics();
         ArgumentNullException.ThrowIfNull(middleware);
         var instance = new DelegateMessageMiddleware(middleware);
         _registrations.Middleware.Add(_ => instance);
@@ -262,7 +242,6 @@ public sealed class FoundatioMessagingBuilder
     /// </summary>
     public FoundatioMessagingBuilder Configure(Action<MessagingOptions> configure)
     {
-        ThrowIfForTopics();
         ArgumentNullException.ThrowIfNull(configure);
         Services.Configure(configure);
         return this;
@@ -292,7 +271,6 @@ public sealed class FoundatioMessagingBuilder
     /// </example>
     public FoundatioMessagingBuilder AddBacklogMetrics(Action<BacklogMetricsOptions>? configure = null)
     {
-        ThrowIfForTopics();
         Services.AddOptions<BacklogMetricsOptions>();
         if (configure is not null)
             Services.Configure(configure);
@@ -318,7 +296,6 @@ public sealed class FoundatioMessagingBuilder
     /// <exception cref="InvalidOperationException">An outbox was already added.</exception>
     public FoundatioMessagingBuilder UseOutbox(Func<IServiceProvider, IOutboxStore> store, Action<OutboxOptions>? configure = null)
     {
-        ThrowIfForTopics();
         ArgumentNullException.ThrowIfNull(store);
         if (Services.Any(d => d.ServiceType == typeof(OutboxDispatcher)))
             throw new InvalidOperationException("An outbox was already added; an app has one outbox.");
@@ -362,7 +339,6 @@ public sealed class FoundatioMessagingBuilder
     /// </remarks>
     public FoundatioMessagingBuilder AddLegacyMessageBus(Action<LegacyMessageBusOptions>? configure = null)
     {
-        ThrowIfForTopics();
         Services.ReplaceSingleton<IMessageBus>(sp =>
         {
             var options = new LegacyMessageBusOptions();
@@ -392,7 +368,6 @@ public sealed class FoundatioMessagingBuilder
     /// </example>
     public FoundatioMessagingBuilder UseMessageConventions(Action<MessageConventions> configure)
     {
-        ThrowIfForTopics();
         ArgumentNullException.ThrowIfNull(configure);
         configure(_registrations.Conventions ??= new MessageConventions());
         return this;
@@ -412,7 +387,6 @@ public sealed class FoundatioMessagingBuilder
     /// <exception cref="ArgumentException"><paramref name="messageType"/> is a value type or an open generic type, or a name is not valid.</exception>
     public FoundatioMessagingBuilder MapMessage(Type messageType, string name, string? queue = null, string? topic = null, MessageKind kind = MessageKind.Unspecified)
     {
-        ThrowIfForTopics();
         ValidateMessageType(messageType);
         MessageTypeRegistry.ValidateName(name, nameof(name));
         if (!Enum.IsDefined(kind))
@@ -459,7 +433,6 @@ public sealed class FoundatioMessagingBuilder
     /// <exception cref="ArgumentException"><paramref name="messageType"/> is a value type or an open generic type, or <paramref name="subscription"/> is not a valid name.</exception>
     public FoundatioMessagingBuilder ProvisionSubscription(Type messageType, string subscription)
     {
-        ThrowIfForTopics();
         ValidateMessageType(messageType);
         MessageTypeRegistry.ValidateName(subscription, nameof(subscription));
         var entry = (messageType, MessageTypeRegistry.NormalizeName(subscription));
@@ -628,7 +601,6 @@ public sealed class FoundatioMessagingBuilder
     /// </example>
     public FoundatioMessagingBuilder RunHandlersWhere(Func<IServiceProvider, MessageHandlerInfo, bool> predicate)
     {
-        ThrowIfForTopics();
         ArgumentNullException.ThrowIfNull(predicate);
         _registrations.HandlerFilters.Add(predicate);
         return this;
@@ -641,7 +613,6 @@ public sealed class FoundatioMessagingBuilder
     /// </param>
     private FoundatioMessagingBuilder AddHandlers(System.Collections.Generic.IReadOnlyList<MessageHandlerRegistration> registrations, Type? handlerType = null)
     {
-        ThrowIfForTopics();
         if (handlerType is not null)
             Services.TryAddScoped(handlerType);
 
@@ -668,15 +639,6 @@ public sealed class FoundatioMessagingBuilder
         ArgumentNullException.ThrowIfNull(handlerType);
         if (!handlerType.IsClass || handlerType.ContainsGenericParameters)
             throw new ArgumentException($"{handlerType.FullName ?? handlerType.Name} must be a class with no open generic parameters.", nameof(handlerType));
-    }
-
-    private void ThrowIfForTopics()
-    {
-        if (_forTopics)
-        {
-            throw new InvalidOperationException("Inside ForTopics, only choose the topics' transport, for example ForTopics(t => t.UseRedis()). "
-                + "Register handlers, map messages and change settings on the builder outside it.");
-        }
     }
 
     internal static HandlerOptions ValidateConsumer(HandlerOptions? options)

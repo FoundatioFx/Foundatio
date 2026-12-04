@@ -277,30 +277,20 @@ public class TopicTransportTests : TestWithLoggingBase
     }
 
     [Fact]
-    public void ForTopics_WithHandlersOrSettingsInside_Throws()
+    public void ForTopics_OffersOnlyTransportSelection()
     {
-        var services = new ServiceCollection();
-        Action<FoundatioMessagingBuilder>[] calls =
-        [
-            t => t.AddConsumer<PlaceOrder>((_, _, _) => Task.CompletedTask),
-            t => t.AddSubscriber<OrderPlaced>((_, _, _) => Task.CompletedTask),
-            t => t.MapMessage<OrderPlaced>("split.other"),
-            t => t.UseServiceName("other"),
-            t => t.Configure(_ => { }),
-            t => t.AddLegacyMessageBus(),
-            t => t.DecorateClient(inner => inner),
-            t => t.ForTopics(x => x.UseInMemory())
-        ];
+        // Arrange
+        var parameter = typeof(FoundatioMessagingBuilder).GetMethod(nameof(FoundatioMessagingBuilder.ForTopics))!.GetParameters().Single().ParameterType;
+        IMessagingTransportBuilder? inside = null;
 
-        foreach (var call in calls)
-        {
-            var error = Assert.Throws<InvalidOperationException>(() => services.AddFoundatioMessaging(m => m.UseInMemory().ForTopics(t =>
-            {
-                t.UseInMemory();
-                call(t);
-            })));
-            Assert.Contains("ForTopics", error.Message);
-        }
+        // Act
+        new ServiceCollection().AddFoundatioMessaging(m => m.UseInMemory().ForTopics(t => inside = t.UseInMemory()));
+
+        // Assert
+        Assert.Equal(typeof(Action<IMessagingTransportBuilder>), parameter);
+        Assert.NotNull(inside);
+        Assert.IsNotType<FoundatioMessagingBuilder>(inside);
+        Assert.Equal(["get_Services", "UseInMemory", "UseTransport", "UseTransport"], typeof(IMessagingTransportBuilder).GetMethods().Select(m => m.Name).Order());
     }
 
     [Fact]
@@ -310,6 +300,21 @@ public class TopicTransportTests : TestWithLoggingBase
 
         Assert.Contains("UseRedis()", error.Message);
         Assert.DoesNotContain("UseInMemory()", error.Message);
+    }
+
+    [Fact]
+    public void Resolve_WithOnlyATopicsTransport_ThrowsListingEveryProvider()
+    {
+        var services = new ServiceCollection();
+        services.AddFoundatioMessaging(m => m.ForTopics(t => t.UseInMemory()));
+        using var provider = services.BuildServiceProvider();
+
+        var error = Assert.Throws<InvalidOperationException>(() => provider.GetRequiredService<IMessageClient>());
+
+        Assert.Contains("No message transport is configured", error.Message);
+        Assert.Contains("UseSqlServer() ", error.Message);
+        Assert.Contains("Foundatio.SqlServer", error.Message);
+        Assert.Contains("ForTopics chooses only the topics' transport", error.Message);
     }
 
     [Fact]

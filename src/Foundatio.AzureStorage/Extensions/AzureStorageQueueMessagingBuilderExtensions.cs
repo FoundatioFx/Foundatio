@@ -10,39 +10,42 @@ namespace Microsoft.Extensions.DependencyInjection;
 public static class AzureStorageQueueMessagingBuilderExtensions
 {
     /// <summary>Uses Azure Storage Queues through the storage account's connection string, for example <c>UseDevelopmentStorage=true</c> for Azurite.</summary>
-    public static FoundatioMessagingBuilder UseAzureStorageQueues(this FoundatioMessagingBuilder builder, string connectionString)
+    public static TBuilder UseAzureStorageQueues<TBuilder>(this TBuilder builder, string connectionString, AzureStorageQueueMessageTransportOptions? options = null) where TBuilder : IMessagingTransportBuilder
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        return builder.UseAzureStorageQueues(new AzureStorageQueueMessageTransportOptions { ConnectionString = connectionString });
+        return builder.UseAzureStorageQueues((options ?? new AzureStorageQueueMessageTransportOptions()) with { ConnectionString = connectionString });
     }
 
     /// <summary>
     /// Uses Azure Storage Queues with <paramref name="options"/>. Without a connection string or service URI in them,
     /// uses the <see cref="QueueServiceClient"/> registered in the service collection.
     /// </summary>
-    public static FoundatioMessagingBuilder UseAzureStorageQueues(this FoundatioMessagingBuilder builder, AzureStorageQueueMessageTransportOptions? options = null)
+    public static TBuilder UseAzureStorageQueues<TBuilder>(this TBuilder builder, AzureStorageQueueMessageTransportOptions? options = null) where TBuilder : IMessagingTransportBuilder
     {
         ArgumentNullException.ThrowIfNull(builder);
-        return builder.UseTransport(sp => Create(sp, options ?? new AzureStorageQueueMessageTransportOptions()));
+        builder.UseTransport(sp => Create(sp, options ?? new AzureStorageQueueMessageTransportOptions()));
+        return builder;
     }
 
     /// <summary>Uses Azure Storage Queues with options built from the service provider, for example from configuration.</summary>
-    public static FoundatioMessagingBuilder UseAzureStorageQueues(this FoundatioMessagingBuilder builder, Func<IServiceProvider, AzureStorageQueueMessageTransportOptions> options)
+    public static TBuilder UseAzureStorageQueues<TBuilder>(this TBuilder builder, Func<IServiceProvider, AzureStorageQueueMessageTransportOptions> options) where TBuilder : IMessagingTransportBuilder
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(options);
-        return builder.UseTransport(sp => Create(sp, options(sp)));
+        builder.UseTransport(sp => Create(sp, options(sp)));
+        return builder;
     }
 
     /// <summary>
     /// Uses Azure Storage Queues through <paramref name="service"/>, which the app owns. Its clients must not
     /// base64-encode messages (<see cref="QueueMessageEncoding.None"/>, the default).
     /// </summary>
-    public static FoundatioMessagingBuilder UseAzureStorageQueues(this FoundatioMessagingBuilder builder, QueueServiceClient service, AzureStorageQueueMessageTransportOptions? options = null)
+    public static TBuilder UseAzureStorageQueues<TBuilder>(this TBuilder builder, QueueServiceClient service, AzureStorageQueueMessageTransportOptions? options = null) where TBuilder : IMessagingTransportBuilder
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(service);
-        return builder.UseTransport(sp => new AzureStorageQueueMessageTransport(service, WithServices(sp, options ?? new AzureStorageQueueMessageTransportOptions())));
+        builder.UseTransport(sp => new AzureStorageQueueMessageTransport(service, WithServices(sp, options ?? new AzureStorageQueueMessageTransportOptions())));
+        return builder;
     }
 
     private static AzureStorageQueueMessageTransport Create(IServiceProvider services, AzureStorageQueueMessageTransportOptions? options)

@@ -6,6 +6,15 @@ namespace Foundatio.Messaging.Transport;
 /// <summary>Settings for <see cref="RedisMessageTransport"/>.</summary>
 public sealed record RedisMessageTransportOptions
 {
+    /// <summary>
+    /// The StackExchange.Redis configuration string to connect with, for example "localhost:6379", when the transport
+    /// is registered with <c>UseRedis(options)</c> or an options factory. Each service provider connects once per
+    /// string, shared with jobs and other <c>UseRedis</c> calls given the same one, and disposes the connection. Null
+    /// uses the <see cref="StackExchange.Redis.IConnectionMultiplexer"/> registered in the service collection; ignored
+    /// when a connection or connection string is passed to <c>UseRedis</c> itself.
+    /// </summary>
+    public string? ConnectionString { get; init; }
+
     /// <summary>Prepended to every key. Each source's keys share a hash tag, so a source lives on one cluster slot.</summary>
     public string Prefix { get; init; } = "foundatio:messaging";
 

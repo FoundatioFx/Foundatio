@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Linq;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 
@@ -38,6 +40,35 @@ internal static class RedisConnectionRegistration
     }
 
     /// <summary>
+    /// Registers what <see cref="Resolve"/> needs to connect with a connection string from a transport's or store's
+    /// options. Call it from every <c>UseRedis</c> overload whose options may carry one.
+    /// </summary>
+    public static void AddConnections(IServiceCollection services) => services.TryAddSingleton<Connections>();
+
+    /// <summary>
+    /// The connection for <paramref name="connectionString"/>, made once per service provider (or the registered one,
+    /// when an earlier <c>UseRedis(connectionString)</c> registered it for the same string), or the
+    /// <see cref="IConnectionMultiplexer"/> registered in the service collection when it is null.
+    /// </summary>
+    /// <param name="services">The service provider.</param>
+    /// <param name="connectionString">The options' connection string, or null.</param>
+    /// <param name="builderName">"AddFoundatioMessaging" or "AddFoundatioJobs", for the error message.</param>
+    public static IConnectionMultiplexer Resolve(IServiceProvider services, string? connectionString, string builderName)
+    {
+        if (String.IsNullOrWhiteSpace(connectionString))
+        {
+            return services.GetService<IConnectionMultiplexer>()
+                ?? throw new InvalidOperationException($"UseRedis() inside {builderName} needs an IConnectionMultiplexer, or a ConnectionString in its options. Register one, for example "
+                    + "services.AddSingleton<IConnectionMultiplexer>(ConnectionMultiplexer.Connect(\"localhost\")), or pass one, or a connection string, to UseRedis.");
+        }
+
+        if (services.GetService<Registered>() is { } registered && String.Equals(registered.ConnectionString, connectionString, StringComparison.Ordinal))
+            return services.GetRequiredService<IConnectionMultiplexer>();
+
+        return services.GetRequiredService<Connections>().Get(connectionString, services.GetService<ILoggerFactory>());
+    }
+
+    /// <summary>
     /// Connects without failing when Redis is down at startup (it reconnects in the background), unless the connection
     /// string sets <c>abortConnect</c>. The connection logs only its warnings and errors: StackExchange.Redis logs about
     /// a hundred Information lines for each connect and disconnect, including a <c>SocketClosed</c> exception for each
@@ -73,6 +104,24 @@ internal static class RedisConnectionRegistration
             {
                 if (IsEnabled(logLevel))
                     inner.Log(logLevel, eventId, state, exception, formatter);
+            }
+        }
+    }
+
+    /// <summary>The connections made for options' connection strings, one per string, disposed with the service provider.</summary>
+    private sealed class Connections : IDisposable
+    {
+        private readonly ConcurrentDictionary<string, Lazy<ConnectionMultiplexer>> _connections = new(StringComparer.Ordinal);
+
+        public IConnectionMultiplexer Get(string connectionString, ILoggerFactory? loggerFactory)
+            => _connections.GetOrAdd(connectionString, cs => new Lazy<ConnectionMultiplexer>(() => Connect(cs, loggerFactory))).Value;
+
+        public void Dispose()
+        {
+            foreach (var connection in _connections.Values)
+            {
+                if (connection.IsValueCreated)
+                    connection.Value.Dispose();
             }
         }
     }

@@ -85,7 +85,7 @@ public static class MessagingServiceCollectionExtensions
 
         var transport = services.GetService<TestHarnessRegistration>()?.Transport
             ?? services.GetService<IMessageTransport>()
-            ?? throw new InvalidOperationException("No message transport is configured. Inside AddFoundatioMessaging, call UseInMemory(), a provider's UseRedis(), UseSqs(), UseKafka(), UseAzureServiceBus(), UseAzureStorageQueues() or UseRabbitMQ() (from Foundatio.Redis, Foundatio.AWS, Foundatio.Kafka, Foundatio.AzureServiceBus, Foundatio.AzureStorage or Foundatio.RabbitMQ), or UseTransport(). "
+            ?? throw new InvalidOperationException("No message transport is configured. Inside AddFoundatioMessaging, call UseInMemory(), a provider's UseRedis(), UseSqs(), UseKafka(), UseAzureServiceBus(), UseAzureStorageQueues(), UseRabbitMQ() or UseSqlServer() (from Foundatio.Redis, Foundatio.AWS, Foundatio.Kafka, Foundatio.AzureServiceBus, Foundatio.AzureStorage, Foundatio.RabbitMQ or Foundatio.SqlServer), or UseTransport(). "
                 + "ForTopics chooses only the topics' transport; queues need one too.");
         var topicTransport = services.GetService<TopicTransportRegistration>()?.Transport;
 

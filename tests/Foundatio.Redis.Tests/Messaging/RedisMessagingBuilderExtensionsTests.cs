@@ -130,6 +130,45 @@ public class RedisMessagingBuilderExtensionsTests(ITestOutputHelper output) : Te
     }
 
     [Fact]
+    public async Task UseRedis_WithAConnectionStringInOptionsFromServices_ConnectsAndDeliversWithoutARegisteredConnection()
+    {
+        // Arrange
+        string? connectionString = Configuration.GetConnectionString("RedisConnectionString");
+        Assert.SkipWhen(String.IsNullOrEmpty(connectionString), "RedisConnectionString is not configured.");
+        string prefix = $"foundatio-tests:helpers-{Guid.NewGuid():N}";
+        var received = new TaskCompletionSource<Ping>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(Log);
+        services.AddSingleton(new RedisSettings(connectionString));
+        services.AddFoundatioMessaging(m => m
+            .UseRedis(sp => new RedisMessageTransportOptions { ConnectionString = sp.GetRequiredService<RedisSettings>().ConnectionString, Prefix = prefix })
+            .UseServiceName("helpers")
+            .AddConsumer<Ping>((ping, _, _) =>
+            {
+                received.TrySetResult(ping);
+                return Task.CompletedTask;
+            }));
+        services.AddFoundatioJobs(j => j.UseRedis(new RedisJobStoreOptions { ConnectionString = connectionString, Prefix = prefix }));
+        var provider = services.BuildServiceProvider();
+        var hostedServices = provider.GetServices<IHostedService>().ToList();
+        foreach (var hostedService in hostedServices)
+            await hostedService.StartAsync(TestCancellationToken);
+
+        // Act
+        await provider.GetRequiredService<IMessageClient>().SendAsync(new Ping("configured"), cancellationToken: TestCancellationToken);
+        var ping = await received.Task.WaitAsync(TimeSpan.FromSeconds(30), TestCancellationToken);
+        Assert.IsType<RedisJobStore>(provider.GetRequiredService<IJobStore>());
+        foreach (var hostedService in Enumerable.Reverse(hostedServices))
+            await hostedService.StopAsync(CancellationToken.None);
+        bool registered = provider.GetService<IConnectionMultiplexer>() is not null;
+        await provider.DisposeAsync();
+
+        // Assert
+        Assert.Equal("configured", ping.Text);
+        Assert.False(registered);
+    }
+
+    [Fact]
     public async Task UseRedis_WithAConnectionString_LogsOnlyTheConnectionsWarningsAndErrors()
     {
         // Arrange
@@ -219,4 +258,6 @@ public class RedisMessagingBuilderExtensionsTests(ITestOutputHelper output) : Te
     }
 
     public record Ping(string Text);
+
+    private sealed record RedisSettings(string ConnectionString);
 }

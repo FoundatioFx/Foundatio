@@ -34,7 +34,7 @@ public class SendReceiptHandler(IEmailSender email) : IMessageHandler<SendReceip
 // Registration
 builder.Services.AddFoundatioMessaging(m => m
     .UseServiceName("orders")             // names this service's subscriptions
-    .UseInMemory()                        // or UseRedis(), UseSqs(), UseKafka(...), UseAzureServiceBus(...), UseAzureStorageQueues(...) or UseRabbitMQ(...); see Transports
+    .UseInMemory()                        // or UseRedis(...), UseSqs(...), UseKafka(...), UseAzureServiceBus(...), UseAzureStorageQueues(...), UseRabbitMQ(...) or UseSqlServer(...); see Transports
     .AddSubscriber<OrderPlacedHandler>()  // events
     .AddConsumer<SendReceiptHandler>());  // commands
 
@@ -50,7 +50,8 @@ Registered handlers start receiving when the host starts. A process that registe
 
 - The service provider creates the transport and disposes it when the host shuts down.
 - `LoggerFactory` and `TimeProvider` come from the service provider unless the options set them.
-- Each method takes the options, or a `Func<IServiceProvider, TOptions>` that builds them, for example from configuration.
+- Every provider's `Use...` method has the same overloads: `(connectionString, options)`, `(options)` with the connection string in `options.ConnectionString` (Kafka: `BootstrapServers`), `(Func<IServiceProvider, TOptions>)` that builds the options, connection string included, for example from configuration, and, where the SDK has one, `(client, options)` for a client you own, such as an `IConnectionMultiplexer`, a `ServiceBusClient`, an `IConnection` or the SQS and SNS clients. Without a connection string or client, Redis, SQS, Service Bus, Azure Storage and RabbitMQ use the client registered in DI.
+- The same `Use...` methods choose the [topics' transport](#topics-on-another-transport) inside `ForTopics(t => ...)`.
 - One transport carries all of an app's queues and topics, and `AddLegacyMessageBus()` uses it too, unless you give [topics a transport of their own](#topics-on-another-transport). The last `Use...` call wins.
 - `AddFoundatioMessaging` calls add up, so a shared library can choose the transport and map message names while each process adds its own handlers. To choose the transport from configuration, branch in your code: `if (useRedis) m.UseRedis(); else m.UseInMemory();`.
 - Bodies are serialized with `MessagingOptions.Serializer`, or the `ISerializer` registered in DI, or a JSON serializer when neither is set. Services that share a queue or topic must use compatible serializers.
@@ -168,7 +169,7 @@ m.UseAzureStorageQueues(new AzureStorageQueueMessageTransportOptions
 
 ### Topics on another transport
 
-`ForTopics` puts topics on a second transport: every publish, every subscriber of either scope with its retries and dead letters, and the legacy bus of `AddLegacyMessageBus()`. Queues stay on the transport outside it: sends and their delay hops, and consumers with their retries and dead letters. Inside it, choose the transport with the same `Use...` calls; handlers and settings go outside it.
+`ForTopics` puts topics on a second transport: every publish, every subscriber of either scope with its retries and dead letters, and the legacy bus of `AddLegacyMessageBus()`. Queues stay on the transport outside it: sends and their delay hops, and consumers with their retries and dead letters. Inside it, choose the transport with the same `Use...` calls; its builder offers nothing else, so handlers and settings go outside it.
 
 For example, queues on Azure Storage Queues, which are durable and cheap but poll, and events on Redis, which pushes them to WebSocket fan-out and `CacheLockProvider` at once:
 
