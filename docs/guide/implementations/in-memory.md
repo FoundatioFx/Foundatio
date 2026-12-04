@@ -420,7 +420,7 @@ builder.Services.AddFoundatioJobs(j => j
     .AddJob<GenerateReportJob>());
 ```
 
-Both live in the process: messages and jobs are lost when it stops, and other instances never see them, so each instance runs its own CRON occurrences. For more than one instance, pick a broker [transport](/guide/messaging#transports) and store jobs in [Redis](/guide/durable-jobs#using-redis), the only shared job store, whatever the transport. In tests, `AddFoundatioTestHarness()` uses both for you; see [Testing](/guide/messaging#testing).
+Both live in the process: messages and jobs are lost when it stops, and other instances never see them, so each instance runs its own CRON occurrences. For more than one instance, pick a broker [transport](/guide/messaging#transports) and store jobs in [Redis](/guide/durable-jobs#using-redis) or [SQL Server](/guide/durable-jobs#using-sql-server), whatever the transport. In tests, `AddFoundatioTestHarness()` uses both for you; see [Testing](/guide/messaging#testing).
 
 ## Complete In-Memory Setup
 
