@@ -62,6 +62,25 @@ public sealed class SubmitOrderHandler(AppDbContext db, IMessageOutbox outbox) :
 - In a transaction (`db.Database.BeginTransactionAsync()` or a `TransactionScope`), messages are sent only once it commits. A rollback sends nothing.
 - The returned id is the message id the message is delivered with.
 
+### Creating an entity and announcing it
+
+When the message needs a key the database generates, the entity must be saved before you stage the message, and two `SaveChanges` calls outside a transaction are two commits: a crash between them keeps the entity and loses the message. Wrap both in one transaction:
+
+```csharp
+await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+var order = new Order { CustomerId = command.CustomerId };
+db.Orders.Add(order);
+await db.SaveChangesAsync(ct);                          // assigns order.Id, inside the transaction
+
+await outbox.For(db).PublishAsync(new OrderCreated(order.Id), cancellationToken: ct);
+await db.SaveChangesAsync(ct);                          // stores the message
+
+await transaction.CommitAsync(ct);                      // the order and the message commit together
+```
+
+Or generate the key yourself (a `Guid`, or a sequence you read first), so one `SaveChanges` stores both without a transaction.
+
 ## Dispatch
 
 Every process that calls `UseOutbox` runs a dispatcher. A commit in that process wakes it at once; it also polls every second for messages that other processes committed, or that a crashed process left behind. Each poll is one indexed query.
