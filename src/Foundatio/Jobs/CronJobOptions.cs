@@ -13,7 +13,9 @@ public sealed record CronJobOptions
 
     /// <summary>
     /// An occurrence missed because no instance was running is still run if an instance starts within this time.
-    /// Only the most recent missed occurrence runs. Defaults to one hour.
+    /// Only the most recent missed occurrence runs, and only for a schedule that has run before: one with no job in the
+    /// store, because it is new or because its jobs expired during a long outage, waits for its next occurrence instead
+    /// of running one that came due before it started. Defaults to one hour.
     /// </summary>
     public TimeSpan MisfireThreshold { get; init; } = TimeSpan.FromHours(1);
 

@@ -38,7 +38,7 @@ Check these first; work that depends on them stays on the original APIs for now:
 1. Add `AddFoundatioMessaging(m => m.UseRedis())` next to your existing registrations. It uses the `IConnectionMultiplexer` you already register for Redis; for SQS or Kafka, see [Transports](./messaging#transports).
 2. Keep your existing `IMessageBus` registration, such as `RedisMessageBus`, while you migrate. It runs side by side with the new messaging, and `HybridCacheClient`, `CacheLockProvider` and your subscribers keep using it unchanged. See [Moving IMessageBus to the new transport](#moving-imessagebus-to-the-new-transport) for the last step.
 3. Move a queue: change its producers to `SendAsync`, turn its `QueueJobBase<T>` into an `IMessageHandler<T>`, and register it with `AddConsumer`. Drain the old queue before removing its job.
-4. Move scheduled jobs: convert each to `IJobHandler` and replace `services.AddCronJob<T>(...)` with `j.AddCronJob<T>(...)`, or schedule it unchanged with `j.AddCronJob<LegacyJob<T>>(...)`. Give each job a stable `[Job(Name = "...")]`. Leave jobs that run continuously on `services.AddJob<T>()`.
+4. Move scheduled jobs: convert each to `IJobHandler` and replace `services.AddCronJob<T>(...)` with `j.AddCronJob<T>(...)`, or schedule it unchanged with `j.AddCronJob<LegacyJob<T>>(...)`. Give each job a stable `[Job(Name = "...")]`. Leave jobs that run continuously on `services.AddJob<T>()`. Check what changes for each schedule in [Moving CRON jobs](#moving-cron-jobs).
 5. Move work items: make each work item record the arguments of an `IJobHandler<TArgs>`, and enqueue with `IJobClient`.
 
 Check concurrency as you move each queue. A `QueueJobBase<T>` handled one entry at a time per process; a handler handles up to `Environment.ProcessorCount` messages at once unless you set `HandlerOptions.MaxConcurrency`, and durable jobs share `JobWorkerOptions.MaxConcurrency` (also the processor count) unless the job type sets its own `MaxConcurrency`. Set `MaxConcurrency = 1` where the old job relied on running alone.
@@ -200,6 +200,20 @@ public class ArchiveOrdersJob(IOrderArchive archive) : IJobHandler
 - Keep the `[Job(Name = "...")]`, so stored jobs and schedules keep their names.
 
 To move a job before converting it, register the class unchanged with `j.AddLegacyJob<ArchiveOrdersJob>()`, enqueue it with `EnqueueAsync<LegacyJob<ArchiveOrdersJob>>()` and schedule it with `j.AddCronJob<LegacyJob<ArchiveOrdersJob>>("0 3 * * *")`. It keeps its name; a failed `JobResult` fails the job without a retry, as before, unless you give it a `JobTypeOptions.RetryPolicy`, and a successful result's message becomes the job's message.
+
+## Moving CRON jobs
+
+A durable CRON job differs from a `services.AddCronJob<T>()` or `AddDistributedCronJob<T>()` one in a few ways that matter for jobs that must not run twice, such as ones that move money:
+
+| v13 scheduled job | Durable CRON job |
+| ----------------- | ---------------- |
+| A failed run is not retried; the next occurrence runs as usual | `LegacyJob<T>` isn't retried either. A converted `IJobHandler` is retried by its `RetryPolicy`, 5 attempts by default: set `CronJobOptions.JobTypeOptions = new JobTypeOptions { RetryPolicy = RetryPolicy.None }` to keep one attempt |
+| A distributed job with a shared cache runs its stored next occurrence when a scheduler next starts, however late; a new job, or one without stored state, waits for its next occurrence | The latest missed occurrence runs if an instance starts within `MisfireThreshold` of it (one hour by default) and the schedule has run before; a new schedule, including one on a new job store or prefix, waits for its next occurrence. Shorten `MisfireThreshold`, to a minute say, to run only occurrences an instance was up for |
+| `AddCronJob<T>` (not distributed) runs on every instance | Runs once per occurrence across every instance |
+| Evaluated in the server's local time zone unless `CronTimeZone` is set | Evaluated in UTC unless `CronJobOptions.TimeZone` is set |
+| A distributed job is skipped while the previous run holds its lock | Skipped while the previous occurrence is queued or running, unless `AllowConcurrent` is set |
+
+A worker that crashes or loses its job's lease mid-run takes another attempt only when the retry policy allows one, so a job without retries ends `Failed` rather than running twice. A run interrupted by shutdown runs again later without using an attempt, so make the job safe to repeat with `context.ScheduledFor` as its key.
 
 ## Tests
 

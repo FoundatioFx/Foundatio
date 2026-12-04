@@ -28,6 +28,7 @@ internal sealed class JobScheduler
     private readonly Dictionary<string, DateTimeOffset> _lastCreated = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _lastJobIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ReadOnlyMemory<byte>> _payloads;
+    private DateTimeOffset? _startedAt;
     private Task _loop = Task.CompletedTask;
 
     public JobScheduler(JobsRuntime runtime, JobClient client)
@@ -62,6 +63,7 @@ internal sealed class JobScheduler
     /// <summary>Creates the jobs that are due at <paramref name="now"/>. Returns when the next occurrence is due.</summary>
     internal async Task<DateTimeOffset> RunDueAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
+        _startedAt ??= now;
         var nextWake = now.Add(MaxSleep);
         bool failed = false;
         foreach (var schedule in _runtime.Registrations.Schedules.Values)
@@ -122,14 +124,40 @@ internal sealed class JobScheduler
         if (occurrence is not { } due || _lastCreated.TryGetValue(schedule.Name, out var last) && last >= due)
             return;
 
-        if (!schedule.Options.AllowConcurrent && await IsPreviousOccurrenceActiveAsync(schedule, due, cancellationToken).AnyContext())
+        string jobId = schedule.GetJobId(due);
+        JobInfo? newest = null;
+        if (due < _startedAt)
         {
-            _lastCreated[schedule.Name] = due;
-            _logger.LogInformation("Skipping {Schedule} at {Occurrence}: the previous occurrence has not finished", schedule.Name, due);
-            return;
+            // Due before this scheduler started: run late only an occurrence the schedule missed, not one from before it
+            // first ran anywhere. The scheduler that created it, if any, already checked the rest.
+            if (await _runtime.Store.GetAsync(jobId, cancellationToken).AnyContext() is not null)
+            {
+                _lastCreated[schedule.Name] = due;
+                _lastJobIds[schedule.Name] = jobId;
+                return;
+            }
+
+            newest = await FindNewestEarlierJobAsync(schedule, due, cancellationToken).AnyContext();
+            if (newest is null)
+            {
+                _lastCreated[schedule.Name] = due;
+                _logger.LogInformation("Not running {Schedule} at {Occurrence}, which was due before this instance started: the job store has no earlier job of the schedule, so it is new and starts at its next occurrence, {Next}",
+                    schedule.Name, due, schedule.GetNextOccurrence(due));
+                return;
+            }
         }
 
-        string jobId = schedule.GetJobId(due);
+        if (!schedule.Options.AllowConcurrent)
+        {
+            newest ??= await FindNewestEarlierJobAsync(schedule, due, cancellationToken).AnyContext();
+            if (newest is not null && !newest.State.IsTerminal())
+            {
+                _lastCreated[schedule.Name] = due;
+                _logger.LogInformation("Skipping {Schedule} at {Occurrence}: the previous occurrence has not finished", schedule.Name, due);
+                return;
+            }
+        }
+
         // However short the retention where it runs, the job outlives the time a scheduler could create the occurrence again,
         // and the newest success stays visible until a newer occurrence could have replaced it.
         await _client.CreateAsync(schedule.JobName, _payloads[schedule.Name], new EnqueueOptions { JobId = jobId, RunAt = due }, cancellationToken, schedule.Name, schedule.GetKeepUntil(due), schedule.Arguments as IHaveJobKeys).AnyContext();
@@ -139,19 +167,20 @@ internal sealed class JobScheduler
     }
 
     /// <summary>
-    /// Whether an earlier occurrence of the schedule is still queued or running, whichever instance created it. Only
-    /// the newest of a schedule's jobs can be: without <see cref="CronJobOptions.AllowConcurrent"/>, each is created
-    /// only once the one before it has finished. Occurrence ids are the same on every instance, so the check reads jobs
-    /// by id and never lists the job name's jobs, however many of them are queued.
+    /// The newest job of an occurrence of the schedule before <paramref name="due"/>, whichever instance created it, or
+    /// null when the store keeps none that this finds. Only the newest of a schedule's jobs can still be queued or
+    /// running: without <see cref="CronJobOptions.AllowConcurrent"/>, each is created only once the one before it has
+    /// finished. Occurrence ids are the same on every instance, so it reads jobs by id and never lists the job name's
+    /// jobs, however many of them are queued.
     /// </summary>
-    private async Task<bool> IsPreviousOccurrenceActiveAsync(CronSchedule schedule, DateTimeOffset due, CancellationToken cancellationToken)
+    private async Task<JobInfo?> FindNewestEarlierJobAsync(CronSchedule schedule, DateTimeOffset due, CancellationToken cancellationToken)
     {
         // Normally one read: the job of the occurrence just before this one.
         var previous = schedule.GetPreviousOccurrence(due);
         if (previous is { } previousOccurrence && await _runtime.Store.GetAsync(schedule.GetJobId(previousOccurrence), cancellationToken).AnyContext() is { } previousJob)
         {
             _lastJobIds[schedule.Name] = previousJob.Id;
-            return !previousJob.State.IsTerminal();
+            return previousJob;
         }
 
         // The previous occurrence was skipped or missed. The newest job is usually the last one this instance created
@@ -161,7 +190,7 @@ internal sealed class JobScheduler
         {
             last = await _runtime.Store.GetAsync(lastJobId, cancellationToken).AnyContext();
             if (last is not null && !last.State.IsTerminal())
-                return true;
+                return last;
         }
 
         // Another instance may have created a newer one: read the jobs of the occurrences since, up to a bound.
@@ -177,11 +206,11 @@ internal sealed class JobScheduler
         if (jobs.FirstOrDefault(j => j is not null) is { } newest)
         {
             _lastJobIds[schedule.Name] = newest.Id;
-            return !newest.State.IsTerminal();
+            return newest;
         }
 
         if (last is not null)
-            return false;
+            return last;
 
         // Nothing is known of this schedule here (this instance just started): an occurrence from longer ago may still be
         // running. Running jobs are bounded by the workers' concurrency, unlike queued ones, so list those.
@@ -192,12 +221,12 @@ internal sealed class JobScheduler
             if (page.Jobs.FirstOrDefault(j => j.ScheduleName == schedule.Name) is { } running)
             {
                 _lastJobIds[schedule.Name] = running.Id;
-                return true;
+                return running;
             }
 
             continuation = page.ContinuationToken;
         } while (continuation is not null);
 
-        return false;
+        return null;
     }
 }

@@ -198,7 +198,7 @@ j.AddCronJob<SyncJob>("*/30 * * * * *", new CronJobOptions              // six f
 {
     TimeZone = TimeZoneInfo.FindSystemTimeZoneById("America/Chicago"),
     AllowConcurrent = false,                       // default: skip while the previous run is unfinished
-    MisfireThreshold = TimeSpan.FromMinutes(10)    // run a missed occurrence if an instance starts within this
+    MisfireThreshold = TimeSpan.FromMinutes(10)    // run a missed occurrence if an instance starts within this of it
 });
 j.AddCronJob<StackEventCountJob>("*/5 * * * * *", new CronJobOptions   // every 5 seconds
 {
@@ -213,6 +213,8 @@ A job that runs every few seconds, like a hosted interval job, can be a CRON job
 A job that no process runs waits forever, so every process that enqueues a job it doesn't run itself, a web app that only enqueues included, checks that something runs it. It follows the first job it enqueues of each name; if that job is still waiting a minute after it was due and no job of that name is running anywhere, it logs a warning naming the job and the job name, and logs again at Information once the job leaves the queue. Once a job of a name is seen to run, the process doesn't check that name again, so the check costs a store read or two per job name per process, and nothing per enqueue. A job waiting for its `ConcurrencyKey` doesn't trigger it, since another job of its name is running. Neither does a delayed job: the check follows the next job enqueued that is due within the minute. Workers kept busy for over a minute by jobs of other names can trigger it too.
 
 Every instance runs the scheduler, and each occurrence becomes exactly one job, so there is no leader to elect. Schedules live in code: change or remove a line and redeploy.
+
+When no instance was running at an occurrence, the first instance to start within `MisfireThreshold` of it (one hour by default) runs it late; only the latest missed occurrence runs. That is for a schedule that has run before. A new schedule, one none of whose jobs is in the store, waits for its next occurrence: deploying an hourly job at 10:30 runs it first at 11:00, not at once for 10:00. A schedule whose jobs all expired during an outage longer than its retention counts as new too. An instance tells once, when it starts with an occurrence to catch up, by reading the jobs of the schedule's recent occurrences by id and, if none is kept, its running jobs.
 
 An immediate job, or one with a `Delay`, becomes available by the job store's clock (Redis's, for the Redis store), so a producer whose clock is off neither holds its jobs back nor runs them early. `RunAt` and CRON occurrences are absolute times.
 
@@ -335,4 +337,4 @@ var processed = await harness.ProcessPendingAsync<GenerateReport>();   // runs i
 Assert.Equal(JobState.Succeeded, processed.JobRuns.Last().State);
 ```
 
-`WaitForJobAsync` returns runs that finished (succeeded, failed or cancelled), so check `State`. It takes the arguments type, the job class or, for a legacy job, `LegacyJob<T>` or `T`. `WaitForIdleAsync` also waits for queued jobs that nothing in the app runs, and its timeout names them, so a forgotten `AddJob` fails the test instead of passing it. `JobRuns` also lists runs that will be retried, with `State` `Queued`. Schedules do not fire on their own under the harness: at startup the scheduler runs the latest occurrence within the misfire threshold, which would make tests depend on the time of day. `Reset()` clears `JobRuns` along with the messages, so a wait in one test doesn't return a run from the test before.
+`WaitForJobAsync` returns runs that finished (succeeded, failed or cancelled), so check `State`. It takes the arguments type, the job class or, for a legacy job, `LegacyJob<T>` or `T`. `WaitForIdleAsync` also waits for queued jobs that nothing in the app runs, and its timeout names them, so a forgotten `AddJob` fails the test instead of passing it. `JobRuns` also lists runs that will be retried, with `State` `Queued`. Schedules do not fire on their own under the harness, since an occurrence coming due during a test, or caught up at startup, would make tests depend on the time of day. `Reset()` clears `JobRuns` along with the messages, so a wait in one test doesn't return a run from the test before.

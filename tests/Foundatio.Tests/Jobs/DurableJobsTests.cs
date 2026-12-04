@@ -103,7 +103,7 @@ public class DurableJobsTests : TestWithLoggingBase
         var newYear = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
         const string jobId = "cron:tick:20200101T000000Z";
 
-        await host.CreateScheduler().RunDueAsync(newYear.AddSeconds(1), TestCancellationToken);
+        await host.CreateScheduler().RunDueAsync(newYear, TestCancellationToken);
         await WaitForAsync(async () => (await host.Jobs.GetAsync(jobId, TestCancellationToken))?.State == JobState.Succeeded);
 
         var context = Assert.Single(_probe.Contexts, c => c.JobId == jobId);
@@ -122,7 +122,7 @@ public class DurableJobsTests : TestWithLoggingBase
         var newYear = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
         const string jobId = "cron:flaky-tick:20200101T000000Z";
 
-        await host.CreateScheduler().RunDueAsync(newYear.AddSeconds(1), TestCancellationToken);
+        await host.CreateScheduler().RunDueAsync(newYear, TestCancellationToken);
         await WaitForAsync(async () => (await host.Jobs.GetAsync(jobId, TestCancellationToken))?.State == JobState.Succeeded);
 
         Assert.Equal([1, 2], _probe.Contexts.Select(c => c.Attempt));
@@ -841,6 +841,7 @@ public class DurableJobsTests : TestWithLoggingBase
         string name = JobNaming.GetName(typeof(Flaky));
 
         var now = DateTimeOffset.UtcNow;
+        now = new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, 0, 0, TimeSpan.Zero);
         await scheduler.CreateScheduler().RunDueAsync(now, TestCancellationToken);
         await WaitForAsync(async () => _probe.Runs.Count == 1 && await _store.CountAsync(JobState.Running, name, TestCancellationToken) == 0);
 
@@ -875,7 +876,7 @@ public class DurableJobsTests : TestWithLoggingBase
 
         foreach (var scheduler in schedulers)
         {
-            await scheduler.RunDueAsync(midnight.AddSeconds(1), TestCancellationToken);
+            await scheduler.RunDueAsync(midnight, TestCancellationToken);
             await scheduler.RunDueAsync(midnight.AddMinutes(2), TestCancellationToken);
             await scheduler.RunDueAsync(midnight.AddMinutes(5), TestCancellationToken);
         }
@@ -904,11 +905,61 @@ public class DurableJobsTests : TestWithLoggingBase
             .AddCronJob<TickJob>("0 * * * *", new CronJobOptions { MisfireThreshold = TimeSpan.FromMinutes(30) })
             .AddCronJob<TickJob>("0 0 * * *", new CronJobOptions { Name = "daily" }), startHostedServices: false);
         var midnight = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await host.CreateScheduler().RunDueAsync(midnight, TestCancellationToken);
+        await CompleteQueuedAsync("tick");
 
         await host.CreateScheduler().RunDueAsync(midnight.AddHours(3).AddMinutes(10), TestCancellationToken);
 
-        var jobs = (await host.Jobs.QueryAsync(cancellationToken: TestCancellationToken)).Jobs;
+        var jobs = (await host.Jobs.QueryAsync(new JobQuery { State = JobState.Queued }, TestCancellationToken)).Jobs;
         Assert.Equal(["cron:tick:20260101T030000Z"], jobs.Select(j => j.Id));
+    }
+
+    /// <summary>
+    /// A schedule with no job in the store is new, not one that missed its occurrence: the instance that first starts
+    /// it waits for its next occurrence instead of running the one that came due before it started, which neither v13's
+    /// scheduler nor other schedulers do. Its next occurrence runs as usual.
+    /// </summary>
+    [Fact]
+    public async Task Cron_OnANewSchedule_WaitsForItsNextOccurrenceInsteadOfRunningOneDueBeforeItStarted()
+    {
+        await using var host = await StartAsync(j => j
+            .AddCronJob<TickJob>("0 * * * *")
+            .AddCronJob<TickJob>("0 * * * *", new CronJobOptions { Name = "concurrent", AllowConcurrent = true }), startHostedServices: false);
+        var midnight = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var scheduler = host.CreateScheduler();
+
+        await scheduler.RunDueAsync(midnight.AddMinutes(10), TestCancellationToken);
+        await host.CreateScheduler().RunDueAsync(midnight.AddMinutes(20), TestCancellationToken);
+        Assert.Equal(0, await host.Jobs.CountAsync(cancellationToken: TestCancellationToken));
+
+        await scheduler.RunDueAsync(midnight.AddHours(1), TestCancellationToken);
+        var jobs = (await host.Jobs.QueryAsync(cancellationToken: TestCancellationToken)).Jobs;
+        Assert.Equal(["cron:concurrent:20260101T010000Z", "cron:tick:20260101T010000Z"], jobs.Select(j => j.Id).Order());
+    }
+
+    /// <summary>
+    /// An instance that starts after another one created the occurrence it would catch up, or that finds the schedule
+    /// only by a running job older than the occurrences it reads by id, sees that the schedule has run before.
+    /// </summary>
+    [Fact]
+    public async Task Cron_StartingAfterAnotherInstanceRanTheSchedule_CatchesUpTheMissedOccurrence()
+    {
+        await using var host = await StartAsync(j => j.AddCronJob<TickJob>("* * * * *", new CronJobOptions { AllowConcurrent = true }), startHostedServices: false);
+        var midnight = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await host.CreateScheduler().RunDueAsync(midnight, TestCancellationToken);
+        Assert.NotNull(await _store.ClaimAsync(new JobClaimRequest { Names = ["tick"], WorkerId = "test", LeaseDuration = TimeSpan.FromHours(1) }, TestCancellationToken));
+
+        await host.CreateScheduler().RunDueAsync(midnight.AddSeconds(30), TestCancellationToken);
+        await host.CreateScheduler().RunDueAsync(midnight.AddMinutes(45).AddSeconds(10), TestCancellationToken);
+
+        var jobs = (await host.Jobs.QueryAsync(cancellationToken: TestCancellationToken)).Jobs;
+        Assert.Equal(["cron:tick:20260101T000000Z", "cron:tick:20260101T004500Z"], jobs.Select(j => j.Id).Order());
+    }
+
+    private async Task CompleteQueuedAsync(string name)
+    {
+        while (await _store.ClaimAsync(new JobClaimRequest { Names = [name], WorkerId = "test", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken) is { } job)
+            await _store.CompleteAsync(job.Id, job.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromDays(1)), TestCancellationToken);
     }
 
     [Fact]
