@@ -4,7 +4,7 @@ using System.Globalization;
 
 namespace Foundatio.Messaging.Benchmarks;
 
-public enum Api { V2, Legacy, Raw }
+public enum Api { V2, Legacy, Raw, Jobs }
 
 public enum Pattern { Queue, Topic }
 
@@ -39,6 +39,7 @@ public sealed record BenchOptions
     public string Redis { get; init; } = Environment.GetEnvironmentVariable("REDIS_CONNECTION") ?? "127.0.0.1:7600,abortConnect=false,allowAdmin=true";
     public string Kafka { get; init; } = Environment.GetEnvironmentVariable("KAFKA_BOOTSTRAP_SERVERS") ?? "127.0.0.1:9092";
     public string Sqs { get; init; } = Environment.GetEnvironmentVariable("SQS_CONNECTION") ?? "serviceurl=http://127.0.0.1:4566;AccessKey=xxx;SecretKey=xxx";
+    public string SqlServer { get; init; } = Environment.GetEnvironmentVariable("SQLSERVER_CONNECTION") ?? "Server=127.0.0.1,1433;Database=foundatio_bench;User Id=sa;Password=Foundatio!Test123;TrustServerCertificate=true";
     public string AzureStorage { get; init; } = Environment.GetEnvironmentVariable("AZURE_STORAGE_CONNECTION") ?? "UseDevelopmentStorage=true";
     public TimeSpan IdleBeforeFirst { get; init; }
     public string ServiceBus { get; init; } = Environment.GetEnvironmentVariable("SERVICEBUS_CONNECTION") ?? "Endpoint=sb://127.0.0.1:5672/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true";

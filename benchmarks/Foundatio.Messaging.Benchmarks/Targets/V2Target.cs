@@ -172,6 +172,9 @@ public sealed class V2Target(BenchOptions options, BrokerCalls calls) : BenchTar
             case "azurestorage":
                 builder.UseAzureStorageQueues(new AzureStorageQueueMessageTransportOptions { ConnectionString = Options.AzureStorage, Prefix = "bench-" });
                 break;
+            case "sqlserver":
+                builder.UseSqlServer(Options.SqlServer, new SqlServerMessageTransportOptions { Schema = "bench" });
+                break;
             case "rabbitmq":
                 builder.UseRabbitMQ(new RabbitMQMessageTransportOptions { ConnectionString = Options.RabbitConnection, Prefix = "bench" });
                 break;

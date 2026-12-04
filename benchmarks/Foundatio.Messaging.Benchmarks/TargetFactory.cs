@@ -8,6 +8,7 @@ public static class TargetFactory
     public static IBenchTarget Create(BenchOptions options, BrokerCalls calls) => (options.Transport, options.Api) switch
     {
         (_, Api.V2) => new V2Target(options, calls),
+        (_, Api.Jobs) => new JobsTarget(options, calls),
         ("redis", Api.Legacy) => RedisTargets.Legacy(options, (RedisCalls)calls),
         ("redis", Api.Raw) => new RawRedisTarget(options, (RedisCalls)calls),
         ("rabbitmq", Api.Legacy) => RabbitMQTargets.Legacy(options),
