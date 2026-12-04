@@ -61,6 +61,17 @@ public class MessagingTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task ProvisionSubscription_OfACommand_FailsAtStartup()
+    {
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => MessagingTestHost.StartAsync(_transport, Log, "web", m => m
+            .MapMessage<PlaceOrder>("tests.place-order", kind: MessageKind.Command)
+            .ProvisionSubscription<PlaceOrder>("billing")));
+
+        Assert.Contains("tests.place-order is a command", error.Message);
+        Assert.Contains("ProvisionSubscription", error.Message);
+    }
+
+    [Fact]
     public async Task HandlerClass_IsResolvedFromANewScopePerMessage()
     {
         var recorder = new Recorder();

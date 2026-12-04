@@ -508,9 +508,19 @@ public sealed class FoundatioMessagingBuilder
     /// a group. Each call adds a condition; a handler runs when all of them return true.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// Handlers that share a queue or a durable subscription share each delivery, so they must run in the same
+    /// processes: the host fails to start when the predicates run some of a source's handlers and leave out others.
+    /// Give a group of subscribers its own <see cref="SubscriptionOptions.Name"/>, or a group of consumers' message
+    /// types their own queue, to run it elsewhere. Instance subscriptions get every copy in every process, so they can't
+    /// be split.
+    /// </para>
+    /// <para>
     /// A handler left out still makes its message type known, so this process can send and publish it, and the
-    /// send/publish mix-up warning still knows how it is handled. Its options factory isn't called. The host logs which
-    /// handlers were left out, and warns when none of the registered handlers run.
+    /// send/publish mix-up warning still knows how it is handled. Its options factory still runs, before the
+    /// predicates, which see the resulting <see cref="MessageHandlerInfo.Scope"/>. The host logs which handlers were
+    /// left out, and warns when none of the registered handlers run.
+    /// </para>
     /// </remarks>
     /// <example>
     /// <code>

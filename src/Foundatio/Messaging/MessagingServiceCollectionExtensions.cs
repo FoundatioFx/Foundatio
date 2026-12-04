@@ -76,14 +76,16 @@ public static class MessagingServiceCollectionExtensions
                 + "ForTopics chooses only the topics' transport; queues need one too.");
         var topicTransport = services.GetService<TopicTransportRegistration>()?.Transport;
 
+        // Left-out handlers' options are resolved too, so the predicates see each subscriber's scope and the validator
+        // sees each handler's source.
+        foreach (var handler in registrations.Handlers)
+            handler.Resolve(services, handler.Kind == MessageHandlerKind.Consumer ? FoundatioMessagingBuilder.ValidateConsumer : FoundatioMessagingBuilder.Validate, options.TestRetryDelay);
+
         var handlers = registrations.HandlerFilters.Count == 0
             ? registrations.Handlers.ToList()
             : registrations.Handlers.Where(h => registrations.HandlerFilters.All(runs => runs(services, h.Info))).ToList();
         foreach (var handler in handlers)
-        {
-            handler.Resolve(services, handler.Kind == MessageHandlerKind.Consumer ? FoundatioMessagingBuilder.ValidateConsumer : FoundatioMessagingBuilder.Validate, options.TestRetryDelay);
             handler.UseMiddleware(registrations.Middleware);
-        }
 
         var types = new MessageTypeRegistry(registrations.Conventions);
         foreach (var (type, name, queue, topic, kind) in registrations.Maps)
@@ -113,7 +115,7 @@ public static class MessagingServiceCollectionExtensions
         foreach (var messageType in handlers.Select(h => h.MessageType).Distinct())
             runtime.RegisterDerivedTypes(messageType);
 
-        HandlerRegistrationValidator.Validate(runtime, handlers);
+        HandlerRegistrationValidator.Validate(runtime, registrations);
         return runtime;
     }
 }

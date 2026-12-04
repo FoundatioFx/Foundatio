@@ -527,13 +527,17 @@ To run the same app as a web process that only sends and workers that each run a
 m.AddConsumer<SendReceiptHandler>()
  .AddConsumer<ExportReportHandler>()
  .AddSubscriber<InvalidateLocalCache>(new SubscriptionOptions { Scope = SubscriptionScope.Instance })
- .RunHandlersWhere((sp, handler) => handler.Kind == MessageHandlerKind.Subscriber
+ .RunHandlersWhere((sp, handler) => handler.Scope == SubscriptionScope.Instance
      || sp.GetRequiredService<IOptions<WorkerOptions>>().Value.Groups.Contains(GroupOf(handler.HandlerType)));
 ```
 
-The predicate runs once per handler when the host starts, with the app's services, so it can read options and configuration that a test host or `WebApplicationFactory` adds after `AddFoundatioMessaging` runs; reading configuration while registering services would miss them. `handler.HandlerType` is null for a delegate handler. Each call adds a condition, and a handler runs when all of them allow it.
+The predicate runs once per handler when the host starts, with the app's services, so it can read options and configuration that a test host or `WebApplicationFactory` adds after `AddFoundatioMessaging` runs; reading configuration while registering services would miss them. `handler.HandlerType` is null for a delegate handler, `handler.HandlerKind` says whether it is a consumer or a subscriber, and `handler.Scope` is a subscriber's scope (null for a consumer), so instance subscribers such as a local cache invalidation can run in every process. Each call adds a condition, and a handler runs when all of them allow it.
 
-A handler left out opens no queue or subscription and its options factory isn't called, but its message type stays known: this process sends and publishes it as usual, and the send/publish mix-up warning still knows how it is handled. `MessagingStatus`, `IMessageAdmin.GetSources()` and the test harness see only the handlers that run. At startup the host logs at Information which handlers were left out, and warns when it runs none of the registered ones.
+::: warning Split by queue or subscription, not by handler
+Handlers that share a queue or a durable subscription share each delivery: two subscribers of one event in one service share the subscription `<topic>/<service>`, and consumers of message types routed to one queue share it. Each delivery goes to one process, so if one process ran only some of them, the others would miss what it receives. The host fails to start when `RunHandlersWhere` runs some of a source's handlers and leaves out others, naming both. Run them in the same processes, or give a group its own `SubscriptionOptions.Name` (a subscriber) or its own queue (`[Message(Queue = ...)]` or `MapMessage`, a consumer). Instance subscriptions are never split: every process gets every copy.
+:::
+
+A handler left out opens no queue or subscription, but its options factory still runs at startup (so the host can check the split above) and its message type stays known: this process sends and publishes it as usual, and the send/publish mix-up warning still knows how it is handled. `MessagingStatus`, `IMessageAdmin.GetSources()` and the test harness see only the handlers that run. At startup the host logs at Information which handlers were left out, and warns when it runs none of the registered ones.
 
 ## Testing
 

@@ -10,11 +10,14 @@ namespace Foundatio.Messaging;
 internal static class HandlerRegistrationValidator
 {
     /// <summary>
-    /// Throws when a durable subscription would be named after a default service name, or when handlers that share a
-    /// source, and so share each delivery, set different delivery settings.
+    /// Throws when a durable subscription would be named after a default service name, when a handler or a provisioned
+    /// subscription disagrees with its message type's kind, when handlers that share a source, and so share each
+    /// delivery, set different delivery settings, or when <see cref="FoundatioMessagingBuilder.RunHandlersWhere"/> runs
+    /// some of a source's handlers but not all of them.
     /// </summary>
-    public static void Validate(MessagingRuntime runtime, IReadOnlyList<MessageHandlerRegistration> handlers)
+    public static void Validate(MessagingRuntime runtime, MessagingRegistrations registrations)
     {
+        var handlers = runtime.Handlers;
         if (!runtime.CanNameSubscriptionsByDefault)
         {
             var unnamed = handlers.Where(IsUnnamedServiceSubscription).ToList();
@@ -31,6 +34,13 @@ internal static class HandlerRegistrationValidator
                 throw new InvalidOperationException($"{route.Name} is a command (MessageKind.Command), so it is sent and never reaches a subscriber. Register {handler.HandlerName} with AddConsumer instead of AddSubscriber.");
         }
 
+        foreach (var (type, name) in registrations.ProvisionedSubscriptions)
+        {
+            var route = runtime.Types.GetRoute(type);
+            if (route.Kind == MessageKind.Command)
+                throw new InvalidOperationException($"{route.Name} is a command (MessageKind.Command), so it is sent and never published, and the subscription {name} that ProvisionSubscription creates for it would never get a message. Remove the ProvisionSubscription call.");
+        }
+
         foreach (var source in handlers.GroupBy(runtime.GetSource))
         {
             var first = source.First();
@@ -39,6 +49,37 @@ internal static class HandlerRegistrationValidator
                 if (FindDifference(first.ConfiguredOptions, other.ConfiguredOptions) is { } difference)
                     throw new InvalidOperationException(DescribeConflict(source.Key, first, other, difference));
             }
+        }
+
+        if (handlers.Count != registrations.Handlers.Count)
+            ThrowIfASourceIsSplit(runtime, registrations.Handlers);
+    }
+
+    /// <summary>
+    /// Throws when a queue or durable subscription has handlers this process runs and handlers it leaves out. Each
+    /// delivery from it goes to one process, so the left-out handlers would miss every delivery this process takes.
+    /// Instance subscriptions are exempt: every process gets every copy.
+    /// </summary>
+    private static void ThrowIfASourceIsSplit(MessagingRuntime runtime, IReadOnlyList<MessageHandlerRegistration> registered)
+    {
+        var running = runtime.Handlers.ToHashSet();
+        var shared = registered.Where(h => h.Kind == MessageHandlerKind.Consumer
+            || h.Scope == SubscriptionScope.Service && (h.SubscriptionName is not null || runtime.CanNameSubscriptionsByDefault));
+        foreach (var source in shared.GroupBy(runtime.GetSource))
+        {
+            var runs = source.Where(running.Contains).ToList();
+            if (runs.Count == 0 || runs.Count == source.Count())
+                continue;
+
+            string Names(IEnumerable<MessageHandlerRegistration> list) => String.Join(", ", list.Select(h => $"{h.HandlerName} ({runtime.Types.GetRoute(h.MessageType).Name})"));
+            var (effect, fix) = source.Key.Kind == MessageSourceKind.Queue
+                ? ("Each message in it goes to one process, and one that reaches a process without its handler is retried and then dead-lettered",
+                    "send the left-out message types to a queue of their own with [Message(Queue = ...)] or MapMessage")
+                : ("Each delivery from it goes to one process, which runs only the handlers it kept and completes the message, so the others never see it",
+                    "give the left-out subscribers their own SubscriptionOptions.Name, so each group gets a subscription of its own");
+            throw new InvalidOperationException(
+                $"RunHandlersWhere runs {Names(runs)} in this process but leaves out {Names(source.Where(h => !running.Contains(h)))}, and they share {source.Key}. " +
+                $"{effect}. Run all of them in the same processes, or {fix}.");
         }
     }
 

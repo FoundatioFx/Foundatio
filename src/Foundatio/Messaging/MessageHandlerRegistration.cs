@@ -22,8 +22,8 @@ internal sealed class MessageHandlerRegistration
     /// <summary>The handler class, or null for a delegate handler.</summary>
     public Type? HandlerType { get; init; }
 
-    /// <summary>What <see cref="FoundatioMessagingBuilder.RunHandlersWhere"/> predicates see of this handler.</summary>
-    public MessageHandlerInfo Info => _info ??= new MessageHandlerInfo(HandlerType, MessageType, Kind);
+    /// <summary>What <see cref="FoundatioMessagingBuilder.RunHandlersWhere"/> predicates see of this handler, once its options are resolved.</summary>
+    public MessageHandlerInfo Info => _info ??= new MessageHandlerInfo(HandlerType, MessageType, Kind, Kind == MessageHandlerKind.Subscriber ? Scope : null);
 
     private MessageHandlerInfo? _info;
     public required Func<IServiceProvider, object, IMessageContext, CancellationToken, Task> Invoke { get; init; }
@@ -98,6 +98,7 @@ internal sealed class MessageHandlerRegistration
         var subscription = options as SubscriptionOptions;
         Scope = subscription?.Scope ?? SubscriptionScope.Service;
         SubscriptionName = subscription?.Name;
+        _info = null;
     }
 
     public static IEnumerable<MessageHandlerRegistration> ForHandlerType(Type handlerType, MessageHandlerKind kind, HandlerOptions options, Func<IServiceProvider, HandlerOptions>? optionsFactory = null)

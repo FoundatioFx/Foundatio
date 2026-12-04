@@ -193,7 +193,7 @@ public class MessagingRegistrationTests : TestWithLoggingBase
                     seen.Enqueue(handler);
                     return services.GetRequiredService<Microsoft.Extensions.Options.IOptions<WorkerSettings>>().Value.Runs(handler.HandlerType?.Name ?? handler.MessageType.Name);
                 })
-                .RunHandlersWhere((_, handler) => handler.Kind == MessageHandlerKind.Consumer);
+                .RunHandlersWhere((_, handler) => handler.HandlerKind == MessageHandlerKind.Consumer);
 
             // Composition read when the host starts, so configuration added after registration counts.
             m.Services.Configure<WorkerSettings>(o => o.Handlers = [nameof(PlaceOrderHandler), nameof(OrderPlacedHandler)]);
@@ -210,11 +210,55 @@ public class MessagingRegistrationTests : TestWithLoggingBase
         Assert.Equal(1, _transport.GetMessageCount(MessageSource.Queue(NameOf<ShipOrder>())));
         Assert.Equal([typeof(PlaceOrderHandler), typeof(OrderPlacedHandler), null], seen.Select(h => h.HandlerType));
         Assert.Equal([typeof(PlaceOrder), typeof(OrderPlaced), typeof(ShipOrder)], seen.Select(h => h.MessageType));
-        Assert.Equal([MessageHandlerKind.Consumer, MessageHandlerKind.Subscriber, MessageHandlerKind.Consumer], seen.Select(h => h.Kind));
+        Assert.Equal([MessageHandlerKind.Consumer, MessageHandlerKind.Subscriber, MessageHandlerKind.Consumer], seen.Select(h => h.HandlerKind));
         var started = Assert.Single(Log.LogEntries, e => e.Message.Contains("RunHandlersWhere", StringComparison.Ordinal));
         Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Information, started.LogLevel);
         Assert.Contains("1 of 3", started.Message);
         Assert.Contains($"{nameof(OrderPlacedHandler)} ({NameOf<OrderPlaced>()})", started.Message);
+    }
+
+    [Fact]
+    public async Task RunHandlersWhere_SplittingTheHandlersOfOneSubscriptionOrQueue_FailsAtStartupNamingThem()
+    {
+        var subscription = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync(m => m
+            .AddSubscriber<OrderPlacedHandler>()
+            .AddSubscriber<OrderPlaced>((_, _, _) => Task.CompletedTask)
+            .RunHandlersWhere((_, handler) => handler.HandlerType == typeof(OrderPlacedHandler))));
+        var queue = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync(m => m
+            .MapMessage<PlaceOrder>("tests.place-order", queue: "tests.order-commands")
+            .MapMessage<ShipOrder>("tests.ship-order", queue: "tests.order-commands")
+            .AddConsumer<PlaceOrderHandler>()
+            .AddConsumer<ShipOrder>((_, _, _) => Task.CompletedTask)
+            .RunHandlersWhere((_, handler) => handler.MessageType == typeof(ShipOrder))));
+
+        Assert.Contains($"runs {nameof(OrderPlacedHandler)} ({NameOf<OrderPlaced>()})", subscription.Message);
+        Assert.Contains($"leaves out OrderPlaced delegate ({NameOf<OrderPlaced>()})", subscription.Message);
+        Assert.Contains($"subscription:{NameOf<OrderPlaced>()}/tests", subscription.Message);
+        Assert.Contains("SubscriptionOptions.Name", subscription.Message);
+        Assert.Contains($"leaves out {nameof(PlaceOrderHandler)} (tests.place-order)", queue.Message);
+        Assert.Contains("queue:tests.order-commands", queue.Message);
+        Assert.Contains("[Message(Queue = ...)]", queue.Message);
+    }
+
+    [Fact]
+    public async Task RunHandlersWhere_SplittingSubscribersWithSubscriptionsOfTheirOwn_HandlesEveryEventWithEveryHandler()
+    {
+        var counts = new ConcurrentDictionary<string, int>();
+        void Register(FoundatioMessagingBuilder m, Type runs) => m
+            .AddSubscriber<WelcomeHandler>()
+            .AddSubscriber<CrmHandler>(_ => new SubscriptionOptions { Name = "tests-crm" })
+            .AddSubscriber<LocalCacheHandler>(new SubscriptionOptions { Scope = SubscriptionScope.Instance })
+            .RunHandlersWhere((_, handler) => handler.Scope == SubscriptionScope.Instance || handler.HandlerType == runs);
+
+        await using var first = await StartAsync(m => Register(m, typeof(WelcomeHandler)), s => s.AddSingleton(counts));
+        await using var second = await StartAsync(m => Register(m, typeof(CrmHandler)), s => s.AddSingleton(counts));
+        for (int i = 0; i < 10; i++)
+            await first.Client.PublishAsync(new OrderPlaced(i), cancellationToken: TestCancellationToken);
+        Assert.True(await _transport.WaitUntilIdleAsync(TimeSpan.FromSeconds(10), TestCancellationToken));
+
+        Assert.Equal(10, counts.GetValueOrDefault(nameof(WelcomeHandler)));
+        Assert.Equal(10, counts.GetValueOrDefault(nameof(CrmHandler)));
+        Assert.Equal(20, counts.GetValueOrDefault(nameof(LocalCacheHandler)));
     }
 
     [Fact]
@@ -307,6 +351,27 @@ public class MessagingRegistrationTests : TestWithLoggingBase
     public sealed class OrderPlacedHandler(HandlerCalls calls) : IMessageHandler<OrderPlaced>
     {
         public Task HandleAsync(OrderPlaced message, IMessageContext context, CancellationToken cancellationToken) => calls.AddAsync($"OrderPlaced {message.OrderId}");
+    }
+
+    public sealed class WelcomeHandler(ConcurrentDictionary<string, int> counts) : IMessageHandler<OrderPlaced>
+    {
+        public Task HandleAsync(OrderPlaced message, IMessageContext context, CancellationToken cancellationToken) => Count(counts, nameof(WelcomeHandler));
+    }
+
+    public sealed class CrmHandler(ConcurrentDictionary<string, int> counts) : IMessageHandler<OrderPlaced>
+    {
+        public Task HandleAsync(OrderPlaced message, IMessageContext context, CancellationToken cancellationToken) => Count(counts, nameof(CrmHandler));
+    }
+
+    public sealed class LocalCacheHandler(ConcurrentDictionary<string, int> counts) : IMessageHandler<OrderPlaced>
+    {
+        public Task HandleAsync(OrderPlaced message, IMessageContext context, CancellationToken cancellationToken) => Count(counts, nameof(LocalCacheHandler));
+    }
+
+    private static Task Count(ConcurrentDictionary<string, int> counts, string name)
+    {
+        counts.AddOrUpdate(name, 1, (_, n) => n + 1);
+        return Task.CompletedTask;
     }
 
     public sealed class GenericHandler<T> : IMessageHandler<T> where T : class
