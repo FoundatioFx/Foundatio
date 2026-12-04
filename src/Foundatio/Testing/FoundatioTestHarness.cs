@@ -469,7 +469,18 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
         };
 
         lock (_lock)
-            _handled.Add(record);
+        {
+            // A retry with no delay can finish its next attempt before this attempt's settlement returns; keep each
+            // message's attempts in order.
+            int index = _handled.Count;
+            for (int i = _handled.Count - 1; i >= 0; i--)
+            {
+                if (_handled[i].MessageId == record.MessageId && _handled[i].Attempt > record.Attempt)
+                    index = i;
+            }
+
+            _handled.Insert(index, record);
+        }
 
         NotifyChanged();
     }
