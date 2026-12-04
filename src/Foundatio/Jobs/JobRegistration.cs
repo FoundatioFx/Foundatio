@@ -109,8 +109,12 @@ internal sealed class JobRegistration
                 + $"Put the attribute on {String.Join(" and ", registrations.Select(r => r.ArgumentsType!.Name))} instead.", nameof(jobType));
         }
 
+        foreach (var registration in registrations)
+            ThrowIfJobAttributeSetsHostedProperties(registration.ArgumentsType!);
+
         if (argumentFree)
         {
+            ThrowIfJobAttributeSetsHostedProperties(jobType);
             registrations.Add(new JobRegistration
             {
                 Name = JobNaming.GetName(jobType),
@@ -135,6 +139,39 @@ internal sealed class JobRegistration
         }
 
         return registrations;
+    }
+
+    /// <summary>
+    /// Throws when <paramref name="type"/>'s <see cref="JobAttribute"/> sets what only hosted jobs read, so a job ported
+    /// from a hosted interval job doesn't silently stop running. Not for the legacy job a <see cref="LegacyJob{TJob}"/>
+    /// runs: the same class may still run as a hosted job, so the worker warns about it at start instead.
+    /// </summary>
+    private static void ThrowIfJobAttributeSetsHostedProperties(Type type)
+    {
+        if (type.GetCustomAttribute<JobAttribute>() is not { } attribute || GetHostedProperties(attribute) is not { Count: > 0 } ignored)
+            return;
+
+        throw new ArgumentException($"[Job] on {type.Name} sets {String.Join(", ", ignored)}, which durable jobs ignore: a durable job runs once each time it is "
+            + $"enqueued or its CRON schedule fires. To run it on an interval, schedule it with AddCronJob (a CRON expression with a seconds field, such as "
+            + "\"*/5 * * * * *\", runs every five seconds), and limit how many run at once with JobTypeOptions.MaxConcurrency. To run it continuously or on every "
+            + "instance, keep it a hosted job (IJob, registered with services.AddJob<T>() from Foundatio.Extensions.Hosting). Then remove those properties from [Job].", nameof(type));
+    }
+
+    /// <summary>The <see cref="JobAttribute"/> properties <paramref name="attribute"/> sets that only hosted jobs read.</summary>
+    internal static List<string> GetHostedProperties(JobAttribute attribute)
+    {
+        var properties = new List<string>();
+        if (!attribute.IsContinuous)
+            properties.Add(nameof(JobAttribute.IsContinuous));
+        if (attribute.Interval is not null)
+            properties.Add(nameof(JobAttribute.Interval));
+        if (attribute.InitialDelay is not null)
+            properties.Add(nameof(JobAttribute.InitialDelay));
+        if (attribute.IterationLimit != -1)
+            properties.Add(nameof(JobAttribute.IterationLimit));
+        if (attribute.InstanceCount != 1)
+            properties.Add(nameof(JobAttribute.InstanceCount));
+        return properties;
     }
 
     /// <summary>Describes job type options for an error message.</summary>

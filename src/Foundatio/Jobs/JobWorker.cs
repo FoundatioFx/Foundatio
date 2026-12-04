@@ -435,40 +435,26 @@ internal sealed class JobWorker
     }
 
     /// <summary>
-    /// Legacy <see cref="JobAttribute"/> settings for hosted jobs have no effect on durable jobs; say so instead of ignoring
-    /// them silently. Not for a <see cref="LegacyJob{TJob}"/> with a CRON schedule: the schedule replaces them, and they
-    /// stay for where the same class runs as a hosted job.
+    /// Legacy <see cref="JobAttribute"/> settings for hosted jobs have no effect on the legacy job a
+    /// <see cref="LegacyJob{TJob}"/> runs on demand; say so instead of ignoring them silently. Registration throws for
+    /// other job types; a legacy job may still run as a hosted job too, which reads them. Not for one with a CRON
+    /// schedule, which replaces them.
     /// </summary>
     private void WarnAboutIgnoredJobAttributeProperties()
     {
         var scheduled = _runtime.Registrations.Schedules.Values.Select(s => s.JobName).ToHashSet(StringComparer.Ordinal);
         var jobTypes = _runtime.Jobs
-            .Where(j => JobNaming.GetNamedType(j.Value.JobType) == j.Value.JobType || !scheduled.Contains(j.Key))
+            .Where(j => !scheduled.Contains(j.Key))
             .Select(j => JobNaming.GetNamedType(j.Value.JobType))
             .Distinct();
 
         foreach (var jobType in jobTypes)
         {
-            if (jobType.GetCustomAttribute<JobAttribute>() is not { } attribute)
+            if (jobType.GetCustomAttribute<JobAttribute>() is not { } attribute || JobRegistration.GetHostedProperties(attribute) is not { Count: > 0 } ignored)
                 continue;
 
-            var ignored = new List<string>();
-            if (!attribute.IsContinuous)
-                ignored.Add(nameof(JobAttribute.IsContinuous));
-            if (attribute.Interval is not null)
-                ignored.Add(nameof(JobAttribute.Interval));
-            if (attribute.InitialDelay is not null)
-                ignored.Add(nameof(JobAttribute.InitialDelay));
-            if (attribute.IterationLimit != -1)
-                ignored.Add(nameof(JobAttribute.IterationLimit));
-            if (attribute.InstanceCount != 1)
-                ignored.Add(nameof(JobAttribute.InstanceCount));
-
-            if (ignored.Count > 0)
-            {
-                _logger.LogWarning("[Job] sets {Properties} on {JobType}, which durable jobs ignore: a durable job runs once each time it is enqueued or its AddCronJob schedule fires, "
-                    + "and JobTypeOptions.MaxConcurrency limits how many run at once", String.Join(", ", ignored), jobType.Name);
-            }
+            _logger.LogWarning("[Job] sets {Properties} on {JobType}, which durable jobs ignore: a durable job runs once each time it is enqueued or its AddCronJob schedule fires, "
+                + "and JobTypeOptions.MaxConcurrency limits how many run at once", String.Join(", ", ignored), jobType.Name);
         }
     }
 

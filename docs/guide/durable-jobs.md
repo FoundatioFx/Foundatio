@@ -54,7 +54,7 @@ app.MapGet("/reports/{id}", async (string id, IJobClient jobs) =>
 
 The worker and scheduler start with the host in any process that registers jobs. A process that only enqueues needs the argument records and the same store as the workers, such as `UseRedis()`. An in-memory store is private to its process, so jobs enqueued into it run only there.
 
-A job with arguments is named after its arguments record, which is why `[Job(Name = ...)]` goes on `GenerateReport` rather than on the job class; putting it on the job class is rejected at startup. A job without arguments is named after its class, so its attribute goes on the class.
+A job with arguments is named after its arguments record, which is why `[Job(Name = ...)]` goes on `GenerateReport` rather than on the job class; putting it on the job class is rejected at startup. `[Job]` properties for hosted jobs (`Interval`, `InitialDelay`, `IsContinuous`, `IterationLimit`, `InstanceCount`) are rejected too: schedule an interval job with `AddCronJob` instead. A job without arguments is named after its class, so its attribute goes on the class.
 
 ## Using Redis
 

@@ -1280,11 +1280,23 @@ public class DurableJobsTests : TestWithLoggingBase
     }
 
     [Fact]
-    public async Task AddCronJob_OfAJobHandlerWithLegacySchedulingPropertiesOnJobAttribute_LogsThatTheyAreIgnored()
+    public void AddJobAndAddCronJob_OfAJobHandlerWithHostedJobPropertiesOnJobAttribute_Throw()
     {
-        await using var host = await StartAsync(j => j.AddCronJob<IntervalHandler>("0 * * * * *"));
+        var services = new ServiceCollection();
 
-        Assert.Contains(Log.LogEntries, e => e.LogLevel == LogLevel.Warning && e.Message.Contains("Interval") && e.Message.Contains(nameof(IntervalHandler)));
+        var added = Assert.Throws<ArgumentException>(() => services.AddFoundatioJobs(j => j.AddJob<IntervalHandler>()));
+        var scheduled = Assert.Throws<ArgumentException>(() => services.AddFoundatioJobs(j => j.AddCronJob<IntervalHandler>("0 * * * * *")));
+        var arguments = Assert.Throws<ArgumentException>(() => services.AddFoundatioJobs(j => j.AddJob<ContinuousArgumentsHandler>()));
+
+        foreach (var error in new[] { added, scheduled })
+        {
+            Assert.Contains("Interval", error.Message);
+            Assert.Contains(nameof(IntervalHandler), error.Message);
+            Assert.Contains("AddCronJob", error.Message);
+        }
+
+        Assert.Contains("IsContinuous, InstanceCount", arguments.Message);
+        Assert.Contains(nameof(ContinuousArguments), arguments.Message);
     }
 
     [Fact]
@@ -1829,6 +1841,14 @@ public class DurableJobsTests : TestWithLoggingBase
     public sealed class IntervalHandler : IJobHandler
     {
         public Task HandleAsync(IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    [Job(Name = "continuous-arguments", IsContinuous = false, InstanceCount = 2)]
+    public sealed record ContinuousArguments;
+
+    public sealed class ContinuousArgumentsHandler : IJobHandler<ContinuousArguments>
+    {
+        public Task HandleAsync(ContinuousArguments arguments, IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     /// <summary>The system clock moved by <paramref name="skew"/>; timers and timestamps are the system's.</summary>
