@@ -15,7 +15,8 @@ namespace Foundatio.Jobs;
 /// <remarks>
 /// The job is named after <typeparamref name="TJob"/>, so stored jobs and schedules keep their names. A successful
 /// <see cref="JobResult"/>'s message becomes the job's message. A failed result fails the attempt with its error, or
-/// with its message when it has none, and the job's retry policy decides whether it runs again. A cancelled result ends
+/// with its message when it has none. It isn't retried, as an <see cref="IJob"/> never was, unless its
+/// <see cref="JobTypeOptions.RetryPolicy"/> is set: <see cref="JobWorkerOptions.DefaultRetryPolicy"/> doesn't apply to it. A cancelled result ends
 /// the job as cancelled when its cancellation token fired. Otherwise the job chose not to run, as a
 /// <see cref="JobWithLockBase"/> does when its lock is held elsewhere: like the hosted job runner, that is not a
 /// failure, so the job succeeds with the result's message and is not retried. Implement

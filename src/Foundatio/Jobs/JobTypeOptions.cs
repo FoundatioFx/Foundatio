@@ -6,7 +6,10 @@ namespace Foundatio.Jobs;
 /// <summary>Settings for one job type.</summary>
 public sealed record JobTypeOptions
 {
-    /// <summary>Defaults to <see cref="JobWorkerOptions.DefaultRetryPolicy"/>.</summary>
+    /// <summary>
+    /// Defaults to <see cref="JobWorkerOptions.DefaultRetryPolicy"/>, except for a <see cref="LegacyJob{TJob}"/>, which
+    /// defaults to <see cref="Resilience.RetryPolicy.None"/>: a legacy <see cref="IJob"/> was never retried.
+    /// </summary>
     public RetryPolicy? RetryPolicy { get; init; }
 
     /// <summary>How many jobs of this type one instance runs at once. Limited by <see cref="JobWorkerOptions.MaxConcurrency"/>.</summary>

@@ -43,6 +43,14 @@ internal sealed class JobRegistration
             : ConfiguredOptions;
     }
 
+    /// <summary>
+    /// The job type's retry policy, or null to use <see cref="JobWorkerOptions.DefaultRetryPolicy"/>. A
+    /// <see cref="LegacyJob{TJob}"/> without one doesn't retry, as an <see cref="IJob"/> never was.
+    /// </summary>
+    public Resilience.RetryPolicy? RetryPolicy => Options.RetryPolicy ?? (IsLegacyJob ? Resilience.RetryPolicy.None : null);
+
+    private bool IsLegacyJob => JobType.IsGenericType && JobType.GetGenericTypeDefinition() == typeof(LegacyJob<>);
+
     /// <summary>Whether this registration and <paramref name="other"/> set the same options the same way.</summary>
     public bool HasSameOptions(JobRegistration other) => OptionsFactory == other.OptionsFactory && ConfiguredOptions == other.ConfiguredOptions;
 

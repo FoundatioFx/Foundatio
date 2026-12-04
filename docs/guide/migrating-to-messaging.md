@@ -193,13 +193,13 @@ public class ArchiveOrdersJob(IOrderArchive archive) : IJobHandler
 }
 ```
 
-- Return to succeed, and report a result message with `ReportProgressAsync`. Throw instead of returning `JobResult.FromException` or `FailedWithMessage`; the job's `RetryPolicy` retries it.
+- Return to succeed, and report a result message with `ReportProgressAsync`. Throw instead of returning `JobResult.FromException` or `FailedWithMessage`; the job's `RetryPolicy` retries it, 5 attempts by default, where an `IJob` was never retried. For a job that must not run again after a failure, such as one that moves money, set `JobTypeOptions.RetryPolicy = RetryPolicy.None`.
 - **Throw on cancellation, don't return.** A job that returns succeeds, even when its token fired: `if (ct.IsCancellationRequested) return JobResult.Cancelled;` becomes `ct.ThrowIfCancellationRequested();`. Thrown, a run cancelled with `CancelAsync` ends as `Cancelled`, and one interrupted by shutdown runs again later; returned, both are marked `Succeeded`, and a CRON occurrence interrupted by shutdown never runs.
 - A legacy job's `[Job(Name = "...")]` with spaces, such as `"Cleanup Data"`, is rejected: job names allow only letters, digits, `.`, `_` and `-`. Without the attribute, a durable job is named after the type's full name, not the hosted runner's display name.
 - Use `context.ScheduledFor` rather than the clock, so a late run or a retry processes the window it was scheduled for.
 - Keep the `[Job(Name = "...")]`, so stored jobs and schedules keep their names.
 
-To move a job before converting it, register the class unchanged with `j.AddLegacyJob<ArchiveOrdersJob>()`, enqueue it with `EnqueueAsync<LegacyJob<ArchiveOrdersJob>>()` and schedule it with `j.AddCronJob<LegacyJob<ArchiveOrdersJob>>("0 3 * * *")`. It keeps its name; a failed `JobResult` fails the attempt and is retried, and a successful result's message becomes the job's message.
+To move a job before converting it, register the class unchanged with `j.AddLegacyJob<ArchiveOrdersJob>()`, enqueue it with `EnqueueAsync<LegacyJob<ArchiveOrdersJob>>()` and schedule it with `j.AddCronJob<LegacyJob<ArchiveOrdersJob>>("0 3 * * *")`. It keeps its name; a failed `JobResult` fails the job without a retry, as before, unless you give it a `JobTypeOptions.RetryPolicy`, and a successful result's message becomes the job's message.
 
 ## Tests
 

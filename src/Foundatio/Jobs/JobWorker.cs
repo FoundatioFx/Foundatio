@@ -276,7 +276,7 @@ internal sealed class JobWorker
     private async Task RunAsync(JobInfo job, long leaseStarted)
     {
         var registration = _runtime.Jobs[job.Name];
-        var policy = registration.Options.RetryPolicy ?? _runtime.Options.DefaultRetryPolicy;
+        var policy = registration.RetryPolicy ?? _runtime.Options.DefaultRetryPolicy;
         using var logScope = _logger.BeginScope(new LogScopeState("job.id", job.Id, "job.name", job.Name));
         var (counter, handler) = _tracking[job.Name];
 

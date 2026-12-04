@@ -160,6 +160,46 @@ public class DurableJobsTests : TestWithLoggingBase
         Assert.Equal(error, job.Error);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyJob_WithoutARetryPolicy_DoesNotRetryAFailedRun(bool scheduled)
+    {
+        _probe.LegacyResult = "failed";
+        await using var host = await StartAsync(j =>
+        {
+            j.Configure(o => o.DefaultRetryPolicy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(50)) });
+            if (scheduled)
+                j.AddCronJob<LegacyJob<ResultLegacyJob>>("0 0 1 1 *");
+            else
+                j.AddLegacyJob<ResultLegacyJob>();
+        });
+
+        var handle = await host.Jobs.EnqueueAsync<LegacyJob<ResultLegacyJob>>(cancellationToken: TestCancellationToken);
+        var job = await handle.WaitForCompletionAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+
+        Assert.Equal(JobState.Failed, job.State);
+        Assert.Equal(1, job.Attempt);
+        Assert.Equal(1, _probe.RunCount);
+    }
+
+    [Fact]
+    public async Task LegacyJob_WithARetryPolicy_RetriesAFailedRun()
+    {
+        _probe.LegacyResult = "failed";
+        await using var host = await StartAsync(j => j.AddCronJob<LegacyJob<ResultLegacyJob>>("0 0 1 1 *", new CronJobOptions
+        {
+            JobTypeOptions = new JobTypeOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 2, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(50)) } }
+        }));
+
+        var handle = await host.Jobs.EnqueueAsync<LegacyJob<ResultLegacyJob>>(cancellationToken: TestCancellationToken);
+        var job = await handle.WaitForCompletionAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+
+        Assert.Equal(JobState.Failed, job.State);
+        Assert.Equal(2, job.Attempt);
+        Assert.Equal(2, _probe.RunCount);
+    }
+
     [Fact]
     public async Task LegacyJob_WhenItsLockIsHeld_SucceedsWithTheLockMessageWithoutRetrying()
     {
@@ -1988,6 +2028,7 @@ public class DurableJobsTests : TestWithLoggingBase
     {
         public async Task<JobResult> RunAsync(CancellationToken cancellationToken = default)
         {
+            Interlocked.Increment(ref probe.RunCount);
             switch (probe.LegacyResult)
             {
                 case "failed":
