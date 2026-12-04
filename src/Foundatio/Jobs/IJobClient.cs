@@ -28,7 +28,11 @@ public interface IJobClient
     /// <paramref name="jobName"/> is not a valid name, or names a job registered in this process that takes arguments:
     /// enqueue those with <see cref="EnqueueAsync{TArgs}(TArgs, EnqueueOptions?, CancellationToken)"/>.
     /// </exception>
-    Task<JobHandle> EnqueueAsync(string jobName, EnqueueOptions? options = null, CancellationToken cancellationToken = default);
+    /// <remarks>
+    /// It has its own name, not an <c>EnqueueAsync</c> overload, so <c>EnqueueAsync(text)</c> keeps enqueueing the
+    /// <see cref="IJobHandler{TArgs}"/> of <see cref="string"/> arguments.
+    /// </remarks>
+    Task<JobHandle> EnqueueByNameAsync(string jobName, EnqueueOptions? options = null, CancellationToken cancellationToken = default);
 
     /// <summary>Returns the job, or null when it does not exist or its retention has run out.</summary>
     Task<JobDetails?> GetAsync(string jobId, CancellationToken cancellationToken = default);

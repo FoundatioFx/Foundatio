@@ -117,7 +117,7 @@ await jobs.EnqueueAsync(new GenerateReport("csv", 7), new EnqueueOptions
 var handle = await jobs.EnqueueAsync<CleanupJob>();   // a job without arguments
 JobDetails done = await handle.WaitForCompletionAsync(TimeSpan.FromMinutes(1));
 
-await jobs.EnqueueAsync("MyApp.Jobs.CleanupJob");       // the same, by its job name
+await jobs.EnqueueByNameAsync("MyApp.Jobs.CleanupJob");   // the same, by its job name
 ```
 
 Enqueuing by name suits an admin "run now" endpoint that has only the name from `JobDetails.Name` or `JobNames.Of(type)`, and works from a process that doesn't reference the job class. It is for jobs without arguments: in a process that registers the job, naming one that takes arguments throws.

@@ -66,7 +66,7 @@ internal sealed class JobClient : IJobClient, IDisposable
         return CreateAsync(name.Name, ReadOnlyMemory<byte>.Empty, options, cancellationToken, enqueuedName: name);
     }
 
-    public Task<JobHandle> EnqueueAsync(string jobName, EnqueueOptions? options = null, CancellationToken cancellationToken = default)
+    public Task<JobHandle> EnqueueByNameAsync(string jobName, EnqueueOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (!_namedJobs.TryGetValue(jobName ?? throw new ArgumentNullException(nameof(jobName)), out var name))
         {

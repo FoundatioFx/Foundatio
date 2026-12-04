@@ -289,13 +289,13 @@ public class DurableJobsTests : TestWithLoggingBase
     }
 
     [Fact]
-    public async Task EnqueueAsync_ByJobName_RunsTheArgumentFreeJobInWhicheverProcessRunsIt()
+    public async Task EnqueueByNameAsync_RunsTheArgumentFreeJobInWhicheverProcessRunsIt()
     {
         await using var producer = await StartAsync(_ => { });
         await using var worker = await StartAsync(j => j.AddJob<TickJob>().AddLegacyJob<LegacyCleanupJob>());
 
-        var tick = await producer.Jobs.EnqueueAsync("tick", new EnqueueOptions { CorrelationId = "run-now" }, TestCancellationToken);
-        var legacy = await worker.Jobs.EnqueueAsync(JobNames.Of(typeof(LegacyCleanupJob)), cancellationToken: TestCancellationToken);
+        var tick = await producer.Jobs.EnqueueByNameAsync("tick", new EnqueueOptions { CorrelationId = "run-now" }, TestCancellationToken);
+        var legacy = await worker.Jobs.EnqueueByNameAsync(JobNames.Of(typeof(LegacyCleanupJob)), cancellationToken: TestCancellationToken);
 
         var job = await tick.WaitForCompletionAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
         Assert.Equal(JobState.Succeeded, job.State);
@@ -305,13 +305,26 @@ public class DurableJobsTests : TestWithLoggingBase
     }
 
     [Fact]
-    public async Task EnqueueAsync_ByTheNameOfAJobThatTakesArguments_ThrowsWhereTheJobIsRegistered()
+    public async Task EnqueueAsync_OfStringArguments_EnqueuesTheStringJobRatherThanAJobByThatName()
+    {
+        await using var host = await StartAsync(j => j.AddJob<EchoTextJob>());
+
+        var handle = await host.Jobs.EnqueueAsync("hello", cancellationToken: TestCancellationToken);
+
+        var job = await handle.WaitForCompletionAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+        Assert.Equal(JobState.Succeeded, job.State);
+        Assert.Equal("echo hello", job.Message);
+        Assert.Equal(JobNames.Of(typeof(string)), job.Name);
+    }
+
+    [Fact]
+    public async Task EnqueueByNameAsync_OfAJobThatTakesArguments_ThrowsWhereTheJobIsRegistered()
     {
         await using var host = await StartAsync(j => j.AddJob<ResizeImageJob>());
 
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => host.Jobs.EnqueueAsync(JobNames.Of<ResizeImage>(), cancellationToken: TestCancellationToken));
-        await Assert.ThrowsAsync<ArgumentException>(() => host.Jobs.EnqueueAsync("not valid!", cancellationToken: TestCancellationToken));
-        await Assert.ThrowsAsync<ArgumentException>(() => host.Jobs.EnqueueAsync(" ", cancellationToken: TestCancellationToken));
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => host.Jobs.EnqueueByNameAsync(JobNames.Of<ResizeImage>(), cancellationToken: TestCancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => host.Jobs.EnqueueByNameAsync("not valid!", cancellationToken: TestCancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => host.Jobs.EnqueueByNameAsync(" ", cancellationToken: TestCancellationToken));
 
         Assert.Contains("takes ResizeImage arguments", error.Message);
         Assert.Equal(0, await host.Jobs.CountAsync(cancellationToken: TestCancellationToken));
@@ -1931,6 +1944,11 @@ public class DurableJobsTests : TestWithLoggingBase
             await context.ReportProgressAsync(50, "halfway", cancellationToken);
             await context.ReportProgressAsync(100, $"resized {arguments.File} to {arguments.Width}px", cancellationToken);
         }
+    }
+
+    public sealed class EchoTextJob : IJobHandler<string>
+    {
+        public Task HandleAsync(string arguments, IJobContext context, CancellationToken cancellationToken) => context.ReportProgressAsync(100, $"echo {arguments}", cancellationToken);
     }
 
     public sealed class OtherResizeImageJob : IJobHandler<ResizeImage>
