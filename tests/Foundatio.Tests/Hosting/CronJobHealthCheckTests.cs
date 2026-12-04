@@ -80,7 +80,7 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         var entry = await CheckAsync(other);
 
         Assert.Equal(HealthStatus.Degraded, entry.Status);
-        Assert.Equal($"No occurrence of CRON schedule {Schedule} scheduled in the last 00:00:15 has succeeded", entry.Description);
+        Assert.Equal($"No occurrence of CRON schedule {Schedule} scheduled in the last 00:00:15 has succeeded; {NoOccurrenceCreated}", entry.Description);
     }
 
     /// <summary>
@@ -241,7 +241,36 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         var entry = await CheckAsync(other);
 
         Assert.Equal(HealthStatus.Unhealthy, entry.Status);
-        Assert.Contains("has succeeded", entry.Description);
+        Assert.Equal($"No occurrence of CRON schedule {Schedule} scheduled in the last 00:00:15 has succeeded; the latest, {claimed.Id}, scheduled for "
+            + "2026-01-01T12:00:00.0000000+00:00, failed on attempt 1: Elasticsearch is down", entry.Description);
+        Assert.Equal(claimed.Id, entry.Data["latestJobId"]);
+        Assert.Equal("Failed", entry.Data["latestState"]);
+        Assert.Equal(1, entry.Data["latestAttempt"]);
+        Assert.Equal("Elasticsearch is down", entry.Data["latestError"]);
+        Assert.Equal(new DateTimeOffset(2026, 1, 1, 12, 0, 5, TimeSpan.Zero), entry.Data["nextDue"]);
+    }
+
+    [Fact]
+    public async Task AddFoundatioCronJob_WhenTheLatestOccurrenceIsStuck_SaysWhetherItIsRunningOrNeverStarted()
+    {
+        var other = await StartAsync(runsSchedule: false);
+        var occurrence = new DateTimeOffset(2026, 1, 1, 12, 0, 5, TimeSpan.Zero);
+        await _store.CreateAsync(new JobInfo { Id = "cron:tests.count-events:20260101T120005Z", Name = Schedule, ScheduleName = Schedule, CreatedAt = occurrence, AvailableAt = occurrence }, TestCancellationToken);
+        _time.Advance(TimeSpan.FromSeconds(16));
+
+        var queued = await CheckAsync(other);
+
+        Assert.Equal(HealthStatus.Degraded, queued.Status);
+        Assert.EndsWith($"the latest, cron:tests.count-events:20260101T120005Z, scheduled for 2026-01-01T12:00:05.0000000+00:00, is queued and has not started: "
+            + $"check that a running process runs job {Schedule}", queued.Description);
+        Assert.Equal("Queued", queued.Data["latestState"]);
+
+        var claimed = await _store.ClaimOneAsync(new JobClaimRequest { Names = [Schedule], WorkerId = "worker-7", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken);
+        await _store.ReportProgressAsync(claimed!.Id, claimed.ClaimToken!, 40, null, TestCancellationToken);
+        var running = await CheckAsync(other);
+
+        Assert.EndsWith("has been running since 2026-01-01T12:00:16.0000000+00:00 on worker-7 (attempt 1, 40% done)", running.Description);
+        Assert.Equal("worker-7", running.Data["latestWorkerId"]);
     }
 
     [Theory]
@@ -262,7 +291,7 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         _time.Advance(TimeSpan.FromSeconds(1));
         entry = await CheckAsync(host);
         Assert.Equal(HealthStatus.Degraded, entry.Status);
-        Assert.Equal($"No occurrence of CRON schedule {Schedule} scheduled in the last {FormatWindow(window)} has succeeded", entry.Description);
+        Assert.Equal($"No occurrence of CRON schedule {Schedule} scheduled in the last {FormatWindow(window)} has succeeded; {NoOccurrenceCreated}", entry.Description);
     }
 
     [Fact]
@@ -534,6 +563,8 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         var report = await provider.GetRequiredService<HealthCheckService>().CheckHealthAsync(r => r.Name == Check, TestCancellationToken);
         return report.Entries[Check];
     }
+
+    private const string NoOccurrenceCreated = "the job store has no job for any occurrence in that time, so none was created: check that a running process schedules it (and that RunJobsWhere doesn't leave it out)";
 
     private static string FormatWindow(TimeSpan window) => window.ToString("c", System.Globalization.CultureInfo.InvariantCulture);
 
