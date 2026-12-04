@@ -57,7 +57,7 @@ public static class MessagingServiceCollectionExtensions
 
     private static IMessageClient CreateClient(IServiceProvider services, MessagingRegistrations registrations)
     {
-        IMessageClient client = new MessageClient(services.GetRequiredService<MessagingRuntime>(), registrations.Handlers);
+        IMessageClient client = new MessageClient(services.GetRequiredService<MessagingRuntime>(), registrations.Handlers, registrations.Middleware);
         foreach (var decorate in registrations.ClientDecorators)
             client = decorate(services, client);
 

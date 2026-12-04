@@ -24,16 +24,19 @@ internal sealed class MessageClient : IMessageClient
     private readonly string _queueSystem;
     private readonly string _topicSystem;
     private readonly IReadOnlyList<MessageHandlerRegistration> _handlers;
+    private readonly IReadOnlyList<Func<IServiceProvider, IMessageMiddleware>> _middleware;
     private readonly ConcurrentDictionary<string, byte> _reportedUnsupportedOptions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Type, byte> _checkedSends = new();
     private readonly ConcurrentDictionary<Type, byte> _checkedPublishes = new();
 
     /// <param name="runtime">The runtime it sends on.</param>
     /// <param name="handlers">This app's registered handlers, to warn when a message is sent to the wrong kind of handler.</param>
-    public MessageClient(MessagingRuntime runtime, IReadOnlyList<MessageHandlerRegistration>? handlers = null)
+    /// <param name="middleware">The app's <see cref="IMessageMiddleware"/>, which runs around <see cref="SubscribeAsync{T}"/> handlers too.</param>
+    public MessageClient(MessagingRuntime runtime, IReadOnlyList<MessageHandlerRegistration>? handlers = null, IReadOnlyList<Func<IServiceProvider, IMessageMiddleware>>? middleware = null)
     {
         _runtime = runtime;
         _handlers = handlers ?? [];
+        _middleware = middleware ?? [];
         _logger = runtime.LoggerFactory.CreateLogger<MessageClient>();
         _queueSystem = MessagingInstruments.GetSystemName(runtime.QueueTransport);
         _topicSystem = ReferenceEquals(runtime.TopicTransport, runtime.QueueTransport) ? _queueSystem : MessagingInstruments.GetSystemName(runtime.TopicTransport);
@@ -69,6 +72,7 @@ internal sealed class MessageClient : IMessageClient
         _runtime.Types.GetRoute(typeof(T)).ThrowIfMisdirected(MessageDestinationKind.Topic);
         var registration = MessageHandlerRegistration.ForDelegate(handler, MessageHandlerKind.Subscriber, options);
         registration.Resolve(EmptyServiceProvider.Instance, o => o, _runtime.Options.TestRetryDelay);
+        registration.UseMiddleware(_middleware);
         _runtime.RegisterDerivedTypes(typeof(T));
         var processor = await _runtime.StartProcessorAsync(_runtime.GetSource(registration), [registration], retryInBackground: false, cancellationToken).AnyContext();
         return new AsyncDisposableAction(() => _runtime.StopProcessorAsync(processor));

@@ -352,7 +352,7 @@ services.AddFoundatioMessaging(m => m
     .AddConsumer<SendReceiptHandler>());
 ```
 
-- It runs for every handler registered with `AddConsumer` or `AddSubscriber`, once per handler and delivery, inside the handler's DI scope: a middleware class is resolved from it (registered as scoped unless you registered it), so the `TenantContext` it sets is the one the handler's constructor gets. Delegate handlers get the same scope through `context.Services`.
+- It runs for every handler registered with `AddConsumer` or `AddSubscriber` or subscribed at runtime with `SubscribeAsync`, once per handler and delivery, inside the handler's DI scope: a middleware class is resolved from it (registered as scoped unless you registered it), so the `TenantContext` it sets is the one the handler's constructor gets. Delegate handlers get the same scope through `context.Services`.
 - Middleware added first runs outermost, and `next` runs the rest and then the handler.
 - It decides the outcome as handler code would: throwing is a failed attempt and is retried, returning without calling `next` skips the handler and completes the message, and `context.DeadLetter(...)` or `context.Retry(...)` settle it that way.
 - The legacy `IMessageBus` subscribers of `AddLegacyMessageBus()` don't go through it. Jobs have their own, `j.UseMiddleware<T>()` with `IJobMiddleware` (see [durable jobs](./durable-jobs#middleware)); a class may implement both.

@@ -5,8 +5,8 @@ using System.Threading.Tasks;
 namespace Foundatio.Messaging;
 
 /// <summary>
-/// Runs around every message handler registered with <c>AddConsumer</c> or <c>AddSubscriber</c>, for cross-cutting
-/// work such as restoring a tenant, a tracking id or a log scope from <see cref="IHandlerContext.Headers"/>, without a
+/// Runs around every message handler registered with <c>AddConsumer</c> or <c>AddSubscriber</c>, or subscribed with
+/// <see cref="IMessageClient.SubscribeAsync{T}"/>, for cross-cutting work such as restoring a tenant, a tracking id or a log scope from <see cref="IHandlerContext.Headers"/>, without a
 /// handler base class. Register it with <see cref="FoundatioMessagingBuilder.UseMiddleware{TMiddleware}"/>.
 /// </summary>
 /// <remarks>
