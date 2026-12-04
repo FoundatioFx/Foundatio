@@ -137,12 +137,11 @@ The suite cannot see your broker's internals, so add tests of your own for what 
 
 ## Job store
 
-Implement `IJobStore`. [View source](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio/Jobs/Store)
+Implement `IJobStore` (9 methods, none with a default body). [View source](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio/Jobs/Store)
 
 - `CreateAsync` (returns the job's id, or null if the id exists), `GetAsync`, `QueryAsync` (newest first, continuation token), `CountAsync`, `DeleteAsync`. Persist every field of `JobInfo`, including all `Headers` exactly as given (case-sensitive names, possibly empty values).
-- `CreateAsync(job, availableAfter)`: what `IJobClient` calls for immediate and delayed jobs. Make the job available `availableAfter` after now on the database's clock rather than at `job.AvailableAt`, which comes from the producer's clock, and set `ScheduledFor` to that time when it is `default`. The default implementation uses `job.AvailableAt`, so a producer whose clock runs ahead of the others delays its jobs by the difference.
-- `ClaimAsync`: atomically take the longest-due job among the requested names: queued and available, or running with an expired lease. Increment `Attempt`, issue a new `ClaimToken` and lease.
-- `ClaimBatchAsync`: claim up to `maxCount` jobs at once, longest due first, each as `ClaimAsync` would and with its own `ClaimToken`. Workers call it to fill all their free slots, so a store with a network round trip should claim the batch in one call (one script, statement or transaction); the default implementation claims one job with `ClaimAsync`, which caps a worker at one job per round trip. Take no more of a name than `JobClaimRequest.MaxPerName` allows (a worker sets it for job types with `MaxConcurrency`), and keep filling the batch with the other names' jobs.
+- `CreateAsync(job, availableAfter)`: when `availableAfter` is set (`IJobClient` sets it for immediate and delayed jobs), make the job available that long after now on the database's clock rather than at `job.AvailableAt`, which comes from the producer's clock, and set `ScheduledFor` to that time when it is `default`. When it is null (CRON occurrences and `RunAt`), use `job.AvailableAt`. A store with no clock of its own can always use `job.AvailableAt`, which the client sets to its own now plus `availableAfter`.
+- `ClaimAsync(request, maxCount)`: atomically claim up to `maxCount` jobs among the requested names, longest due first: queued and available, or running with an expired lease. Increment each one's `Attempt`, and issue it its own `ClaimToken` and lease. Workers call it to fill all their free slots, so a store with a network round trip should claim the batch in one call (one script, statement or transaction). Take no more of a name than `JobClaimRequest.MaxPerName` allows (a worker sets it for job types with `MaxConcurrency`), and keep filling the batch with the other names' jobs.
 - `RenewAsync`, `ReportProgressAsync`, `CompleteAsync`: only for the current claim token. Completion is fenced by the token, not the lease, so a slow worker that wasn't replaced can still record its result.
 - `RequestCancellationAsync`: queued jobs become cancelled; running jobs are flagged and `RenewAsync` reports it.
 - Terminal jobs expire after `JobCompletion.RetainFor` (or the `retainFor` of a cancelled queued job), or at `JobInfo.RetainUntil` if that is later; a zero `RetainFor` on a job without `RetainUntil` means reads stop returning the job at once. CRON occurrences set `RetainUntil` so an occurrence can't be created again while a scheduler could still create it. A job that succeeds drops its `Payload` and keeps the rest of its record; failed and cancelled jobs keep theirs.
@@ -153,7 +152,7 @@ A SQL store does these with columns and partial unique indexes. For the concurre
 
 Use the database's clock for "now" so workers with skewed clocks agree. Throw database and connection errors as `JobStoreException` (in `Foundatio.Jobs`), with the client's exception as its inner exception, so apps calling `IJobClient` catch one type on every store, as transports throw `MessageBusException`; keep `ArgumentException` for invalid arguments and let `OperationCanceledException` through. Prove it with `JobStoreTestsBase`, exactly like the transport suite.
 
-To wrap a store (logging, metrics, fault injection in tests), derive from `JobStoreDecorator` and override only the calls you change. It forwards every member, including `ClaimBatchAsync` and `CreateAsync(job, availableAfter)`; a wrapper that implements `IJobStore` itself and forwards only the required members silently falls back to their defaults, claiming one job per call and timing delayed jobs by the caller's clock.
+To wrap a store (logging, metrics, fault injection in tests), derive from `JobStoreDecorator` and override only the calls you change; it forwards every member.
 
 ## Outbox store
 

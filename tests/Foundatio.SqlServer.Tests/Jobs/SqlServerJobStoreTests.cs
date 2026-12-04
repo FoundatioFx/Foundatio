@@ -40,7 +40,7 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
         await Assert.ThrowsAsync<JobStoreException>(() => store.GetAsync("unreachable-1", TestCancellationToken));
         await Assert.ThrowsAsync<JobStoreException>(() => store.QueryAsync(new JobQuery(), TestCancellationToken));
         await Assert.ThrowsAsync<JobStoreException>(() => store.CountAsync(null, null, TestCancellationToken));
-        await Assert.ThrowsAsync<JobStoreException>(() => store.ClaimBatchAsync(claim, 10, TestCancellationToken));
+        await Assert.ThrowsAsync<JobStoreException>(() => store.ClaimAsync(claim, 10, TestCancellationToken));
         await Assert.ThrowsAsync<JobStoreException>(() => store.RenewAsync("unreachable-1", "token", TimeSpan.FromSeconds(30), TestCancellationToken));
         await Assert.ThrowsAsync<JobStoreException>(() => store.CompleteAsync("unreachable-1", "token", JobCompletion.Succeeded(TimeSpan.FromMinutes(1)), TestCancellationToken));
         await Assert.ThrowsAsync<JobStoreException>(() => store.RequestCancellationAsync("unreachable-1", TimeSpan.FromMinutes(1), TestCancellationToken));
@@ -62,7 +62,7 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
                 using (new SqlServerTransactionScope(transaction))
                     Assert.Equal(committed.Id, await Store.CreateAsync(committed, TestCancellationToken));
 
-                Assert.Null(await Store.ClaimAsync(Claim(committed.Name), TestCancellationToken));
+                Assert.Null(await Store.ClaimOneAsync(Claim(committed.Name), TestCancellationToken));
                 await transaction.CommitAsync(TestCancellationToken);
             }
 
@@ -75,9 +75,9 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
             }
         }
 
-        Assert.Equal(committed.Id, (await Store.ClaimAsync(Claim(committed.Name), TestCancellationToken))?.Id);
+        Assert.Equal(committed.Id, (await Store.ClaimOneAsync(Claim(committed.Name), TestCancellationToken))?.Id);
         Assert.Null(await Store.GetAsync(rolledBack.Id, TestCancellationToken));
-        Assert.Null(await Store.ClaimAsync(Claim(committed.Name), TestCancellationToken));
+        Assert.Null(await Store.ClaimOneAsync(Claim(committed.Name), TestCancellationToken));
     }
 
     [Fact]
@@ -108,7 +108,7 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
         await ExecuteAsync(script);
         await ExecuteAsync(script);
         Assert.Equal(job.Id, await store.CreateAsync(job, TestCancellationToken));
-        Assert.Equal(job.Id, (await store.ClaimAsync(Claim(job.Name), TestCancellationToken))?.Id);
+        Assert.Equal(job.Id, (await store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))?.Id);
         Assert.Null(await Store.GetAsync(job.Id, TestCancellationToken));
     }
 
@@ -139,7 +139,7 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
 
         Assert.Equal(lower.Id, await Store.CreateAsync(lower, TestCancellationToken));
         Assert.Equal(upper.Id, await Store.CreateAsync(upper, TestCancellationToken));
-        Assert.Null(await Store.ClaimAsync(Claim(name.ToUpperInvariant()), TestCancellationToken));
+        Assert.Null(await Store.ClaimOneAsync(Claim(name.ToUpperInvariant()), TestCancellationToken));
         Assert.Equal(2, await Store.CountAsync(JobState.Queued, name, TestCancellationToken));
     }
 
@@ -148,7 +148,7 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
     {
         var job = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
-        var claimed = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        var claimed = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
         Assert.True(await Store.CompleteAsync(job.Id, claimed.ClaimToken!, JobCompletion.Failed(TimeSpan.FromMilliseconds(200), "failed"), TestCancellationToken));
         Assert.Equal(1, await CountRowsAsync(job.Id));
 

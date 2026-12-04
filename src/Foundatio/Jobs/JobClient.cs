@@ -199,9 +199,7 @@ internal sealed class JobClient : IJobClient, IDisposable
         string? id;
         try
         {
-            id = runAt is not null
-                ? await _runtime.Store.CreateAsync(job, cancellationToken).AnyContext()
-                : await _runtime.Store.CreateAsync(job, availableAfter, cancellationToken).AnyContext();
+            id = await _runtime.Store.CreateAsync(job, runAt is null ? availableAfter : null, cancellationToken).AnyContext();
         }
         // The scheduler's enqueues are reported by its own status.
         catch (Exception ex) when (scheduleName is null && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))

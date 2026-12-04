@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Jobs;
@@ -20,17 +21,17 @@ public sealed class FlakyJobStore(TimeProvider timeProvider) : IJobStore
     /// <summary>Claiming returns a job without a name, which a correct store never does, so the claim loop crashes.</summary>
     public bool ReturnCorruptJob { get; set; }
 
-    public Task<string?> CreateAsync(JobInfo job, CancellationToken cancellationToken = default)
-        => FailCreate ? throw new InvalidOperationException("The job store is read-only") : _inner.CreateAsync(job, cancellationToken);
+    public Task<string?> CreateAsync(JobInfo job, TimeSpan? availableAfter, CancellationToken cancellationToken = default)
+        => FailCreate ? throw new InvalidOperationException("The job store is read-only") : _inner.CreateAsync(job, availableAfter, cancellationToken);
 
-    public async Task<JobInfo?> ClaimAsync(JobClaimRequest request, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<JobInfo>> ClaimAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default)
     {
         if (ReturnCorruptJob)
-            return new JobInfo { Id = "corrupt", Name = null! };
+            return [new JobInfo { Id = "corrupt", Name = null! }];
         if (FailClaim)
             throw new InvalidOperationException("The job store timed out");
 
-        return await _inner.ClaimAsync(request, cancellationToken);
+        return await _inner.ClaimAsync(request, maxCount, cancellationToken);
     }
 
     public Task<JobInfo?> GetAsync(string jobId, CancellationToken cancellationToken = default) => _inner.GetAsync(jobId, cancellationToken);

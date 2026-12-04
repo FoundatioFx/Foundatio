@@ -156,7 +156,7 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         for (int i = 0; i < 1000; i++)
         {
             await _store.CreateAsync(new JobInfo { Id = $"adhoc-{i}", Name = Schedule, CreatedAt = _time.GetUtcNow(), AvailableAt = _time.GetUtcNow() }, TestCancellationToken);
-            var claimed = await _store.ClaimAsync(new JobClaimRequest { Names = [Schedule], WorkerId = "w", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken);
+            var claimed = await _store.ClaimOneAsync(new JobClaimRequest { Names = [Schedule], WorkerId = "w", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken);
             await _store.CompleteAsync(claimed!.Id, claimed.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromDays(1)), TestCancellationToken);
         }
 
@@ -217,7 +217,7 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         var noon = _time.GetUtcNow();
         _time.Advance(TimeSpan.FromMinutes(30));
         await _store.CreateAsync(new JobInfo { Id = "cron:tests.count-events:20260101T120000Z", Name = Schedule, ScheduleName = Schedule, CreatedAt = _time.GetUtcNow(), AvailableAt = noon, ScheduledFor = noon }, TestCancellationToken);
-        var claimed = await _store.ClaimAsync(new JobClaimRequest { Names = [Schedule], WorkerId = "w", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken);
+        var claimed = await _store.ClaimOneAsync(new JobClaimRequest { Names = [Schedule], WorkerId = "w", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken);
         await _store.CompleteAsync(claimed!.Id, claimed.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromDays(1)), TestCancellationToken);
         var status = checker.GetRequiredService<JobsStatus>();
 
@@ -235,7 +235,7 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
     {
         var other = await StartAsync(runsSchedule: false, failureStatus: HealthStatus.Unhealthy);
         await _store.CreateAsync(new JobInfo { Id = "cron:tests.count-events:20260101T120000Z", Name = Schedule, ScheduleName = Schedule, CreatedAt = _time.GetUtcNow(), AvailableAt = _time.GetUtcNow() }, TestCancellationToken);
-        var claimed = await _store.ClaimAsync(new JobClaimRequest { Names = [Schedule], WorkerId = "w", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken);
+        var claimed = await _store.ClaimOneAsync(new JobClaimRequest { Names = [Schedule], WorkerId = "w", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken);
         await _store.CompleteAsync(claimed!.Id, claimed.ClaimToken!, JobCompletion.Failed(TimeSpan.FromDays(1), "Elasticsearch is down"), TestCancellationToken);
 
         var entry = await CheckAsync(other);

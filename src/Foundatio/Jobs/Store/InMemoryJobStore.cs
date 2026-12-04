@@ -35,12 +35,7 @@ public sealed class InMemoryJobStore : IJobStore
     }
 
     /// <inheritdoc />
-    Task<string?> IJobStore.CreateAsync(JobInfo job, CancellationToken cancellationToken) => CreateAsync(job, null);
-
-    /// <inheritdoc />
-    Task<string?> IJobStore.CreateAsync(JobInfo job, TimeSpan availableAfter, CancellationToken cancellationToken) => CreateAsync(job, (TimeSpan?)availableAfter);
-
-    private Task<string?> CreateAsync(JobInfo job, TimeSpan? availableAfter)
+    Task<string?> IJobStore.CreateAsync(JobInfo job, TimeSpan? availableAfter, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentException.ThrowIfNullOrWhiteSpace(job.Id);
@@ -176,15 +171,7 @@ public sealed class InMemoryJobStore : IJobStore
     }
 
     /// <inheritdoc />
-    Task<JobInfo?> IJobStore.ClaimAsync(JobClaimRequest request, CancellationToken cancellationToken)
-    {
-        ValidateClaim(request);
-        lock (_lock)
-            return Task.FromResult(ClaimNextLocked(request, RemoveExpired()));
-    }
-
-    /// <inheritdoc />
-    Task<IReadOnlyList<JobInfo>> IJobStore.ClaimBatchAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken)
+    Task<IReadOnlyList<JobInfo>> IJobStore.ClaimAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken)
     {
         ValidateClaim(request);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxCount, 1);

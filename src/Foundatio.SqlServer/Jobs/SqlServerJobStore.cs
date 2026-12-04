@@ -471,12 +471,7 @@ public sealed class SqlServerJobStore : IJobStore
     }
 
     /// <inheritdoc />
-    Task<string?> IJobStore.CreateAsync(JobInfo job, CancellationToken cancellationToken) => CreateAsync(job, null, cancellationToken);
-
-    /// <inheritdoc />
-    Task<string?> IJobStore.CreateAsync(JobInfo job, TimeSpan availableAfter, CancellationToken cancellationToken) => CreateAsync(job, availableAfter, cancellationToken);
-
-    private async Task<string?> CreateAsync(JobInfo job, TimeSpan? availableAfter, CancellationToken cancellationToken)
+    async Task<string?> IJobStore.CreateAsync(JobInfo job, TimeSpan? availableAfter, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(job);
         ValidateText(job.Id, MaxIdLength, "job id");
@@ -637,14 +632,7 @@ public sealed class SqlServerJobStore : IJobStore
     }
 
     /// <inheritdoc />
-    async Task<JobInfo?> IJobStore.ClaimAsync(JobClaimRequest request, CancellationToken cancellationToken)
-    {
-        var claimed = await ((IJobStore)this).ClaimBatchAsync(request, 1, cancellationToken).AnyContext();
-        return claimed.Count > 0 ? claimed[0] : null;
-    }
-
-    /// <inheritdoc />
-    async Task<IReadOnlyList<JobInfo>> IJobStore.ClaimBatchAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken)
+    async Task<IReadOnlyList<JobInfo>> IJobStore.ClaimAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Names);

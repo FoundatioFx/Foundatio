@@ -7,10 +7,8 @@ using System.Threading.Tasks;
 namespace Foundatio.Jobs.Store;
 
 /// <summary>
-/// An <see cref="IJobStore"/> that passes every call to another one, including the members <see cref="IJobStore"/>
-/// gives a default body. Derive from it to log, measure or fail some calls, and override only those: a wrapper that
-/// implements <see cref="IJobStore"/> itself and forwards only the required members silently turns batch claims into
-/// claims of one job and creates delayed jobs on the caller's clock, because the defaults call back into the wrapper.
+/// An <see cref="IJobStore"/> that passes every call to another one. Derive from it to log, measure or fail some calls,
+/// and override only those.
 /// </summary>
 /// <example>
 /// <code>
@@ -18,10 +16,10 @@ namespace Foundatio.Jobs.Store;
 /// {
 ///     public int Claims;
 ///
-///     public override Task&lt;IReadOnlyList&lt;JobInfo&gt;&gt; ClaimBatchAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default)
+///     public override Task&lt;IReadOnlyList&lt;JobInfo&gt;&gt; ClaimAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default)
 ///     {
 ///         Interlocked.Increment(ref Claims);
-///         return base.ClaimBatchAsync(request, maxCount, cancellationToken);
+///         return base.ClaimAsync(request, maxCount, cancellationToken);
 ///     }
 /// }
 /// </code>
@@ -40,10 +38,7 @@ public abstract class JobStoreDecorator : IJobStore
     protected IJobStore Inner { get; }
 
     /// <inheritdoc />
-    public virtual Task<string?> CreateAsync(JobInfo job, CancellationToken cancellationToken = default) => Inner.CreateAsync(job, cancellationToken);
-
-    /// <inheritdoc />
-    public virtual Task<string?> CreateAsync(JobInfo job, TimeSpan availableAfter, CancellationToken cancellationToken = default) => Inner.CreateAsync(job, availableAfter, cancellationToken);
+    public virtual Task<string?> CreateAsync(JobInfo job, TimeSpan? availableAfter, CancellationToken cancellationToken = default) => Inner.CreateAsync(job, availableAfter, cancellationToken);
 
     /// <inheritdoc />
     public virtual Task<JobInfo?> GetAsync(string jobId, CancellationToken cancellationToken = default) => Inner.GetAsync(jobId, cancellationToken);
@@ -55,10 +50,7 @@ public abstract class JobStoreDecorator : IJobStore
     public virtual Task<long> CountAsync(JobState? state = null, string? name = null, CancellationToken cancellationToken = default) => Inner.CountAsync(state, name, cancellationToken);
 
     /// <inheritdoc />
-    public virtual Task<JobInfo?> ClaimAsync(JobClaimRequest request, CancellationToken cancellationToken = default) => Inner.ClaimAsync(request, cancellationToken);
-
-    /// <inheritdoc />
-    public virtual Task<IReadOnlyList<JobInfo>> ClaimBatchAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default) => Inner.ClaimBatchAsync(request, maxCount, cancellationToken);
+    public virtual Task<IReadOnlyList<JobInfo>> ClaimAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default) => Inner.ClaimAsync(request, maxCount, cancellationToken);
 
     /// <inheritdoc />
     public virtual Task<JobLeaseStatus> RenewAsync(string jobId, string claimToken, TimeSpan leaseDuration, CancellationToken cancellationToken = default) => Inner.RenewAsync(jobId, claimToken, leaseDuration, cancellationToken);

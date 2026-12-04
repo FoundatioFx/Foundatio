@@ -1036,7 +1036,7 @@ public class DurableJobsTests : TestWithLoggingBase
         await using var host = await StartAsync(j => j.AddCronJob<TickJob>("* * * * *", new CronJobOptions { AllowConcurrent = true }), startHostedServices: false);
         var midnight = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         await host.CreateScheduler().RunDueAsync(midnight, TestCancellationToken);
-        Assert.NotNull(await _store.ClaimAsync(new JobClaimRequest { Names = ["tick"], WorkerId = "test", LeaseDuration = TimeSpan.FromHours(1) }, TestCancellationToken));
+        Assert.NotNull(await _store.ClaimOneAsync(new JobClaimRequest { Names = ["tick"], WorkerId = "test", LeaseDuration = TimeSpan.FromHours(1) }, TestCancellationToken));
 
         await host.CreateScheduler().RunDueAsync(midnight.AddSeconds(30), TestCancellationToken);
         await host.CreateScheduler().RunDueAsync(midnight.AddMinutes(45).AddSeconds(10), TestCancellationToken);
@@ -1047,7 +1047,7 @@ public class DurableJobsTests : TestWithLoggingBase
 
     private async Task CompleteQueuedAsync(string name)
     {
-        while (await _store.ClaimAsync(new JobClaimRequest { Names = [name], WorkerId = "test", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken) is { } job)
+        while (await _store.ClaimOneAsync(new JobClaimRequest { Names = [name], WorkerId = "test", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken) is { } job)
             await _store.CompleteAsync(job.Id, job.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromDays(1)), TestCancellationToken);
     }
 
@@ -1063,7 +1063,7 @@ public class DurableJobsTests : TestWithLoggingBase
         await scheduler.RunDueAsync(midnight.AddMinutes(10), TestCancellationToken);
         Assert.Equal(1, await host.Jobs.CountAsync(cancellationToken: TestCancellationToken));
 
-        var first = (await _store.ClaimAsync(new JobClaimRequest { Names = ["tick"], WorkerId = "test", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken))!;
+        var first = (await _store.ClaimOneAsync(new JobClaimRequest { Names = ["tick"], WorkerId = "test", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken))!;
         await _store.CompleteAsync(first.Id, first.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromDays(1)), TestCancellationToken);
         await scheduler.RunDueAsync(midnight.AddMinutes(15), TestCancellationToken);
         Assert.Equal(2, await host.Jobs.CountAsync(cancellationToken: TestCancellationToken));
@@ -1092,7 +1092,7 @@ public class DurableJobsTests : TestWithLoggingBase
         await host.CreateScheduler().RunDueAsync(start.AddSeconds(10), TestCancellationToken);
         Assert.Equal(10_001, await _store.CountAsync(JobState.Queued, name, TestCancellationToken));
 
-        var first = (await _store.ClaimAsync(new JobClaimRequest { Names = [name], WorkerId = "test", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken))!;
+        var first = (await _store.ClaimOneAsync(new JobClaimRequest { Names = [name], WorkerId = "test", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken))!;
         Assert.Equal($"cron:{name}:20260101T000000Z", first.Id);
         await _store.CompleteAsync(first.Id, first.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromDays(1)), TestCancellationToken);
         await host.CreateScheduler().RunDueAsync(start.AddSeconds(20), TestCancellationToken);
@@ -1236,7 +1236,7 @@ public class DurableJobsTests : TestWithLoggingBase
         var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
         var store = new InMemoryJobStore(time);
         await store.CreateAsync(new JobInfo { Id = "progress", Name = "progress", CreatedAt = time.GetUtcNow(), UpdatedAt = time.GetUtcNow(), AvailableAt = time.GetUtcNow() }, TestCancellationToken);
-        var job = (await store.ClaimAsync(new JobClaimRequest { Names = ["progress"], WorkerId = "test", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken))!;
+        var job = (await store.ClaimOneAsync(new JobClaimRequest { Names = ["progress"], WorkerId = "test", LeaseDuration = TimeSpan.FromMinutes(1) }, TestCancellationToken))!;
         var context = new JobRunContext(job, store, time, NullLogger.Instance);
 
         await context.ReportProgressAsync(40, "reading", TestCancellationToken);
@@ -1358,12 +1358,12 @@ public class DurableJobsTests : TestWithLoggingBase
 
         await a.RunDueAsync(ten, TestCancellationToken);
         await b.RunDueAsync(ten, TestCancellationToken);
-        var tenRun = (await _store.ClaimAsync(claim, TestCancellationToken))!;
+        var tenRun = (await _store.ClaimOneAsync(claim, TestCancellationToken))!;
 
         await a.RunDueAsync(ten.AddHours(1), TestCancellationToken);
         await _store.CompleteAsync(tenRun.Id, tenRun.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromDays(1)), TestCancellationToken);
         await b.RunDueAsync(ten.AddHours(1).AddMilliseconds(500), TestCancellationToken);
-        var elevenRun = (await _store.ClaimAsync(claim, TestCancellationToken))!;
+        var elevenRun = (await _store.ClaimOneAsync(claim, TestCancellationToken))!;
         Assert.Equal("cron:tick:20260101T110000Z", elevenRun.Id);
 
         await a.RunDueAsync(ten.AddHours(2), TestCancellationToken);
@@ -1857,13 +1857,11 @@ public class DurableJobsTests : TestWithLoggingBase
 
         private IJobStore Store => Partitioned ? throw new TimeoutException("Timeout performing EVALSHA") : Inner;
 
-        public override Task<string?> CreateAsync(JobInfo job, CancellationToken cancellationToken = default) => Store.CreateAsync(job, cancellationToken);
-        public override Task<string?> CreateAsync(JobInfo job, TimeSpan availableAfter, CancellationToken cancellationToken = default) => Store.CreateAsync(job, availableAfter, cancellationToken);
+        public override Task<string?> CreateAsync(JobInfo job, TimeSpan? availableAfter, CancellationToken cancellationToken = default) => Store.CreateAsync(job, availableAfter, cancellationToken);
         public override Task<JobInfo?> GetAsync(string jobId, CancellationToken cancellationToken = default) => Store.GetAsync(jobId, cancellationToken);
         public override Task<JobPage<JobInfo>> QueryAsync(JobQuery query, CancellationToken cancellationToken = default) => Store.QueryAsync(query, cancellationToken);
         public override Task<long> CountAsync(JobState? state = null, string? name = null, CancellationToken cancellationToken = default) => Store.CountAsync(state, name, cancellationToken);
-        public override Task<JobInfo?> ClaimAsync(JobClaimRequest request, CancellationToken cancellationToken = default) => Store.ClaimAsync(request, cancellationToken);
-        public override Task<IReadOnlyList<JobInfo>> ClaimBatchAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default) => Store.ClaimBatchAsync(request, maxCount, cancellationToken);
+        public override Task<IReadOnlyList<JobInfo>> ClaimAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default) => Store.ClaimAsync(request, maxCount, cancellationToken);
         public override Task<JobLeaseStatus> RenewAsync(string jobId, string claimToken, TimeSpan leaseDuration, CancellationToken cancellationToken = default)
             => FailRenewals ? throw new TimeoutException("Timeout performing EVALSHA") : Store.RenewAsync(jobId, claimToken, leaseDuration, cancellationToken);
 
@@ -1928,9 +1926,9 @@ public class DurableJobsTests : TestWithLoggingBase
     {
         public ConcurrentQueue<(int MaxCount, int Claimed)> Claims { get; } = new();
 
-        public override async Task<IReadOnlyList<JobInfo>> ClaimBatchAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default)
+        public override async Task<IReadOnlyList<JobInfo>> ClaimAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default)
         {
-            var jobs = await base.ClaimBatchAsync(request, maxCount, cancellationToken);
+            var jobs = await base.ClaimAsync(request, maxCount, cancellationToken);
             if (jobs.Count > 0)
                 Claims.Enqueue((maxCount, jobs.Count));
             return jobs;

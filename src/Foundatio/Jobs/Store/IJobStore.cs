@@ -13,8 +13,7 @@ namespace Foundatio.Jobs.Store;
 /// A store only persists state. Retries, backoff, scheduling, concurrency and cancellation are handled by Foundatio.
 /// Use the store's own clock for "now" (lease expiry, availability, retention) so workers with skewed clocks agree.
 /// Implementations are verified by <c>JobStoreTestsBase</c> in Foundatio.TestHarness. To wrap a store, for example to
-/// log, measure or fail some calls, derive from <see cref="JobStoreDecorator"/>, which forwards every member, including
-/// those with a default body here.
+/// log, measure or fail some calls, derive from <see cref="JobStoreDecorator"/>, which forwards every member.
 /// </remarks>
 [Experimental(ProviderApi.DiagnosticId, UrlFormat = ProviderApi.UrlFormat)]
 public interface IJobStore
@@ -23,10 +22,19 @@ public interface IJobStore
     /// Adds a new job as <see cref="JobState.Queued"/> with <see cref="JobInfo.Attempt"/> 0 and no claim, keeping the
     /// other fields as given, including every <see cref="JobInfo.Headers"/> entry exactly (names are case-sensitive and
     /// values may be empty); every read of the job returns them. <see cref="JobInfo.CreatedAt"/>,
-    /// <see cref="JobInfo.AvailableAt"/> and <see cref="JobInfo.ScheduledFor"/> come from the caller's clock. When
-    /// <see cref="JobInfo.ScheduledFor"/> is <c>default</c>, the store sets it to <see cref="JobInfo.AvailableAt"/>; no
-    /// later operation changes it.
+    /// <see cref="JobInfo.AvailableAt"/> and <see cref="JobInfo.ScheduledFor"/> come from the caller's clock.
     /// </summary>
+    /// <param name="job">The job to add.</param>
+    /// <param name="availableAfter">
+    /// When set, the job becomes available this long after now on the store's own clock instead of at
+    /// <see cref="JobInfo.AvailableAt"/>. Clients pass it for immediate and delayed jobs, so a producer whose clock is
+    /// ahead of the store's doesn't hold its jobs back, and one behind it doesn't run them early. Null for a job due at a
+    /// set time (a CRON occurrence or <see cref="EnqueueOptions.RunAt"/>). A store with no clock of its own uses the
+    /// caller's: <see cref="JobInfo.AvailableAt"/> already holds the caller's now plus <paramref name="availableAfter"/>.
+    /// When <see cref="JobInfo.ScheduledFor"/> is <c>default</c>, the store sets it to the time the job becomes
+    /// available; no later operation changes it.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>
     /// The job's id when it was created. Null, changing nothing, when a job with the same id exists (including a
     /// finished job that is still retained). When <see cref="JobInfo.DeduplicationKey"/> is set and another job with the
@@ -34,18 +42,7 @@ public interface IJobStore
     /// The id check comes first. Both checks and the creation are one atomic step, so concurrent creates with one key
     /// create one job.
     /// </returns>
-    Task<string?> CreateAsync(JobInfo job, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Adds a new job as <see cref="CreateAsync(JobInfo, CancellationToken)"/> does, except that it becomes available
-    /// <paramref name="availableAfter"/> after now on the store's own clock instead of at <see cref="JobInfo.AvailableAt"/>,
-    /// which comes from the caller's clock; when <see cref="JobInfo.ScheduledFor"/> is <c>default</c>, it is set to that
-    /// time too. Clients use this for immediate and delayed jobs, so a producer whose clock is ahead of the store's
-    /// doesn't hold its jobs back, and one behind it doesn't run them early. The default creates the job at
-    /// <see cref="JobInfo.AvailableAt"/>, for stores that have no clock of their own.
-    /// </summary>
-    /// <returns>As <see cref="CreateAsync(JobInfo, CancellationToken)"/> returns.</returns>
-    Task<string?> CreateAsync(JobInfo job, TimeSpan availableAfter, CancellationToken cancellationToken = default) => CreateAsync(job, cancellationToken);
+    Task<string?> CreateAsync(JobInfo job, TimeSpan? availableAfter, CancellationToken cancellationToken = default);
 
     /// <summary>Returns the job, or null when it does not exist or its retention has passed.</summary>
     Task<JobInfo?> GetAsync(string jobId, CancellationToken cancellationToken = default);
@@ -60,9 +57,14 @@ public interface IJobStore
     Task<long> CountAsync(JobState? state = null, string? name = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Atomically takes the job that has been due longest among <see cref="JobClaimRequest.Names"/>: a queued job whose
-    /// <see cref="JobInfo.AvailableAt"/> has passed, or a running job whose lease expired. Marks it running, increments
-    /// <see cref="JobInfo.Attempt"/>, assigns a new <see cref="JobInfo.ClaimToken"/> and lease, and returns it.
+    /// Atomically claims up to <paramref name="maxCount"/> jobs among <see cref="JobClaimRequest.Names"/>, those due
+    /// longest first: queued jobs whose <see cref="JobInfo.AvailableAt"/> has passed, and running jobs whose lease
+    /// expired. Marks each running, increments its <see cref="JobInfo.Attempt"/>, assigns it its own
+    /// <see cref="JobInfo.ClaimToken"/> and a lease, and returns them. Never claims two jobs with the same name and
+    /// <see cref="JobInfo.ConcurrencyKey"/>, nor more of a name than <see cref="JobClaimRequest.MaxPerName"/> allows (a
+    /// limited name's other due jobs don't keep jobs of other names out of the batch). Returns an empty list when none is
+    /// due, and may return fewer than are due. Workers call this to fill their free slots, so a store with a network round
+    /// trip should claim the batch in one.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -75,22 +77,8 @@ public interface IJobStore
     /// </para>
     /// <para>Claiming a job releases its <see cref="JobInfo.DeduplicationKey"/>, so a later create with that key creates a new job.</para>
     /// </remarks>
-    Task<JobInfo?> ClaimAsync(JobClaimRequest request, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Claims up to <paramref name="maxCount"/> jobs at once, each as <see cref="ClaimAsync"/> claims one and with its
-    /// own <see cref="JobInfo.ClaimToken"/>, those due longest first, never two with the same name and
-    /// <see cref="JobInfo.ConcurrencyKey"/>, and no more of a name than <see cref="JobClaimRequest.MaxPerName"/> allows (a
-    /// limited name's other due jobs don't keep jobs of other names out of the batch). Returns an empty list when none is due, and may
-    /// return fewer than are due. Workers call this to fill their free slots, so a store with a network round trip
-    /// should claim the batch in one; the default claims one job with <see cref="ClaimAsync"/>.
-    /// </summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxCount"/> is less than 1.</exception>
-    async Task<IReadOnlyList<JobInfo>> ClaimBatchAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default)
-    {
-        ArgumentOutOfRangeException.ThrowIfLessThan(maxCount, 1);
-        return await ClaimAsync(request, cancellationToken).ConfigureAwait(false) is { } job ? [job] : [];
-    }
+    Task<IReadOnlyList<JobInfo>> ClaimAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Extends the lease of a running job if <paramref name="claimToken"/> still holds it, including after the lease

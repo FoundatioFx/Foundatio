@@ -28,13 +28,17 @@ internal static class TransportSpiExtensions
     public static Task<MessageSourceStats?> GetStatsAsync(this IMessageTransport transport, MessageSource source, CancellationToken cancellationToken = default)
         => transport.GetStatsAsync(source, cancellationToken);
 
-    public static Task<string?> CreateAsync(this IJobStore store, JobInfo job, CancellationToken cancellationToken = default) => store.CreateAsync(job, cancellationToken);
-    public static Task<string?> CreateAsync(this IJobStore store, JobInfo job, TimeSpan availableAfter, CancellationToken cancellationToken = default) => store.CreateAsync(job, availableAfter, cancellationToken);
+    /// <summary>Creates a job due at its <see cref="JobInfo.AvailableAt"/>.</summary>
+    public static Task<string?> CreateAsync(this IJobStore store, JobInfo job, CancellationToken cancellationToken = default) => store.CreateAsync(job, null, cancellationToken);
+    public static Task<string?> CreateAsync(this IJobStore store, JobInfo job, TimeSpan? availableAfter, CancellationToken cancellationToken = default) => store.CreateAsync(job, availableAfter, cancellationToken);
     public static Task<JobInfo?> GetAsync(this IJobStore store, string jobId, CancellationToken cancellationToken = default) => store.GetAsync(jobId, cancellationToken);
     public static Task<JobPage<JobInfo>> QueryAsync(this IJobStore store, JobQuery query, CancellationToken cancellationToken = default) => store.QueryAsync(query, cancellationToken);
     public static Task<long> CountAsync(this IJobStore store, JobState? state = null, string? name = null, CancellationToken cancellationToken = default) => store.CountAsync(state, name, cancellationToken);
-    public static Task<JobInfo?> ClaimAsync(this IJobStore store, JobClaimRequest request, CancellationToken cancellationToken = default) => store.ClaimAsync(request, cancellationToken);
-    public static Task<IReadOnlyList<JobInfo>> ClaimBatchAsync(this IJobStore store, JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default) => store.ClaimBatchAsync(request, maxCount, cancellationToken);
+    public static Task<IReadOnlyList<JobInfo>> ClaimAsync(this IJobStore store, JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default) => store.ClaimAsync(request, maxCount, cancellationToken);
+
+    /// <summary>Claims the job due longest, or returns null when none is due.</summary>
+    public static async Task<JobInfo?> ClaimOneAsync(this IJobStore store, JobClaimRequest request, CancellationToken cancellationToken = default)
+        => (await store.ClaimAsync(request, 1, cancellationToken)) is [var job] ? job : null;
     public static Task<JobLeaseStatus> RenewAsync(this IJobStore store, string jobId, string claimToken, TimeSpan leaseDuration, CancellationToken cancellationToken = default) => store.RenewAsync(jobId, claimToken, leaseDuration, cancellationToken);
     public static Task<bool> ReportProgressAsync(this IJobStore store, string jobId, string claimToken, int? percent, string? message, CancellationToken cancellationToken = default) => store.ReportProgressAsync(jobId, claimToken, percent, message, cancellationToken);
     public static Task<bool> CompleteAsync(this IJobStore store, string jobId, string claimToken, JobCompletion completion, CancellationToken cancellationToken = default) => store.CompleteAsync(jobId, claimToken, completion, cancellationToken);

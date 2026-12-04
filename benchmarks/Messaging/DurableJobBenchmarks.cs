@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
@@ -34,11 +35,11 @@ public sealed class SwappableJobStore : IJobStore
 
     public void Reset() => _inner = new InMemoryJobStore();
 
-    public Task<string> CreateAsync(JobInfo job, CancellationToken cancellationToken = default) => _inner.CreateAsync(job, cancellationToken);
+    public Task<string> CreateAsync(JobInfo job, TimeSpan? availableAfter, CancellationToken cancellationToken = default) => _inner.CreateAsync(job, availableAfter, cancellationToken);
     public Task<JobInfo> GetAsync(string jobId, CancellationToken cancellationToken = default) => _inner.GetAsync(jobId, cancellationToken);
     public Task<JobPage<JobInfo>> QueryAsync(JobQuery query, CancellationToken cancellationToken = default) => _inner.QueryAsync(query, cancellationToken);
     public Task<long> CountAsync(JobState? state = null, string name = null, CancellationToken cancellationToken = default) => _inner.CountAsync(state, name, cancellationToken);
-    public Task<JobInfo> ClaimAsync(JobClaimRequest request, CancellationToken cancellationToken = default) => _inner.ClaimAsync(request, cancellationToken);
+    public Task<IReadOnlyList<JobInfo>> ClaimAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default) => _inner.ClaimAsync(request, maxCount, cancellationToken);
     public Task<JobLeaseStatus> RenewAsync(string jobId, string claimToken, TimeSpan leaseDuration, CancellationToken cancellationToken = default) => _inner.RenewAsync(jobId, claimToken, leaseDuration, cancellationToken);
     public Task<bool> ReportProgressAsync(string jobId, string claimToken, int? percent, string message, CancellationToken cancellationToken = default) => _inner.ReportProgressAsync(jobId, claimToken, percent, message, cancellationToken);
     public Task<bool> CompleteAsync(string jobId, string claimToken, JobCompletion completion, CancellationToken cancellationToken = default) => _inner.CompleteAsync(jobId, claimToken, completion, cancellationToken);

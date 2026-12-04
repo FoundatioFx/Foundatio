@@ -14,25 +14,6 @@ public class InMemoryJobStoreTests(ITestOutputHelper output) : JobStoreTestsBase
     protected override IJobStore CreateStore() => new InMemoryJobStore();
 
     [Fact]
-    public async Task JobStoreDecorator_WithNothingOverridden_ForwardsTheMembersWithDefaultBodies()
-    {
-        var store = new PassThroughJobStore(new InMemoryJobStore());
-        string name = NewName();
-        for (int i = 0; i < 3; i++)
-            await store.CreateAsync(NewJob(name), TestCancellationToken);
-        var delayed = NewJob(name) with { AvailableAt = DateTimeOffset.UtcNow };
-        await store.CreateAsync(delayed, TimeSpan.FromHours(1), TestCancellationToken);
-
-        var claimed = await store.ClaimBatchAsync(Claim(name), 10, TestCancellationToken);
-
-        Assert.Equal(3, claimed.Count);
-        Assert.DoesNotContain(claimed, j => j.Id == delayed.Id);
-        Assert.True((await store.GetAsync(delayed.Id, TestCancellationToken))!.AvailableAt > DateTimeOffset.UtcNow.AddMinutes(59));
-    }
-
-    private sealed class PassThroughJobStore(IJobStore inner) : JobStoreDecorator(inner);
-
-    [Fact]
     public async Task CountQueryAndGet_AfterRetentionPasses_LeaveOutExpiredJobsWithoutAClaim()
     {
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -43,7 +24,7 @@ public class InMemoryJobStoreTests(ITestOutputHelper output) : JobStoreTestsBase
             await store.CreateAsync(job, TestCancellationToken);
         for (int i = 0; i < jobs.Count; i++)
         {
-            var claimed = (await store.ClaimAsync(Claim(name), TestCancellationToken))!;
+            var claimed = (await store.ClaimOneAsync(Claim(name), TestCancellationToken))!;
             await store.CompleteAsync(claimed.Id, claimed.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromMinutes(i + 1)), TestCancellationToken);
         }
 
@@ -82,7 +63,7 @@ public class InMemoryJobStoreTests(ITestOutputHelper output) : JobStoreTestsBase
                     var requested = names.Where(_ => random.Next(2) == 0).ToArray();
                     var dueAt = (await GetAllAsync()).Where(j => requested.Contains(j.Name) && j.State is JobState.Queued or JobState.Running)
                         .ToDictionary(j => j.Id, j => j.State == JobState.Queued ? j.AvailableAt : j.LeaseExpiresAt.GetValueOrDefault());
-                    var claimed = await store.ClaimAsync(new JobClaimRequest { Names = requested, WorkerId = "worker", LeaseDuration = TimeSpan.FromSeconds(random.Next(1, 10)) }, TestCancellationToken);
+                    var claimed = await store.ClaimOneAsync(new JobClaimRequest { Names = requested, WorkerId = "worker", LeaseDuration = TimeSpan.FromSeconds(random.Next(1, 10)) }, TestCancellationToken);
                     if (dueAt.Values.All(d => d > now))
                     {
                         Assert.Null(claimed);

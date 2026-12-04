@@ -131,7 +131,7 @@ public abstract class JobWorkerTestsBase : TestWithLoggingBase
         await using var host = await StartAsync(j => j.AddJob<ReportJob>(), startWorkers: false);
         var handle = await host.Jobs.EnqueueAsync(new Report("orphan"), cancellationToken: TestCancellationToken);
         string name = (await handle.GetAsync(TestCancellationToken))!.Name;
-        var dead = await Store.ClaimAsync(new JobClaimRequest { Names = [name], WorkerId = "dead", LeaseDuration = TimeSpan.FromSeconds(1) }, TestCancellationToken);
+        var dead = await Store.ClaimOneAsync(new JobClaimRequest { Names = [name], WorkerId = "dead", LeaseDuration = TimeSpan.FromSeconds(1) }, TestCancellationToken);
         Assert.Equal(handle.Id, dead?.Id);
 
         await host.StartWorkersAsync(TestCancellationToken);

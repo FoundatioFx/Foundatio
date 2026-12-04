@@ -43,8 +43,8 @@ public class RedisJobStoreTests(ITestOutputHelper output) : JobStoreTestsBase(ou
         await Assert.ThrowsAsync<JobStoreException>(() => store.QueryAsync(new JobQuery(), TestCancellationToken));
         await Assert.ThrowsAsync<JobStoreException>(() => store.CountAsync(JobState.Queued, "reports", TestCancellationToken));
         await Assert.ThrowsAsync<JobStoreException>(() => store.CountAsync(null, null, TestCancellationToken));
-        await Assert.ThrowsAsync<JobStoreException>(() => store.ClaimAsync(claim, TestCancellationToken));
-        await Assert.ThrowsAsync<JobStoreException>(() => store.ClaimBatchAsync(claim, 10, TestCancellationToken));
+        await Assert.ThrowsAsync<JobStoreException>(() => store.ClaimOneAsync(claim, TestCancellationToken));
+        await Assert.ThrowsAsync<JobStoreException>(() => store.ClaimAsync(claim, 10, TestCancellationToken));
         await Assert.ThrowsAsync<JobStoreException>(() => store.RenewAsync("unreachable-1", "token", TimeSpan.FromSeconds(30), TestCancellationToken));
         await Assert.ThrowsAsync<JobStoreException>(() => store.ReportProgressAsync("unreachable-1", "token", 50, null, TestCancellationToken));
         await Assert.ThrowsAsync<JobStoreException>(() => store.CompleteAsync("unreachable-1", "token", JobCompletion.Succeeded(TimeSpan.FromMinutes(1)), TestCancellationToken));
@@ -88,7 +88,7 @@ public class RedisJobStoreTests(ITestOutputHelper output) : JobStoreTestsBase(ou
         Assert.True(await muxer.GetDatabase().HashDeleteAsync($"{{foundatio-tests:jobs}}:job:{job.Id}", "scheduled"));
 
         AssertNear(scheduledFor, (await Store.GetAsync(job.Id, TestCancellationToken))!.ScheduledFor);
-        var claimed = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        var claimed = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
         Assert.True(await Store.CompleteAsync(job.Id, claimed.ClaimToken!, JobCompletion.Retry(TimeSpan.FromMinutes(1), "transient"), TestCancellationToken));
 
         var retried = (await Store.GetAsync(job.Id, TestCancellationToken))!;
@@ -134,7 +134,7 @@ public class RedisJobStoreTests(ITestOutputHelper output) : JobStoreTestsBase(ou
 
         Assert.NotNull(await store.CreateAsync(NewJob(name), TestCancellationToken));
         for (int i = 0; i < 3; i++)
-            await store.ClaimAsync(Claim(name), TestCancellationToken);
+            await store.ClaimOneAsync(Claim(name), TestCancellationToken);
 
         await WaitUntilAsync(() => Task.FromResult(Log.LogEntries.Any(IsEvictionWarning)));
         await Task.Delay(100, TestCancellationToken);
@@ -150,7 +150,7 @@ public class RedisJobStoreTests(ITestOutputHelper output) : JobStoreTestsBase(ou
         string prefix = NewPrefix();
         await CreateExpiredBacklogAsync(new RedisJobStore(muxer, new RedisJobStoreOptions { Prefix = prefix }), NewName(), 600);
 
-        Assert.Null(await new RedisJobStore(muxer, new RedisJobStoreOptions { Prefix = prefix }).ClaimAsync(Claim(NewName()), TestCancellationToken));
+        Assert.Null(await new RedisJobStore(muxer, new RedisJobStoreOptions { Prefix = prefix }).ClaimOneAsync(Claim(NewName()), TestCancellationToken));
 
         // The claim does not wait for the sweep it started, and nothing else sweeps, so that one sweep removes them all.
         var database = muxer.GetDatabase();
@@ -168,12 +168,12 @@ public class RedisJobStoreTests(ITestOutputHelper output) : JobStoreTestsBase(ou
 
         try
         {
-            var claimed = await store.ClaimAsync(Claim(job.Name), TestCancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+            var claimed = await store.ClaimOneAsync(Claim(job.Name), TestCancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
             Assert.Equal(job.Id, claimed?.Id);
             Assert.Equal(1, gate.Held);
 
             for (int i = 0; i < 5; i++)
-                Assert.Null(await store.ClaimAsync(Claim(job.Name), TestCancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TestCancellationToken));
+                Assert.Null(await store.ClaimOneAsync(Claim(job.Name), TestCancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TestCancellationToken));
             Assert.Equal(1, gate.Held);
         }
         finally
@@ -211,7 +211,7 @@ public class RedisJobStoreTests(ITestOutputHelper output) : JobStoreTestsBase(ou
         var job = NewJob();
         Assert.NotNull(await store.CreateAsync(job, TestCancellationToken));
 
-        var claimed = await store.ClaimAsync(Claim(job.Name), TestCancellationToken);
+        var claimed = await store.ClaimOneAsync(Claim(job.Name), TestCancellationToken);
 
         Assert.Equal(job.Id, claimed?.Id);
         Assert.Equal(1, gate.Held);
@@ -279,7 +279,7 @@ public class RedisJobStoreTests(ITestOutputHelper output) : JobStoreTestsBase(ou
                 var random = new Random(worker);
                 while (completions.Count < jobCount)
                 {
-                    var job = await store.ClaimAsync(new JobClaimRequest { Names = [name], WorkerId = $"worker-{worker}", LeaseDuration = TimeSpan.FromMilliseconds(300) }, token);
+                    var job = await store.ClaimOneAsync(new JobClaimRequest { Names = [name], WorkerId = $"worker-{worker}", LeaseDuration = TimeSpan.FromMilliseconds(300) }, token);
                     if (job is null)
                     {
                         await Task.Delay(20, token);

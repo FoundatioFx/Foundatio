@@ -98,15 +98,7 @@ public sealed class RedisJobStore : IJobStore
     private IDatabase Database => _connection.GetDatabase(_options.Database);
 
     /// <inheritdoc />
-    Task<string?> IJobStore.CreateAsync(JobInfo job, CancellationToken cancellationToken) => CreateAsync(job, null, cancellationToken);
-
-    /// <inheritdoc />
-    Task<string?> IJobStore.CreateAsync(JobInfo job, TimeSpan availableAfter, CancellationToken cancellationToken) => CreateAsync(job, (TimeSpan?)availableAfter, cancellationToken);
-
-    /// <param name="job">The job to add.</param>
-    /// <param name="availableAfter">When set, the job becomes available this long after now on the Redis clock, instead of at <see cref="JobInfo.AvailableAt"/>.</param>
-    /// <param name="cancellationToken">Checked before the job is sent.</param>
-    private async Task<string?> CreateAsync(JobInfo job, TimeSpan? availableAfter, CancellationToken cancellationToken)
+    async Task<string?> IJobStore.CreateAsync(JobInfo job, TimeSpan? availableAfter, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentException.ThrowIfNullOrWhiteSpace(job.Id);
@@ -260,14 +252,7 @@ public sealed class RedisJobStore : IJobStore
     }
 
     /// <inheritdoc />
-    async Task<JobInfo?> IJobStore.ClaimAsync(JobClaimRequest request, CancellationToken cancellationToken)
-    {
-        var claimed = await ((IJobStore)this).ClaimBatchAsync(request, 1, cancellationToken).AnyContext();
-        return claimed.Count > 0 ? claimed[0] : null;
-    }
-
-    /// <inheritdoc />
-    async Task<IReadOnlyList<JobInfo>> IJobStore.ClaimBatchAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken)
+    async Task<IReadOnlyList<JobInfo>> IJobStore.ClaimAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Names);

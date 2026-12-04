@@ -149,7 +149,7 @@ internal sealed class JobWorker
                 if (names.Count > 0)
                 {
                     var request = new JobClaimRequest { Names = names, WorkerId = _runtime.WorkerId, LeaseDuration = _runtime.Options.LeaseDuration, MaxPerName = maxPerName };
-                    jobs = await _runtime.Store.ClaimBatchAsync(request, slots, token).AnyContext();
+                    jobs = await _runtime.Store.ClaimAsync(request, slots, token).AnyContext();
                 }
 
                 Status.RecordSuccess();

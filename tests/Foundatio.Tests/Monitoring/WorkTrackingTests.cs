@@ -162,7 +162,7 @@ public class WorkTrackingTests : TestWithLoggingBase
         var handle = await jobs.EnqueueAsync(new Rebuild("index"), cancellationToken: TestCancellationToken);
         var store = host.Services.GetRequiredService<IJobStore>();
         var tracker = host.Services.GetRequiredService<WorkTracker>();
-        var claimed = await store.ClaimAsync(new JobClaimRequest { Names = ["tests.rebuild"], WorkerId = "other", LeaseDuration = TimeSpan.FromMilliseconds(200) }, TestCancellationToken);
+        var claimed = await store.ClaimOneAsync(new JobClaimRequest { Names = ["tests.rebuild"], WorkerId = "other", LeaseDuration = TimeSpan.FromMilliseconds(200) }, TestCancellationToken);
         Assert.NotNull(claimed);
         Assert.True(await jobs.CancelAsync(handle.Id, TestCancellationToken));
 

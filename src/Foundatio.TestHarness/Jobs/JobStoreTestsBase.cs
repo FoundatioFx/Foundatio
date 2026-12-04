@@ -86,7 +86,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var job = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
 
-        var claimed = await Store.ClaimAsync(Claim(job.Name, lease: TimeSpan.FromMinutes(1)), TestCancellationToken);
+        var claimed = await Store.ClaimOneAsync(Claim(job.Name, lease: TimeSpan.FromMinutes(1)), TestCancellationToken);
 
         Assert.NotNull(claimed);
         Assert.Equal(job.Id, claimed.Id);
@@ -97,7 +97,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         Assert.NotNull(claimed.StartedAt);
         Assert.True(claimed.LeaseExpiresAt > DateTimeOffset.UtcNow.AddSeconds(30));
         Assert.Equal(JobState.Running, (await Store.GetAsync(job.Id, TestCancellationToken))!.State);
-        Assert.Null(await Store.ClaimAsync(Claim(job.Name), TestCancellationToken));
+        Assert.Null(await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken));
     }
 
     /// <summary>
@@ -117,13 +117,13 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         Assert.NotNull(await Store.CreateAsync(scheduled, TimeSpan.Zero, TestCancellationToken));
         Assert.Null(await Store.CreateAsync(immediate, TimeSpan.Zero, TestCancellationToken));
 
-        var claimed = await Store.ClaimAsync(Claim(immediate.Name), TestCancellationToken);
+        var claimed = await Store.ClaimOneAsync(Claim(immediate.Name), TestCancellationToken);
         Assert.NotNull(claimed);
         Assert.True(claimed.AvailableAt < aheadOfTheStore.AddMinutes(-30), $"The job was created available at {claimed.AvailableAt}, from the caller's clock.");
         Assert.Equal(claimed.AvailableAt, claimed.ScheduledFor);
-        Assert.Null(await Store.ClaimAsync(Claim(delayed.Name), TestCancellationToken));
+        Assert.Null(await Store.ClaimOneAsync(Claim(delayed.Name), TestCancellationToken));
         Assert.True((await Store.GetAsync(delayed.Id, TestCancellationToken))!.AvailableAt > DateTimeOffset.UtcNow.AddMinutes(30));
-        Assert.Equal(aheadOfTheStore.UtcTicks / TimeSpan.TicksPerMillisecond, (await Store.ClaimAsync(Claim(scheduled.Name), TestCancellationToken))!.ScheduledFor.UtcTicks / TimeSpan.TicksPerMillisecond);
+        Assert.Equal(aheadOfTheStore.UtcTicks / TimeSpan.TicksPerMillisecond, (await Store.ClaimOneAsync(Claim(scheduled.Name), TestCancellationToken))!.ScheduledFor.UtcTicks / TimeSpan.TicksPerMillisecond);
     }
 
     /// <summary>A claim skips jobs that are not due yet and jobs with names it did not ask for.</summary>
@@ -135,9 +135,9 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         await Store.CreateAsync(later, TestCancellationToken);
         await Store.CreateAsync(other, TestCancellationToken);
 
-        Assert.Null(await Store.ClaimAsync(Claim(later.Name), TestCancellationToken));
-        Assert.Null(await Store.ClaimAsync(Claim(NewName()), TestCancellationToken));
-        Assert.Equal(other.Id, (await Store.ClaimAsync(Claim(later.Name, other.Name), TestCancellationToken))?.Id);
+        Assert.Null(await Store.ClaimOneAsync(Claim(later.Name), TestCancellationToken));
+        Assert.Null(await Store.ClaimOneAsync(Claim(NewName()), TestCancellationToken));
+        Assert.Equal(other.Id, (await Store.ClaimOneAsync(Claim(later.Name, other.Name), TestCancellationToken))?.Id);
     }
 
     /// <summary>Claims of one name return its jobs in the order they became due.</summary>
@@ -151,8 +151,8 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         await Store.CreateAsync(newer, TestCancellationToken);
         await Store.CreateAsync(older, TestCancellationToken);
 
-        Assert.Equal(older.Id, (await Store.ClaimAsync(Claim(name), TestCancellationToken))?.Id);
-        Assert.Equal(newer.Id, (await Store.ClaimAsync(Claim(name), TestCancellationToken))?.Id);
+        Assert.Equal(older.Id, (await Store.ClaimOneAsync(Claim(name), TestCancellationToken))?.Id);
+        Assert.Equal(newer.Id, (await Store.ClaimOneAsync(Claim(name), TestCancellationToken))?.Id);
     }
 
     /// <summary>A claim of several names returns the job that has been due longest among all of them.</summary>
@@ -165,7 +165,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         await Store.CreateAsync(recent, TestCancellationToken);
         await Store.CreateAsync(overdue, TestCancellationToken);
 
-        Assert.Equal(overdue.Id, (await Store.ClaimAsync(Claim(recent.Name, overdue.Name), TestCancellationToken))?.Id);
+        Assert.Equal(overdue.Id, (await Store.ClaimOneAsync(Claim(recent.Name, overdue.Name), TestCancellationToken))?.Id);
     }
 
     /// <summary>Concurrent claims never hand the same job to two workers.</summary>
@@ -179,7 +179,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var claimed = new ConcurrentBag<string>();
         await Parallel.ForEachAsync(Enumerable.Range(0, 8), TestCancellationToken, async (worker, token) =>
         {
-            while (await Store.ClaimAsync(Claim(name) with { WorkerId = $"worker-{worker}" }, token) is { } job)
+            while (await Store.ClaimOneAsync(Claim(name) with { WorkerId = $"worker-{worker}" }, token) is { } job)
                 claimed.Add(job.Id);
         });
 
@@ -200,7 +200,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         foreach (var job in jobs)
             await Store.CreateAsync(job, TestCancellationToken);
 
-        var claimed = await Store.ClaimBatchAsync(Claim(name, other), 3, TestCancellationToken);
+        var claimed = await Store.ClaimAsync(Claim(name, other), 3, TestCancellationToken);
 
         Assert.Equal(jobs.Take(3).Select(j => j.Id), claimed.Select(j => j.Id));
         Assert.All(claimed, job =>
@@ -215,9 +215,9 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         Assert.True(await Store.CompleteAsync(claimed[1].Id, claimed[1].ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromMinutes(1)), TestCancellationToken));
         Assert.Equal(JobLeaseStatus.Renewed, await Store.RenewAsync(claimed[0].Id, claimed[0].ClaimToken!, TimeSpan.FromMinutes(1), TestCancellationToken));
 
-        var rest = await Store.ClaimBatchAsync(Claim(name, other), 10, TestCancellationToken);
+        var rest = await Store.ClaimAsync(Claim(name, other), 10, TestCancellationToken);
         Assert.Equal(jobs.Skip(3).Select(j => j.Id), rest.Select(j => j.Id));
-        Assert.Empty(await Store.ClaimBatchAsync(Claim(name, other), 10, TestCancellationToken));
+        Assert.Empty(await Store.ClaimAsync(Claim(name, other), 10, TestCancellationToken));
     }
 
     /// <summary>Concurrent batch claims never hand the same job to two workers.</summary>
@@ -231,7 +231,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var claimed = new ConcurrentBag<string>();
         await Parallel.ForEachAsync(Enumerable.Range(0, 8), TestCancellationToken, async (worker, token) =>
         {
-            while (await Store.ClaimBatchAsync(Claim(name) with { WorkerId = $"worker-{worker}" }, 4, token) is { Count: > 0 } jobs)
+            while (await Store.ClaimAsync(Claim(name) with { WorkerId = $"worker-{worker}" }, 4, token) is { Count: > 0 } jobs)
             {
                 foreach (var job in jobs)
                     claimed.Add(job.Id);
@@ -248,8 +248,8 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
     {
         var job = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
-        var first = (await Store.ClaimAsync(Claim(job.Name, lease: ShortLease), TestCancellationToken))!;
-        Assert.Null(await Store.ClaimAsync(Claim(job.Name), TestCancellationToken));
+        var first = (await Store.ClaimOneAsync(Claim(job.Name, lease: ShortLease), TestCancellationToken))!;
+        Assert.Null(await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken));
 
         var second = await WaitForClaimAsync(Claim(job.Name) with { WorkerId = "worker-2" });
 
@@ -266,12 +266,12 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var control = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
         await Store.CreateAsync(control, TestCancellationToken);
-        var claimed = (await Store.ClaimAsync(Claim(job.Name, lease: ShortLease), TestCancellationToken))!;
-        await Store.ClaimAsync(Claim(control.Name, lease: ShortLease), TestCancellationToken);
+        var claimed = (await Store.ClaimOneAsync(Claim(job.Name, lease: ShortLease), TestCancellationToken))!;
+        await Store.ClaimOneAsync(Claim(control.Name, lease: ShortLease), TestCancellationToken);
 
         Assert.Equal(JobLeaseStatus.Renewed, await Store.RenewAsync(job.Id, claimed.ClaimToken!, TimeSpan.FromMinutes(1), TestCancellationToken));
         await WaitForClaimAsync(Claim(control.Name));
-        Assert.Null(await Store.ClaimAsync(Claim(job.Name), TestCancellationToken));
+        Assert.Null(await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken));
 
         Assert.True(await Store.RequestCancellationAsync(job.Id, TimeSpan.FromMinutes(1), TestCancellationToken));
         Assert.Equal(JobLeaseStatus.CancellationRequested, await Store.RenewAsync(job.Id, claimed.ClaimToken!, TimeSpan.FromMinutes(1), TestCancellationToken));
@@ -287,12 +287,12 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var control = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
         await Store.CreateAsync(control, TestCancellationToken);
-        var claimed = (await Store.ClaimAsync(Claim(job.Name, lease: ShortLease), TestCancellationToken))!;
-        await Store.ClaimAsync(Claim(control.Name, lease: ShortLease), TestCancellationToken);
+        var claimed = (await Store.ClaimOneAsync(Claim(job.Name, lease: ShortLease), TestCancellationToken))!;
+        await Store.ClaimOneAsync(Claim(control.Name, lease: ShortLease), TestCancellationToken);
         await WaitForClaimAsync(Claim(control.Name));
 
         Assert.Equal(JobLeaseStatus.Renewed, await Store.RenewAsync(job.Id, claimed.ClaimToken!, TimeSpan.FromMinutes(1), TestCancellationToken));
-        Assert.Null(await Store.ClaimAsync(Claim(job.Name), TestCancellationToken));
+        Assert.Null(await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken));
     }
 
     /// <summary>Completing as succeeded records the state, message and completion time, and clears the claim so a second completion is rejected.</summary>
@@ -301,7 +301,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
     {
         var job = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
-        var claimed = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        var claimed = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
 
         Assert.True(await Store.CompleteAsync(job.Id, claimed.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromMinutes(5), "all done"), TestCancellationToken));
 
@@ -322,8 +322,8 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var expired = NewJob();
         await Store.CreateAsync(reclaimed, TestCancellationToken);
         await Store.CreateAsync(expired, TestCancellationToken);
-        var lapsed = (await Store.ClaimAsync(Claim(expired.Name, lease: ShortLease), TestCancellationToken))!;
-        var first = (await Store.ClaimAsync(Claim(reclaimed.Name, lease: ShortLease), TestCancellationToken))!;
+        var lapsed = (await Store.ClaimOneAsync(Claim(expired.Name, lease: ShortLease), TestCancellationToken))!;
+        var first = (await Store.ClaimOneAsync(Claim(reclaimed.Name, lease: ShortLease), TestCancellationToken))!;
         var second = await WaitForClaimAsync(Claim(reclaimed.Name));
 
         Assert.False(await Store.CompleteAsync(reclaimed.Id, first.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromMinutes(5)), TestCancellationToken));
@@ -338,7 +338,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
     {
         var job = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
-        var claimed = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        var claimed = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
 
         Assert.True(await Store.CompleteAsync(job.Id, claimed.ClaimToken!, JobCompletion.Retry(ShortLease, "transient"), TestCancellationToken));
 
@@ -346,7 +346,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         Assert.Equal(JobState.Queued, stored.State);
         Assert.Equal(1, stored.Attempt);
         Assert.Equal("transient", stored.Error);
-        Assert.Null(await Store.ClaimAsync(Claim(job.Name), TestCancellationToken));
+        Assert.Null(await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken));
 
         Assert.Equal(2, (await WaitForClaimAsync(Claim(job.Name))).Attempt);
     }
@@ -357,11 +357,11 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
     {
         var job = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
-        var claimed = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        var claimed = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
 
         Assert.True(await Store.CompleteAsync(job.Id, claimed.ClaimToken!, JobCompletion.Release(), TestCancellationToken));
 
-        var again = await Store.ClaimAsync(Claim(job.Name), TestCancellationToken);
+        var again = await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken);
         Assert.NotNull(again);
         Assert.Equal(1, again.Attempt);
     }
@@ -372,7 +372,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
     {
         var job = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
-        var claimed = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        var claimed = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
 
         Assert.True(await Store.ReportProgressAsync(job.Id, claimed.ClaimToken!, 40, "reading", TestCancellationToken));
         Assert.True(await Store.ReportProgressAsync(job.Id, claimed.ClaimToken!, 60, null, TestCancellationToken));
@@ -391,7 +391,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var running = NewJob();
         await Store.CreateAsync(queued, TestCancellationToken);
         await Store.CreateAsync(running, TestCancellationToken);
-        await Store.ClaimAsync(Claim(running.Name), TestCancellationToken);
+        await Store.ClaimOneAsync(Claim(running.Name), TestCancellationToken);
 
         Assert.True(await Store.RequestCancellationAsync(queued.Id, TimeSpan.FromMinutes(5), TestCancellationToken));
         Assert.True(await Store.RequestCancellationAsync(running.Id, TimeSpan.FromMinutes(5), TestCancellationToken));
@@ -399,7 +399,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var cancelled = (await Store.GetAsync(queued.Id, TestCancellationToken))!;
         Assert.Equal(JobState.Cancelled, cancelled.State);
         Assert.NotNull(cancelled.CompletedAt);
-        Assert.Null(await Store.ClaimAsync(Claim(queued.Name), TestCancellationToken));
+        Assert.Null(await Store.ClaimOneAsync(Claim(queued.Name), TestCancellationToken));
         var flagged = (await Store.GetAsync(running.Id, TestCancellationToken))!;
         Assert.Equal(JobState.Running, flagged.State);
         Assert.True(flagged.CancellationRequested);
@@ -431,7 +431,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         Assert.Equal(jobs.Select(j => j.Id).Reverse(), pages.SelectMany(p => p.Jobs).Select(j => j.Id));
         Assert.Equal(3, pages.Count);
 
-        await Store.ClaimAsync(Claim(name), TestCancellationToken);
+        await Store.ClaimOneAsync(Claim(name), TestCancellationToken);
         Assert.Equal(5, await Store.CountAsync(name: name, cancellationToken: TestCancellationToken));
         Assert.Equal(4, await Store.CountAsync(JobState.Queued, name, TestCancellationToken));
         Assert.Equal(1, await Store.CountAsync(JobState.Running, name, TestCancellationToken));
@@ -444,7 +444,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
     {
         var job = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
-        var claimed = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        var claimed = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
         await Store.CompleteAsync(job.Id, claimed.ClaimToken!, JobCompletion.Succeeded(ShortLease), TestCancellationToken);
         Assert.NotNull(await Store.GetAsync(job.Id, TestCancellationToken));
 
@@ -463,7 +463,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var job = NewJob(payload: [9, 8, 7]) with { CorrelationId = "correlation", ScheduleName = "hourly", CreatedAt = createdAt, ConcurrencyKey = "project-1", DeduplicationKey = "reset" };
         await Store.CreateAsync(job, TestCancellationToken);
 
-        var claimed = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        var claimed = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
         AssertKeptFields(claimed);
 
         Assert.True(await Store.CompleteAsync(job.Id, claimed.ClaimToken!, JobCompletion.Retry(TimeSpan.Zero, "transient"), TestCancellationToken));
@@ -502,7 +502,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         await Store.CreateAsync(unset, TestCancellationToken);
         AssertClose(unset.AvailableAt, (await Store.GetAsync(unset.Id, TestCancellationToken))!.ScheduledFor);
 
-        var first = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        var first = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
         AssertClose(scheduledFor, first.ScheduledFor);
         Assert.True(await Store.CompleteAsync(job.Id, first.ClaimToken!, JobCompletion.Retry(TimeSpan.Zero, "transient"), TestCancellationToken));
         var retried = (await Store.GetAsync(job.Id, TestCancellationToken))!;
@@ -514,7 +514,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         Assert.True(await Store.CompleteAsync(job.Id, second.ClaimToken!, JobCompletion.Release(), TestCancellationToken));
         AssertClose(scheduledFor, (await Store.GetAsync(job.Id, TestCancellationToken))!.ScheduledFor);
 
-        await Store.ClaimAsync(Claim(job.Name, lease: ShortLease), TestCancellationToken);
+        await Store.ClaimOneAsync(Claim(job.Name, lease: ShortLease), TestCancellationToken);
         var reclaimed = await WaitForClaimAsync(Claim(job.Name));
         AssertClose(scheduledFor, reclaimed.ScheduledFor);
         Assert.True(await Store.CompleteAsync(job.Id, reclaimed.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromMinutes(5)), TestCancellationToken));
@@ -540,14 +540,14 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         await Store.CreateAsync(plain, TestCancellationToken);
 
         AssertHeaders((await Store.GetAsync(job.Id, TestCancellationToken))!);
-        var claimed = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        var claimed = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
         AssertHeaders(claimed);
         Assert.True(await Store.CompleteAsync(job.Id, claimed.ClaimToken!, JobCompletion.Retry(TimeSpan.Zero, "transient"), TestCancellationToken));
         AssertHeaders((await Store.GetAsync(job.Id, TestCancellationToken))!);
         AssertHeaders(await WaitForClaimAsync(Claim(job.Name)));
 
         Assert.Empty((await Store.GetAsync(plain.Id, TestCancellationToken))!.Headers);
-        Assert.Empty((await Store.ClaimAsync(Claim(plain.Name), TestCancellationToken))!.Headers);
+        Assert.Empty((await Store.ClaimOneAsync(Claim(plain.Name), TestCancellationToken))!.Headers);
 
         void AssertHeaders(JobInfo stored)
         {
@@ -589,7 +589,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
 
         async Task ClaimAndCompleteAsync(JobInfo job, JobCompletion completion)
         {
-            var claimed = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+            var claimed = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
             Assert.True(await Store.CompleteAsync(job.Id, claimed.ClaimToken!, completion, TestCancellationToken));
         }
     }
@@ -602,8 +602,8 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var cancelled = NewJob();
         await Store.CreateAsync(failed, TestCancellationToken);
         await Store.CreateAsync(cancelled, TestCancellationToken);
-        var failedClaim = (await Store.ClaimAsync(Claim(failed.Name), TestCancellationToken))!;
-        var cancelledClaim = (await Store.ClaimAsync(Claim(cancelled.Name), TestCancellationToken))!;
+        var failedClaim = (await Store.ClaimOneAsync(Claim(failed.Name), TestCancellationToken))!;
+        var cancelledClaim = (await Store.ClaimOneAsync(Claim(cancelled.Name), TestCancellationToken))!;
 
         Assert.True(await Store.CompleteAsync(failed.Id, failedClaim.ClaimToken!, JobCompletion.Failed(TimeSpan.FromMinutes(5), "boom"), TestCancellationToken));
         Assert.True(await Store.CompleteAsync(cancelled.Id, cancelledClaim.ClaimToken!, JobCompletion.Cancelled(TimeSpan.FromMinutes(5), "stopped"), TestCancellationToken));
@@ -617,7 +617,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         Assert.Equal(JobState.Cancelled, storedCancellation.State);
         Assert.Equal("stopped", storedCancellation.Message);
         AssertFinished(storedCancellation);
-        Assert.Null(await Store.ClaimAsync(Claim(failed.Name, cancelled.Name), TestCancellationToken));
+        Assert.Null(await Store.ClaimOneAsync(Claim(failed.Name, cancelled.Name), TestCancellationToken));
 
         static void AssertFinished(JobInfo stored)
         {
@@ -634,7 +634,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
     {
         var job = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
-        var first = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        var first = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
         await Store.CompleteAsync(job.Id, first.ClaimToken!, JobCompletion.Retry(TimeSpan.Zero, "transient"), TestCancellationToken);
         var second = await WaitForClaimAsync(Claim(job.Name));
 
@@ -654,11 +654,11 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         {
             var job = NewJob();
             await Store.CreateAsync(job, TestCancellationToken);
-            var claimed = (await Store.ClaimAsync(Claim(job.Name, lease: TimeSpan.FromMilliseconds(1)), TestCancellationToken))!;
+            var claimed = (await Store.ClaimOneAsync(Claim(job.Name, lease: TimeSpan.FromMilliseconds(1)), TestCancellationToken))!;
             await Task.Delay(TimeSpan.FromMilliseconds(20), TestCancellationToken);
 
             var complete = Store.CompleteAsync(job.Id, claimed.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromMinutes(5)), TestCancellationToken);
-            var reclaim = Store.ClaimAsync(Claim(job.Name), TestCancellationToken);
+            var reclaim = Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken);
             bool completed = await complete;
             var reclaimed = await reclaim;
 
@@ -673,7 +673,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
     {
         var job = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
-        var first = (await Store.ClaimAsync(Claim(job.Name, lease: ShortLease), TestCancellationToken))!;
+        var first = (await Store.ClaimOneAsync(Claim(job.Name, lease: ShortLease), TestCancellationToken))!;
         var second = await WaitForClaimAsync(Claim(job.Name) with { WorkerId = "worker-2" });
 
         Assert.Equal(JobLeaseStatus.Lost, await Store.RenewAsync(job.Id, first.ClaimToken!, TimeSpan.FromMinutes(1), TestCancellationToken));
@@ -693,7 +693,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
     {
         var job = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
-        await Store.ClaimAsync(Claim(job.Name, lease: ShortLease), TestCancellationToken);
+        await Store.ClaimOneAsync(Claim(job.Name, lease: ShortLease), TestCancellationToken);
         Assert.True(await Store.RequestCancellationAsync(job.Id, TimeSpan.FromMinutes(5), TestCancellationToken));
 
         var reclaimed = await WaitForClaimAsync(Claim(job.Name));
@@ -735,7 +735,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var retain = TimeSpan.FromMinutes(5);
         foreach (var (job, completion) in new[] { (succeeded, JobCompletion.Succeeded(retain)), (failed, JobCompletion.Failed(retain, "boom")), (cancelledWhileRunning, JobCompletion.Cancelled(retain)) })
         {
-            var claimed = (await Store.ClaimAsync(Claim(name), TestCancellationToken))!;
+            var claimed = (await Store.ClaimOneAsync(Claim(name), TestCancellationToken))!;
             Assert.Equal(job.Id, claimed.Id);
             Assert.True(await Store.CompleteAsync(claimed.Id, claimed.ClaimToken!, completion, TestCancellationToken));
         }
@@ -777,8 +777,8 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         }
 
         await Assert.ThrowsAnyAsync<ArgumentException>(() => Store.CompleteAsync("job", "token", null!, TestCancellationToken));
-        await Assert.ThrowsAnyAsync<ArgumentException>(() => Store.ClaimAsync(new JobClaimRequest { Names = [NewName()], WorkerId = " ", LeaseDuration = lease }, TestCancellationToken));
-        await Assert.ThrowsAnyAsync<ArgumentException>(() => Store.ClaimAsync(new JobClaimRequest { Names = [NewName()], WorkerId = "worker-1", LeaseDuration = TimeSpan.Zero }, TestCancellationToken));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => Store.ClaimOneAsync(new JobClaimRequest { Names = [NewName()], WorkerId = " ", LeaseDuration = lease }, TestCancellationToken));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => Store.ClaimOneAsync(new JobClaimRequest { Names = [NewName()], WorkerId = "worker-1", LeaseDuration = TimeSpan.Zero }, TestCancellationToken));
     }
 
     /// <summary>A deleted job can no longer be read, and deleting it again returns false.</summary>
@@ -799,7 +799,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
     {
         var job = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
-        var claimed = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        var claimed = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
 
         Assert.True(await Store.DeleteAsync(job.Id, TestCancellationToken));
 
@@ -826,11 +826,11 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         foreach (var job in new[] { first, blocked, otherKey, noKey, otherName })
             await Store.CreateAsync(job, TestCancellationToken);
 
-        Assert.Equal(first.Id, (await Store.ClaimAsync(Claim(name, other), TestCancellationToken))?.Id);
-        Assert.Equal(otherKey.Id, (await Store.ClaimAsync(Claim(name, other), TestCancellationToken))?.Id);
-        Assert.Equal(noKey.Id, (await Store.ClaimAsync(Claim(name, other), TestCancellationToken))?.Id);
-        Assert.Equal(otherName.Id, (await Store.ClaimAsync(Claim(name, other), TestCancellationToken))?.Id);
-        Assert.Null(await Store.ClaimAsync(Claim(name, other), TestCancellationToken));
+        Assert.Equal(first.Id, (await Store.ClaimOneAsync(Claim(name, other), TestCancellationToken))?.Id);
+        Assert.Equal(otherKey.Id, (await Store.ClaimOneAsync(Claim(name, other), TestCancellationToken))?.Id);
+        Assert.Equal(noKey.Id, (await Store.ClaimOneAsync(Claim(name, other), TestCancellationToken))?.Id);
+        Assert.Equal(otherName.Id, (await Store.ClaimOneAsync(Claim(name, other), TestCancellationToken))?.Id);
+        Assert.Null(await Store.ClaimOneAsync(Claim(name, other), TestCancellationToken));
 
         var skipped = (await Store.GetAsync(blocked.Id, TestCancellationToken))!;
         Assert.Equal(JobState.Queued, skipped.State);
@@ -867,16 +867,16 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
             foreach (var job in new[] { holder, next, last })
                 await Store.CreateAsync(job, TestCancellationToken);
 
-            var claimed = (await Store.ClaimAsync(Claim(name), TestCancellationToken))!;
+            var claimed = (await Store.ClaimOneAsync(Claim(name), TestCancellationToken))!;
             Assert.Equal(holder.Id, claimed.Id);
-            Assert.Null(await Store.ClaimAsync(Claim(name), TestCancellationToken));
+            Assert.Null(await Store.ClaimOneAsync(Claim(name), TestCancellationToken));
 
             Assert.True(await end(claimed));
 
-            var nextClaimed = await Store.ClaimAsync(Claim(name), TestCancellationToken);
+            var nextClaimed = await Store.ClaimOneAsync(Claim(name), TestCancellationToken);
             Assert.True(nextClaimed?.Id == next.Id, $"After the holder {ending}, claimed {nextClaimed?.Id ?? "nothing"} instead of the next job with its key.");
             Assert.Equal(1, nextClaimed!.Attempt);
-            var again = await Store.ClaimAsync(Claim(name), TestCancellationToken);
+            var again = await Store.ClaimOneAsync(Claim(name), TestCancellationToken);
             Assert.True(again is null, $"After the holder {ending}, claimed {again?.Id} while the next job holds the key.");
         }
     }
@@ -894,15 +894,15 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var waiting = NewJob(name) with { ConcurrencyKey = "key", AvailableAt = now.AddMinutes(-1) };
         await Store.CreateAsync(holder, TestCancellationToken);
         await Store.CreateAsync(waiting, TestCancellationToken);
-        Assert.Equal(holder.Id, (await Store.ClaimAsync(Claim(name, ShortLease), TestCancellationToken))?.Id);
+        Assert.Equal(holder.Id, (await Store.ClaimOneAsync(Claim(name, ShortLease), TestCancellationToken))?.Id);
 
         var reclaimed = await WaitForClaimAsync(Claim(name));
 
         Assert.Equal(holder.Id, reclaimed.Id);
         Assert.Equal(2, reclaimed.Attempt);
-        Assert.Null(await Store.ClaimAsync(Claim(name), TestCancellationToken));
+        Assert.Null(await Store.ClaimOneAsync(Claim(name), TestCancellationToken));
         Assert.True(await Store.CompleteAsync(holder.Id, reclaimed.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromMinutes(1)), TestCancellationToken));
-        Assert.Equal(waiting.Id, (await Store.ClaimAsync(Claim(name), TestCancellationToken))?.Id);
+        Assert.Equal(waiting.Id, (await Store.ClaimOneAsync(Claim(name), TestCancellationToken))?.Id);
     }
 
     /// <summary>A batch claim takes at most one job of each concurrency key, and fills the batch with jobs of other keys and without one.</summary>
@@ -920,12 +920,12 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         foreach (var job in jobs)
             await Store.CreateAsync(job, TestCancellationToken);
 
-        var claimed = await Store.ClaimBatchAsync(Claim(name), 10, TestCancellationToken);
+        var claimed = await Store.ClaimAsync(Claim(name), 10, TestCancellationToken);
 
         Assert.Equal(5, claimed.Count);
         Assert.Single(claimed, j => j.ConcurrencyKey == "same");
         Assert.Equal(jobs[0].Id, claimed.Single(j => j.ConcurrencyKey == "same").Id);
-        Assert.Empty(await Store.ClaimBatchAsync(Claim(name), 10, TestCancellationToken));
+        Assert.Empty(await Store.ClaimAsync(Claim(name), 10, TestCancellationToken));
         Assert.Equal(4, await Store.CountAsync(JobState.Queued, name, TestCancellationToken));
     }
 
@@ -950,7 +950,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
             long started = Stopwatch.GetTimestamp();
             while (completed.Count < keys * perKey && Stopwatch.GetElapsedTime(started) < ExpiryTimeout)
             {
-                var batch = await Store.ClaimBatchAsync(Claim(name) with { WorkerId = $"worker-{worker}" }, 3, token);
+                var batch = await Store.ClaimAsync(Claim(name) with { WorkerId = $"worker-{worker}" }, 3, token);
                 if (batch.Count == 0)
                 {
                     await Task.Delay(5, token);
@@ -993,17 +993,17 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var otherName = NewJob(other) with { AvailableAt = now.AddSeconds(-30) };
         foreach (var job in waiting.Append(otherKey).Append(otherName))
             await Store.CreateAsync(job, TestCancellationToken);
-        Assert.Equal(waiting[0].Id, (await Store.ClaimAsync(Claim(name, other), TestCancellationToken))?.Id);
+        Assert.Equal(waiting[0].Id, (await Store.ClaimOneAsync(Claim(name, other), TestCancellationToken))?.Id);
 
         var claimed = new List<string>();
         for (int i = 0; i < 20 && claimed.Count < 2; i++)
         {
-            if (await Store.ClaimAsync(Claim(name, other), TestCancellationToken) is { } job)
+            if (await Store.ClaimOneAsync(Claim(name, other), TestCancellationToken) is { } job)
                 claimed.Add(job.Id);
         }
 
         Assert.Equal([otherKey.Id, otherName.Id], claimed);
-        Assert.Null(await Store.ClaimAsync(Claim(name, other), TestCancellationToken));
+        Assert.Null(await Store.ClaimOneAsync(Claim(name, other), TestCancellationToken));
         Assert.All(await Task.WhenAll(waiting.Skip(1).Select(j => Store.GetAsync(j.Id, TestCancellationToken))), j => Assert.Equal((JobState.Queued, 0), (j!.State, j.Attempt)));
     }
 
@@ -1019,15 +1019,15 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         var jobs = Enumerable.Range(0, 5).Select(i => NewJob(name) with { ConcurrencyKey = "key", AvailableAt = now.AddMinutes(-10 + i) }).ToList();
         foreach (var job in jobs)
             await Store.CreateAsync(job, TestCancellationToken);
-        var holder = (await Store.ClaimAsync(Claim(name), TestCancellationToken))!;
-        Assert.Null(await Store.ClaimAsync(Claim(name), TestCancellationToken));
+        var holder = (await Store.ClaimOneAsync(Claim(name), TestCancellationToken))!;
+        Assert.Null(await Store.ClaimOneAsync(Claim(name), TestCancellationToken));
 
         Assert.True(await Store.RequestCancellationAsync(jobs[1].Id, TimeSpan.FromMinutes(1), TestCancellationToken));
         Assert.True(await Store.CompleteAsync(holder.Id, holder.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromMinutes(1)), TestCancellationToken));
         Assert.True(await Store.DeleteAsync(jobs[2].Id, TestCancellationToken));
         Assert.True(await Store.RequestCancellationAsync(jobs[3].Id, TimeSpan.FromMinutes(1), TestCancellationToken));
 
-        Assert.Equal(jobs[4].Id, (await Store.ClaimAsync(Claim(name), TestCancellationToken))?.Id);
+        Assert.Equal(jobs[4].Id, (await Store.ClaimOneAsync(Claim(name), TestCancellationToken))?.Id);
         Assert.Equal(JobState.Cancelled, (await Store.GetAsync(jobs[1].Id, TestCancellationToken))!.State);
         Assert.Equal(JobState.Cancelled, (await Store.GetAsync(jobs[3].Id, TestCancellationToken))!.State);
     }
@@ -1068,10 +1068,10 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
 
         var first = Duplicate();
         await Store.CreateAsync(first, TestCancellationToken);
-        var claimed = (await Store.ClaimAsync(Claim(name), TestCancellationToken))!;
+        var claimed = (await Store.ClaimOneAsync(Claim(name), TestCancellationToken))!;
         var second = Duplicate();
         Assert.Equal(second.Id, await Store.CreateAsync(second, TestCancellationToken));
-        Assert.Null(await Store.ClaimAsync(Claim(name), TestCancellationToken));
+        Assert.Null(await Store.ClaimOneAsync(Claim(name), TestCancellationToken));
         Assert.Equal(second.Id, await Store.CreateAsync(Duplicate(), TestCancellationToken));
 
         Assert.True(await Store.CompleteAsync(first.Id, claimed.ClaimToken!, JobCompletion.Retry(TimeSpan.FromHours(1), "error"), TestCancellationToken));
@@ -1107,7 +1107,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
     {
         var job = NewJob();
         await Store.CreateAsync(job, TestCancellationToken);
-        var claimed = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        var claimed = (await Store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))!;
 
         Assert.True(await Store.CompleteAsync(job.Id, claimed.ClaimToken!, JobCompletion.Succeeded(TimeSpan.Zero), TestCancellationToken));
 
@@ -1136,7 +1136,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         {
             while (Volatile.Read(ref completed) < jobs.Count)
             {
-                var batch = await Store.ClaimBatchAsync(Claim(name) with { WorkerId = $"worker-{worker}" }, 3, token);
+                var batch = await Store.ClaimAsync(Claim(name) with { WorkerId = $"worker-{worker}" }, 3, token);
                 foreach (var job in batch)
                 {
                     order.Enqueue(job);
@@ -1170,7 +1170,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         }
 
         var request = Claim(limited, other) with { MaxPerName = new Dictionary<string, int> { [limited] = 2 } };
-        var claimed = await Store.ClaimBatchAsync(request, 6, TestCancellationToken);
+        var claimed = await Store.ClaimAsync(request, 6, TestCancellationToken);
 
         Assert.Equal(2, claimed.Count(j => j.Name == limited));
         Assert.Equal(4, claimed.Count(j => j.Name == other));
@@ -1194,7 +1194,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
             await Store.CreateAsync(job, TestCancellationToken);
 
         AssertClose(retainUntil, (await Store.GetAsync(succeeded.Id, TestCancellationToken))!.RetainUntil!.Value);
-        var claimed = await Store.ClaimBatchAsync(Claim(name), 3, TestCancellationToken);
+        var claimed = await Store.ClaimAsync(Claim(name), 3, TestCancellationToken);
         Assert.Equal([succeeded.Id, failed.Id, expired.Id], claimed.Select(j => j.Id));
         Assert.True(await Store.CompleteAsync(succeeded.Id, claimed[0].ClaimToken!, JobCompletion.Succeeded(TimeSpan.Zero), TestCancellationToken));
         Assert.True(await Store.CompleteAsync(failed.Id, claimed[1].ClaimToken!, JobCompletion.Failed(TimeSpan.Zero, "failed"), TestCancellationToken));
@@ -1238,7 +1238,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
     protected async Task<JobInfo> WaitForClaimAsync(JobClaimRequest request)
     {
         JobInfo? claimed = null;
-        await WaitUntilAsync(async () => (claimed = await Store.ClaimAsync(request, TestCancellationToken)) is not null);
+        await WaitUntilAsync(async () => (claimed = await Store.ClaimOneAsync(request, TestCancellationToken)) is not null);
         return claimed!;
     }
 
