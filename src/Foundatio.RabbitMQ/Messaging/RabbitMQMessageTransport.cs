@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Extensions;
@@ -358,6 +359,44 @@ public sealed class RabbitMQMessageTransport : IMessageTransport
 
         DelayInspector?.CheckDelaysInBackground();
         return _stats.GetAsync(source, Names.For(source), Names.DeadLetter(source), cancellationToken);
+    }
+
+    /// <summary>
+    /// Deletes every queue and exchange under <see cref="RabbitMQMessageTransportOptions.Prefix"/>, with their messages:
+    /// queues, durable subscriptions and their dead-letter queues, topics, instance subscriptions of closed connections,
+    /// landing queues, delay levels and the discard queue, whichever process declared them. For removing a test run's or
+    /// a development environment's prefix; <see cref="IMessageAdmin.DeleteAsync"/> removes one source. Stop the
+    /// prefix's handlers first, in every process: a receiver whose queue is deleted is replaced and declares it again.
+    /// The transport declares what it uses again when it is next used.
+    /// </summary>
+    /// <remarks>
+    /// Lists the names through <see cref="RabbitMQMessageTransportOptions.ManagementEndpoint"/>, since AMQP cannot. A
+    /// prefix that is this one followed by '.' and a kind of name (for example "myapp.queue" beside "myapp") has names
+    /// that look like this prefix's and is deleted with it.
+    /// </remarks>
+    /// <returns>The number of queues and exchanges deleted.</returns>
+    /// <exception cref="InvalidOperationException">No <see cref="RabbitMQMessageTransportOptions.ManagementEndpoint"/> is set.</exception>
+    /// <exception cref="MessageBusException">The management API or the broker could not be reached.</exception>
+    public async Task<int> DeleteAllAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        if (_management is null)
+            throw new InvalidOperationException($"Deleting everything under the prefix \"{Options.Prefix}\" needs ManagementEndpoint, to list the queues and exchanges: AMQP cannot.");
+
+        IReadOnlyList<string> queues, exchanges;
+        try
+        {
+            queues = await _management.GetNamesAsync("queues", Names.AllNamesPattern, cancellationToken).AnyContext();
+            exchanges = await _management.GetNamesAsync("exchanges", Names.AllNamesPattern, cancellationToken).AnyContext();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException || ex is TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            throw new MessageBusException($"Could not list the queues and exchanges under the prefix \"{Options.Prefix}\" from the RabbitMQ management API: {ex.Message}", ex);
+        }
+
+        int deleted = await Topology.DeleteAllAsync(queues, exchanges, cancellationToken).AnyContext();
+        Logger.LogInformation("Deleted {Count} queues and exchanges under the prefix {Prefix}", deleted, Options.Prefix);
+        return deleted;
     }
 
     /// <summary>Closes every receiver (their unsettled messages go back to their queues), then the transport's channels and the connections it opened.</summary>

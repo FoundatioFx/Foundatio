@@ -1108,11 +1108,66 @@ public class RabbitMQMessageTransportTests(RabbitMQTransportFixture fixture, ITe
         await next.CompleteAsync(again, TestCancellationToken);
     }
 
+    [Fact]
+    public Task DeleteAllAsync_WithoutTheManagementApi_Throws()
+    {
+        var transport = Track(new RabbitMQMessageTransport(CreateOptions()));
+
+        return Assert.ThrowsAsync<InvalidOperationException>(() => transport.DeleteAllAsync(TestCancellationToken));
+    }
+
+    [Fact]
+    public async Task DeleteAllAsync_AfterThePrefixWasUsed_DeletesItsQueuesAndExchangesOnly()
+    {
+        Assert.SkipWhen(Fixture.ManagementEndpoint is null, "The test broker has no management endpoint.");
+
+        // Arrange
+        string prefix = $"{Prefix}-wipe-{Guid.NewGuid():N}";
+        string sibling = $"{prefix}-sibling";
+        var transport = Track(new RabbitMQMessageTransport(CreateOptions() with { Prefix = prefix, ManagementEndpoint = Fixture.ManagementEndpoint }));
+        var other = Track(new RabbitMQMessageTransport(CreateOptions() with { Prefix = sibling, ManagementEndpoint = Fixture.ManagementEndpoint }));
+        var queue = MessageSource.Queue("orders");
+        var subscription = MessageSource.Subscription("order-placed", "billing");
+        await using (var receiver = await transport.CreateReceiverAsync(queue, new ReceiverOptions { PrefetchCount = 1 }, TestCancellationToken))
+        {
+            await transport.SendAsync(MessageDestination.Queue(queue.Name), [Message("dead")], TestCancellationToken);
+            await receiver.DeadLetterAsync(await ReceiveOneAsync(receiver), "for the test", TestCancellationToken);
+        }
+
+        await using (await transport.CreateReceiverAsync(subscription, new ReceiverOptions(), TestCancellationToken))
+            await transport.SendAsync(MessageDestination.Topic(subscription.Topic!), [Message("published")], TestCancellationToken);
+        if (DelayedDelivery)
+            await transport.SendAsync(MessageDestination.Queue(queue.Name), [Message("later") with { DeliverAt = DateTimeOffset.UtcNow.AddHours(1) }], TestCancellationToken);
+        await other.SendAsync(MessageDestination.Queue(queue.Name), [Message("kept")], TestCancellationToken);
+
+        // Act
+        int deleted = await transport.DeleteAllAsync(TestCancellationToken);
+
+        // Assert
+        Assert.Empty(await GetNamesAsync("queues", prefix + "."));
+        Assert.Empty(await GetNamesAsync("exchanges", prefix + "."));
+        Assert.True(deleted >= (DelayedDelivery ? 2 * RabbitMQDelayLevels.Count : 4), $"Deleted {deleted}.");
+        Assert.Equal(1u, await CountMessagesAsync(other.Names.Queue(queue.Name)));
+
+        await transport.SendAsync(MessageDestination.Queue(queue.Name), [Message("again", "id-again")], TestCancellationToken);
+        await using var after = await transport.CreateReceiverAsync(queue, new ReceiverOptions(), TestCancellationToken);
+        Assert.Equal("id-again", (await ReceiveOneAsync(after)).MessageId);
+        await transport.DeleteAllAsync(TestCancellationToken);
+        await other.DeleteAllAsync(TestCancellationToken);
+    }
+
     public override async ValueTask DisposeAsync()
     {
         await base.DisposeAsync();
         foreach (var connection in _connections)
             await connection.DisposeAsync();
+    }
+
+    /// <summary>The queues or exchanges whose names start with <paramref name="start"/>, from the management API, which lists them at once.</summary>
+    private async Task<IReadOnlyList<string>> GetNamesAsync(string kind, string start)
+    {
+        using var items = await GetManagementJsonAsync($"api/{kind}/%2F?columns=name");
+        return items.RootElement.EnumerateArray().Select(i => i.GetProperty("name").GetString()!).Where(n => n.StartsWith(start, StringComparison.Ordinal)).ToList();
     }
 
     private async Task<Version?> GetServerVersionAsync() => RabbitMQMessageBus.ParseServerVersion((await ConnectAsync()).ServerProperties);

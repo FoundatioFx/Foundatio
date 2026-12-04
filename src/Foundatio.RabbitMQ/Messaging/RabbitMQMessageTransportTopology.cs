@@ -194,6 +194,32 @@ internal sealed class RabbitMQMessageTransportTopology : IAsyncDisposable
         Forget(queue);
     }
 
+    /// <summary>
+    /// Deletes <paramref name="queues"/>, then <paramref name="exchanges"/>, with their messages and bindings, and
+    /// declares everything again when it is next used. Skips what no longer exists and exclusive queues of other
+    /// connections, which the broker deletes with their connection.
+    /// </summary>
+    /// <returns>The number of queues and exchanges deleted.</returns>
+    public async Task<int> DeleteAllAsync(IReadOnlyList<string> queues, IReadOnlyList<string> exchanges, CancellationToken cancellationToken)
+    {
+        _ensured.Clear();
+        int deleted = 0;
+        foreach (string queue in queues)
+        {
+            if (await TryDeleteAsync($"delete queue {queue}", async (channel, ct) => _ = await channel.QueueDeleteAsync(queue, ifUnused: false, ifEmpty: false, cancellationToken: ct).AnyContext(), cancellationToken).AnyContext())
+                deleted++;
+        }
+
+        foreach (string exchange in exchanges)
+        {
+            if (await TryDeleteAsync($"delete exchange {exchange}", (channel, ct) => channel.ExchangeDeleteAsync(exchange, ifUnused: false, cancellationToken: ct), cancellationToken).AnyContext())
+                deleted++;
+        }
+
+        _ensured.Clear();
+        return deleted;
+    }
+
     /// <summary>Declares a queue or subscription, and its landing queue, again when it is next used, for example after another process deleted it.</summary>
     public void Forget(string queue)
     {
@@ -253,6 +279,25 @@ internal sealed class RabbitMQMessageTransportTopology : IAsyncDisposable
         {
             _ensured.TryRemove(new KeyValuePair<string, Lazy<Task>>(key, lazy));
             throw;
+        }
+    }
+
+    private async Task<bool> TryDeleteAsync(string what, Func<IChannel, CancellationToken, Task> delete, CancellationToken cancellationToken)
+    {
+        var channel = await _channel.GetAsync(cancellationToken).AnyContext();
+        try
+        {
+            await delete(channel, cancellationToken).AnyContext();
+            return true;
+        }
+        catch (OperationInterruptedException ex) when (ex.ShutdownReason is { ReplyCode: 404 or 405 })
+        {
+            _logger.LogDebug(ex, "Did not {What}: {ReplyText}", what, ex.ShutdownReason.ReplyText);
+            return false;
+        }
+        catch (Exception ex) when (ex is OperationInterruptedException or AlreadyClosedException or BrokerUnreachableException)
+        {
+            throw new MessageBusException($"Could not {what}: {ex.Message}", ex);
         }
     }
 

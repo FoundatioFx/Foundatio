@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Foundatio.Messaging.Transport;
 
@@ -37,6 +38,19 @@ internal sealed class RabbitMQMessageTransportNames
             throw new ArgumentException($"The prefix \"{prefix}\" must be at most {MaxPrefixLength} letters, digits, '.', '_' and '-'.", parameterName);
         if ($"{prefix}.".StartsWith("amq.", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException($"The prefix \"{prefix}\" cannot start with \"amq\": RabbitMQ reserves those names.", parameterName);
+    }
+
+    /// <summary>
+    /// A regular expression that matches the name of every exchange and queue the transport uses under its prefix, and
+    /// none under another prefix unless that prefix is this one followed by '.' and one of the kinds of name.
+    /// </summary>
+    public string AllNamesPattern
+    {
+        get
+        {
+            string prefix = Regex.Escape(_prefix);
+            return $@"^{prefix}\.((queue|topic|subscription|instance|deadletter|landing)\..+|delay|delay\.final|delay\.\d\d|discard)$";
+        }
     }
 
     public string Queue(string name) => Build("queue", name);

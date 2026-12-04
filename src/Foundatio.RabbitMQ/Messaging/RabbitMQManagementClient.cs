@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -60,6 +61,29 @@ internal sealed class RabbitMQManagementClient : IDisposable
         string path = $"api/queues/{Uri.EscapeDataString(_virtualHost)}?page=1&page_size={count}&use_regex=true&name={Uri.EscapeDataString(pattern)}" +
             $"&sort={Uri.EscapeDataString(sortBy)}{(descending ? "&sort_reverse=true" : String.Empty)}{(columns is null ? String.Empty : $"&columns={Uri.EscapeDataString(columns)}")}";
         return await GetAsync(path, cancellationToken).AnyContext() ?? throw new HttpRequestException($"The management API has no virtual host {_virtualHost}.");
+    }
+
+    /// <summary>
+    /// The names of every queue (<paramref name="kind"/> <c>queues</c>) or exchange (<c>exchanges</c>) in the virtual
+    /// host whose name matches the regular expression <paramref name="pattern"/>, read a page at a time.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> GetNamesAsync(string kind, string pattern, CancellationToken cancellationToken)
+    {
+        const int pageSize = 500;
+        var names = new List<string>();
+        for (int page = 1; ; page++)
+        {
+            string path = $"api/{kind}/{Uri.EscapeDataString(_virtualHost)}?page={page}&page_size={pageSize}&use_regex=true&name={Uri.EscapeDataString(pattern)}&sort=name&columns=name";
+            using var document = await GetAsync(path, cancellationToken).AnyContext() ?? throw new HttpRequestException($"The management API has no virtual host {_virtualHost}.");
+            foreach (var item in document.RootElement.GetProperty("items").EnumerateArray())
+            {
+                if (item.TryGetProperty("name", out var name) && name.GetString() is { Length: > 0 } value)
+                    names.Add(value);
+            }
+
+            if (!document.RootElement.TryGetProperty("page_count", out var pageCount) || page >= pageCount.GetInt32())
+                return names;
+        }
     }
 
     public void Dispose() => _http.Dispose();
