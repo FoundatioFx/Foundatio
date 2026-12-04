@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Foundatio.Messaging;
 
 /// <summary>
@@ -5,6 +7,7 @@ namespace Foundatio.Messaging;
 /// Declare it where producers see the type, with <see cref="MessageAttribute.Kind"/>, <c>MapMessage</c> or
 /// <see cref="MessageConventions.Kind"/>, and the wrong call throws in every process, including one that only sends.
 /// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<MessageKind>))]
 public enum MessageKind
 {
     /// <summary>Not declared: the type may be sent or published.</summary>

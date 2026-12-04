@@ -33,6 +33,20 @@ public class WorkMonitorTests : TestWithLoggingBase
     }
 
     [Fact]
+    public void PublicEnums_SerializedWithSystemTextJson_AreWrittenByName()
+    {
+        // Act
+        string json = JsonSerializer.Serialize(new object[]
+        {
+            WorkKind.Job, WorkOutcome.Retried, MessageKind.Event, MessageHandlerKind.Subscriber, SubscriptionScope.Instance,
+            MessageSourceKind.Queue, MessageDestinationKind.Topic, JobState.Running, Foundatio.Utility.ProcessingState.Running
+        });
+
+        // Assert
+        Assert.Equal("""["Job","Retried","Event","Subscriber","Instance","Queue","Topic","Running","Running"]""", json);
+    }
+
+    [Fact]
     public async Task GetOverviewAsync_WithoutACache_ShowsOnlyThisInstanceLive()
     {
         await using var instance = await StartAsync("orders", useCache: false);

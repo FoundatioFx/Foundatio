@@ -72,6 +72,10 @@ public class JobsCompositionTests : TestWithLoggingBase
         Assert.Equal([false, true, false], schedules.Select(s => s.RunsHere));
         Assert.All(schedules, s => Assert.Equal("0 0 1 1 *", s.CronExpression));
         Assert.All(schedules, s => Assert.Equal(TimeZoneInfo.Utc, s.TimeZone));
+        Assert.All(schedules, s => Assert.Equal(TimeZoneInfo.Utc.Id, s.TimeZoneId));
+        var json = System.Text.Json.JsonSerializer.SerializeToElement(schedules[1]);
+        Assert.Equal(TimeZoneInfo.Utc.Id, json.GetProperty(nameof(CronScheduleInfo.TimeZoneId)).GetString());
+        Assert.False(json.TryGetProperty(nameof(CronScheduleInfo.TimeZone), out _));
         Assert.Equal(new DateTimeOffset(DateTimeOffset.UtcNow.Year + 1, 1, 1, 0, 0, 0, TimeSpan.Zero), schedules[0].NextDue);
         Assert.Equal("composition.report", schedules[1].JobName);
 

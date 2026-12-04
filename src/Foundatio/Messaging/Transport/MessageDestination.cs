@@ -1,9 +1,11 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json.Serialization;
 
 namespace Foundatio.Messaging.Transport;
 
 /// <summary>What a <see cref="MessageDestination"/> sends to.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<MessageDestinationKind>))]
 [Experimental(ProviderApi.DiagnosticId, UrlFormat = ProviderApi.UrlFormat)]
 public enum MessageDestinationKind
 {

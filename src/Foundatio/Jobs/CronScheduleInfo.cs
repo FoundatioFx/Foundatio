@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json.Serialization;
 
 namespace Foundatio.Jobs;
 
@@ -15,7 +16,12 @@ public sealed record CronScheduleInfo
     public required string CronExpression { get; init; }
 
     /// <summary>The time zone the expression is read in: <see cref="CronJobOptions.TimeZone"/>, UTC by default.</summary>
-    public required TimeZoneInfo TimeZone { get; init; }
+    /// <remarks>Not serialized; JSON carries <see cref="TimeZoneId"/>.</remarks>
+    [JsonIgnore]
+    public TimeZoneInfo TimeZone { get; init; } = TimeZoneInfo.Utc;
+
+    /// <summary>The id of <see cref="TimeZone"/>, for example "UTC" or "America/Chicago", as JSON carries it.</summary>
+    public string TimeZoneId => TimeZone.Id;
 
     /// <summary>When the schedule's next occurrence is due, as of the call, or null when it has none.</summary>
     public DateTimeOffset? NextDue { get; init; }
