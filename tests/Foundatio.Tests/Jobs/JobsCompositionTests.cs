@@ -122,7 +122,7 @@ public class JobsCompositionTests : TestWithLoggingBase
         Assert.Equal(schedule.NextDue, health.NextDue);
         status.ValidateHealthCheck("composition.tick", TimeSpan.FromDays(400));
         var warning = Assert.Single(Log.LogEntries, e => e.Message.Contains("RunJobsWhere", StringComparison.Ordinal));
-        Assert.Equal(LogLevel.Warning, warning.LogLevel);
+        Assert.Equal(LogLevel.Information, warning.LogLevel);
         Assert.Contains("left none of the 2 registered jobs and 1 CRON schedules", warning.Message);
         Assert.DoesNotContain(Log.LogEntries, e => e.Message.StartsWith("Scheduling", StringComparison.Ordinal));
     }

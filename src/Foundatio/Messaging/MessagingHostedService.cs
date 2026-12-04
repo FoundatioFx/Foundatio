@@ -180,7 +180,7 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
 
         if (_runtime.Handlers.Count == 0)
         {
-            _logger.LogWarning("RunHandlersWhere left none of the {Registered} registered message handlers to run in this process, so it only sends and publishes. "
+            _logger.LogInformation("RunHandlersWhere left none of the {Registered} registered message handlers to run in this process, so it only sends and publishes. "
                 + "If it should handle messages, check the configuration the predicate reads", registered);
             return;
         }

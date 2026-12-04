@@ -81,7 +81,7 @@ internal sealed class JobsHostedService : IHostedLifecycleService, IAsyncDisposa
         var logger = _runtime.LoggerFactory.CreateLogger<JobsHostedService>();
         if (_runtime.Jobs.Count == 0 && _runtime.Schedules.Count == 0)
         {
-            logger.LogWarning("RunJobsWhere left none of the {Jobs} registered jobs and {Schedules} CRON schedules to run in this process, so it only enqueues "
+            logger.LogInformation("RunJobsWhere left none of the {Jobs} registered jobs and {Schedules} CRON schedules to run in this process, so it only enqueues "
                 + "and reports on them. If it should run jobs or schedules, check the configuration the predicate reads", jobs, schedules);
             return;
         }
