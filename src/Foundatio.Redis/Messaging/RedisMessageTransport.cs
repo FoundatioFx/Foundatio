@@ -160,6 +160,17 @@ public sealed class RedisMessageTransport : IMessageTransport
     }
 
     /// <inheritdoc />
+    async Task IMessageTransport.EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(subscription);
+        if (subscription.Kind != MessageSourceKind.Subscription)
+            throw new ArgumentException($"Only a durable subscription can be created ahead of its receiver, not {subscription}.", nameof(subscription));
+        ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+        await CreateSubscriptionAsync(subscription).AnyContext();
+    }
+
+    /// <inheritdoc />
     async Task IMessageTransport.SendAsync(MessageDestination destination, IReadOnlyList<OutgoingMessage> messages, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(destination);
@@ -167,12 +178,7 @@ public sealed class RedisMessageTransport : IMessageTransport
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         if (messages.Count == 0)
-        {
-            if (destination.Kind == MessageDestinationKind.Subscription)
-                await CreateSubscriptionAsync(MessageSource.Subscription(destination.Name, destination.SubscriptionName!)).AnyContext();
-
             return;
-        }
 
         try
         {

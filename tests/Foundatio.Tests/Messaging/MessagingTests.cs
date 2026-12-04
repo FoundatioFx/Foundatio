@@ -43,9 +43,9 @@ public class MessagingTests : TestWithLoggingBase
         int failures = 1;
         var transport = new InterceptingMessageTransport(_transport)
         {
-            OnSend = (_, messages) =>
+            OnEnsureSubscription = _ =>
             {
-                if (messages.Count == 0 && Interlocked.Decrement(ref failures) >= 0)
+                if (Interlocked.Decrement(ref failures) >= 0)
                     throw new MessageBusException("The broker is unreachable");
             }
         };
@@ -66,11 +66,7 @@ public class MessagingTests : TestWithLoggingBase
         using var brokerResponds = new ManualResetEventSlim();
         var transport = new InterceptingMessageTransport(_transport)
         {
-            OnSend = (_, messages) =>
-            {
-                if (messages.Count == 0)
-                    brokerResponds.Wait(TimeSpan.FromSeconds(30));
-            }
+            OnEnsureSubscription = _ => brokerResponds.Wait(TimeSpan.FromSeconds(30))
         };
         var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1783,6 +1779,8 @@ public class MessagingTests : TestWithLoggingBase
         public Task<MessageSourceStats?> GetStatsAsync(MessageSource source, CancellationToken cancellationToken = default) => inner.GetStatsAsync(source, cancellationToken);
 
         public Task DeleteAsync(MessageSource source, CancellationToken cancellationToken = default) => inner.DeleteAsync(source, cancellationToken);
+
+        public Task EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken = default) => inner.EnsureSubscriptionAsync(subscription, cancellationToken);
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 

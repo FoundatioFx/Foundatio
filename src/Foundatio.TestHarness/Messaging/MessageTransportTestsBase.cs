@@ -1040,24 +1040,25 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
     }
 
     /// <summary>
-    /// A send of no messages to a subscription creates it, from any process, without receiving: messages published
-    /// afterwards wait in it for its first receiver. Sent again to the subscription once it holds messages, it leaves
-    /// them as they were.
+    /// <see cref="IMessageTransport.EnsureSubscriptionAsync"/> creates a subscription, from any process, without
+    /// receiving: messages published afterwards wait in it for its first receiver. Called again once it holds messages,
+    /// it leaves them as they were. Only a durable subscription can be created this way.
     /// </summary>
     [Fact]
-    public virtual async Task SendToSubscription_WithNoMessages_CreatesTheSubscriptionWithoutTouchingItsMessages()
+    public virtual async Task EnsureSubscription_CreatesTheSubscriptionWithoutTouchingItsMessages()
     {
         string topic = NewName("provisioned");
         var source = MessageSource.Subscription(topic, "provisioned");
         DeleteAfterTest(source);
-        await PeerTransport.SendAsync(MessageDestination.For(source), [], TestCancellationToken);
+        await PeerTransport.EnsureSubscriptionAsync(source, TestCancellationToken);
         await Transport.SendAsync(MessageDestination.Topic(topic), [Message("published", "id-published")], TestCancellationToken);
-        await PeerTransport.SendAsync(MessageDestination.For(source), [], TestCancellationToken);
+        await PeerTransport.EnsureSubscriptionAsync(source, TestCancellationToken);
 
         await using var receiver = await CreateReceiverAsync(source);
         var message = await ReceiveOneAsync(receiver);
         Assert.Equal(("id-published", 1), (message.MessageId, message.DeliveryCount));
         await receiver.CompleteAsync(message, TestCancellationToken);
+        await Assert.ThrowsAsync<ArgumentException>(() => Transport.EnsureSubscriptionAsync(MessageSource.Queue(NewName("not-a-subscription")), TestCancellationToken));
     }
 
     /// <summary>Deleting a queue removes its pending messages and its dead letters.</summary>

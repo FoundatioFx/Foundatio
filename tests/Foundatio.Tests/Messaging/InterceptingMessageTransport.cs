@@ -49,6 +49,9 @@ public sealed class InterceptingMessageTransport(IMessageTransport inner, Transp
     /// <summary>Runs before each <see cref="IMessageTransport.SendAsync"/>.</summary>
     public Action<MessageDestination, IReadOnlyList<OutgoingMessage>>? OnSend { get; set; }
 
+    /// <summary>Runs before each <see cref="IMessageTransport.EnsureSubscriptionAsync"/>; throw to fail it.</summary>
+    public Action<MessageSource>? OnEnsureSubscription { get; set; }
+
     /// <summary>Runs before each receive, after <see cref="ReceiveDelay"/>, with the requested batch size and wait.</summary>
     public Action<MessageSource, int, TimeSpan>? OnReceive { get; set; }
 
@@ -109,6 +112,12 @@ public sealed class InterceptingMessageTransport(IMessageTransport inner, Transp
     {
         OnSend?.Invoke(destination, messages);
         return inner.SendAsync(destination, messages, cancellationToken);
+    }
+
+    public Task EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken = default)
+    {
+        OnEnsureSubscription?.Invoke(subscription);
+        return inner.EnsureSubscriptionAsync(subscription, cancellationToken);
     }
 
     public async Task<IMessageReceiver> CreateReceiverAsync(MessageSource source, ReceiverOptions options, CancellationToken cancellationToken = default)

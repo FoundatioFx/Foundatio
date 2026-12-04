@@ -50,6 +50,8 @@ public sealed class FlakyMessageTransport(TimeProvider timeProvider) : IMessageT
 
     public Task DeleteAsync(MessageSource source, CancellationToken cancellationToken = default) => _inner.DeleteAsync(source, cancellationToken);
 
+    public Task EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken = default) => ((IMessageTransport)_inner).EnsureSubscriptionAsync(subscription, cancellationToken);
+
     public ValueTask DisposeAsync() => _inner.DisposeAsync();
 
     private sealed class Receiver(FlakyMessageTransport transport, IMessageReceiver inner) : IMessageReceiver

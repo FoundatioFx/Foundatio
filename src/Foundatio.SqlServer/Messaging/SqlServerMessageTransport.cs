@@ -210,6 +210,19 @@ public sealed class SqlServerMessageTransport : IMessageTransport
     }
 
     /// <inheritdoc />
+    Task IMessageTransport.EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(subscription);
+        if (subscription.Kind != MessageSourceKind.Subscription)
+            throw new ArgumentException($"Only a durable subscription can be created ahead of its receiver, not {subscription}.", nameof(subscription));
+        ThrowIfDisposed();
+        ValidateName(subscription.Topic!);
+        ValidateName(subscription.Name);
+        cancellationToken.ThrowIfCancellationRequested();
+        return CreateSubscriptionAsync(subscription, cancellationToken);
+    }
+
+    /// <inheritdoc />
     async Task IMessageTransport.SendAsync(MessageDestination destination, IReadOnlyList<OutgoingMessage> messages, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(destination);
@@ -228,12 +241,7 @@ public sealed class SqlServerMessageTransport : IMessageTransport
         };
 
         if (messages.Count == 0)
-        {
-            if (target is not null && target.Kind == MessageSourceKind.Subscription)
-                await CreateSubscriptionAsync(target, cancellationToken).AnyContext();
-
             return;
-        }
 
         foreach (var message in messages)
         {

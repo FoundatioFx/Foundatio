@@ -151,6 +151,25 @@ public sealed class KafkaMessageTransport : IMessageTransport
     internal IProducer<byte[]?, byte[]> Producer { get; }
 
     /// <inheritdoc />
+    /// <remarks>Creates it as a receiver would, without joining its consumer group.</remarks>
+    async Task IMessageTransport.EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(subscription);
+        if (subscription.Kind != MessageSourceKind.Subscription)
+            throw new ArgumentException($"Only a durable subscription can be created ahead of its receiver, not {subscription}.", nameof(subscription));
+        ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            await EnsureSubscriptionAsync(subscription.Topic!, Names.SubscriptionInbox(subscription.Topic!, subscription.Name), cancellationToken).AnyContext();
+        }
+        catch (KafkaException ex)
+        {
+            throw new MessageBusException($"Could not create {subscription}: {ex.Error.Reason}", ex);
+        }
+    }
+
+    /// <inheritdoc />
     /// <remarks>
     /// Topics are created on first use. Delayed messages without a group key go to a delay topic and reach the
     /// destination when due; delayed messages with one go to the destination at once, and receivers hold them (and the
@@ -168,22 +187,7 @@ public sealed class KafkaMessageTransport : IMessageTransport
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         if (messages.Count == 0)
-        {
-            // A send of nothing to a subscription creates it, without joining its group, so it keeps later publishes.
-            if (destination.Kind == MessageDestinationKind.Subscription)
-            {
-                try
-                {
-                    await EnsureSubscriptionAsync(destination.Name, Names.SubscriptionInbox(destination.Name, destination.SubscriptionName!), cancellationToken).AnyContext();
-                }
-                catch (KafkaException ex)
-                {
-                    throw new MessageBusException($"Could not create {destination}: {ex.Error.Reason}", ex);
-                }
-            }
-
             return;
-        }
 
         string topic = destination.Kind switch
         {

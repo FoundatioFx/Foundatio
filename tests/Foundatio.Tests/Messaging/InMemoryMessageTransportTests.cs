@@ -80,6 +80,12 @@ public class InMemoryMessageTransportTests(ITestOutputHelper output) : MessageTr
             return broker.DeleteAsync(source, cancellationToken);
         }
 
+        public Task EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken = default)
+        {
+            ThrowIfDisposed();
+            return broker.EnsureSubscriptionAsync(subscription, cancellationToken);
+        }
+
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 1)

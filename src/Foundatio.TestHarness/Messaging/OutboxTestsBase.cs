@@ -672,6 +672,9 @@ public sealed class RecordingTransport : IMessageTransport
     public Task DeleteAsync(MessageSource source, CancellationToken cancellationToken = default) => _inner.DeleteAsync(source, cancellationToken);
 
     /// <inheritdoc />
+    public Task EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken = default) => _inner.EnsureSubscriptionAsync(subscription, cancellationToken);
+
+    /// <inheritdoc />
     public Task<MessageSourceStats?> GetStatsAsync(MessageSource source, CancellationToken cancellationToken = default) => _inner.GetStatsAsync(source, cancellationToken);
 
     /// <inheritdoc />

@@ -194,8 +194,8 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
     }
 
     /// <summary>
-    /// Creates the subscriptions of <see cref="FoundatioMessagingBuilder.ProvisionSubscription{T}"/> with a send of no
-    /// messages, before the processors start and without waiting for the startup gate, since they run no handlers;
+    /// Creates the subscriptions of <see cref="FoundatioMessagingBuilder.ProvisionSubscription{T}"/> with
+    /// <see cref="IMessageTransport.EnsureSubscriptionAsync"/>, before the processors start and without waiting for the startup gate, since they run no handlers;
     /// with a gate, in the background, so start doesn't wait for the broker. One that fails is logged and retried in the
     /// background until it succeeds or the host stops.
     /// </summary>
@@ -204,32 +204,32 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
         if (_registrations.ProvisionedSubscriptions.Count == 0)
             return;
 
-        var destinations = _registrations.ProvisionedSubscriptions
-            .Select(s => MessageDestination.Subscription(_runtime.Types.GetRoute(s.Type).Topic, s.Name))
+        var subscriptions = _registrations.ProvisionedSubscriptions
+            .Select(s => MessageSource.Subscription(_runtime.Types.GetRoute(s.Type).Topic, s.Name))
             .Distinct()
             .ToList();
-        var created = await Task.WhenAll(destinations.Select(d => TryProvisionAsync(d, cancellationToken))).AnyContext();
-        foreach (var destination in destinations.Where((_, i) => !created[i]))
-            _ = Task.Run(() => RetryProvisionAsync(destination), CancellationToken.None);
+        var created = await Task.WhenAll(subscriptions.Select(s => TryProvisionAsync(s, cancellationToken))).AnyContext();
+        foreach (var subscription in subscriptions.Where((_, i) => !created[i]))
+            _ = Task.Run(() => RetryProvisionAsync(subscription), CancellationToken.None);
     }
 
-    private async Task<bool> TryProvisionAsync(MessageDestination destination, CancellationToken cancellationToken)
+    private async Task<bool> TryProvisionAsync(MessageSource subscription, CancellationToken cancellationToken)
     {
         try
         {
-            await _runtime.TopicTransport.SendAsync(destination, [], cancellationToken).AnyContext();
-            _logger.LogDebug("Created subscription {Subscription} of topic {Topic}", destination.SubscriptionName, destination.Name);
+            await _runtime.TopicTransport.EnsureSubscriptionAsync(subscription, cancellationToken).AnyContext();
+            _logger.LogDebug("Created subscription {Subscription} of topic {Topic}", subscription.Name, subscription.Topic);
             return true;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "Could not create subscription {Subscription} of topic {Topic}; retrying in the background. Events published meanwhile don't reach it",
-                destination.SubscriptionName, destination.Name);
+                subscription.Name, subscription.Topic);
             return false;
         }
     }
 
-    private async Task RetryProvisionAsync(MessageDestination destination)
+    private async Task RetryProvisionAsync(MessageSource subscription)
     {
         var delay = TimeSpan.FromSeconds(1);
         while (!_stopping.IsCancellationRequested)
@@ -240,8 +240,8 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
                 if (_stopping.IsCancellationRequested)
                     return;
 
-                await _runtime.TopicTransport.SendAsync(destination, [], _stopping.Token).AnyContext();
-                _logger.LogInformation("Created subscription {Subscription} of topic {Topic}", destination.SubscriptionName, destination.Name);
+                await _runtime.TopicTransport.EnsureSubscriptionAsync(subscription, _stopping.Token).AnyContext();
+                _logger.LogInformation("Created subscription {Subscription} of topic {Topic}", subscription.Name, subscription.Topic);
                 return;
             }
             catch (Exception ex)
@@ -250,7 +250,7 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
                     return;
 
                 delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, TimeSpan.FromMinutes(1).Ticks));
-                _logger.LogError(ex, "Could not create subscription {Subscription} of topic {Topic}; retrying in {Delay}", destination.SubscriptionName, destination.Name, delay);
+                _logger.LogError(ex, "Could not create subscription {Subscription} of topic {Topic}; retrying in {Delay}", subscription.Name, subscription.Topic, delay);
             }
         }
     }

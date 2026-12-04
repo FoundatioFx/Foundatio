@@ -111,6 +111,25 @@ public sealed class AzureServiceBusMessageTransport : IMessageTransport
     internal bool IsDisposed => Volatile.Read(ref _disposed) == 1;
 
     /// <inheritdoc />
+    /// <remarks>Creates the Service Bus subscription with its rule.</remarks>
+    async Task IMessageTransport.EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(subscription);
+        if (subscription.Kind != MessageSourceKind.Subscription)
+            throw new ArgumentException($"Only a durable subscription can be created ahead of its receiver, not {subscription}.", nameof(subscription));
+        ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            await Entities.EnsureSubscriptionAsync(Names.Topic(subscription.Topic!), AzureServiceBusMessageTransportNames.Subscription(subscription.Name), cancellationToken).AnyContext();
+        }
+        catch (Exception ex) when (ex is ServiceBusException or UnauthorizedAccessException)
+        {
+            throw new MessageBusException($"Could not create {subscription}: {ex.Message}", ex);
+        }
+    }
+
+    /// <inheritdoc />
     async Task IMessageTransport.SendAsync(MessageDestination destination, IReadOnlyList<OutgoingMessage> messages, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(destination);
@@ -118,22 +137,7 @@ public sealed class AzureServiceBusMessageTransport : IMessageTransport
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         if (messages.Count == 0)
-        {
-            // A send of nothing to a subscription creates it with its rule, so it keeps later publishes.
-            if (destination.Kind == MessageDestinationKind.Subscription)
-            {
-                try
-                {
-                    await Entities.EnsureSubscriptionAsync(Names.Topic(destination.Name), AzureServiceBusMessageTransportNames.Subscription(destination.SubscriptionName!), cancellationToken).AnyContext();
-                }
-                catch (Exception ex) when (ex is ServiceBusException or UnauthorizedAccessException)
-                {
-                    throw new MessageBusException($"Could not create {destination}: {ex.Message}", ex);
-                }
-            }
-
             return;
-        }
 
         foreach (var message in messages)
         {

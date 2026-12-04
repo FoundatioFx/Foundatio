@@ -31,9 +31,7 @@ public interface IMessageTransport : IAsyncDisposable
     /// Sending to a queue or subscription must not lose messages because it does not exist yet; publishing to a
     /// topic with no subscriptions may discard them. A message sent to a subscription reaches only that
     /// subscription, not the topic's others. A send to a subscription creates it, as opening a receiver does, so it
-    /// gets copies of messages published afterwards; a send of no messages to a subscription only creates it, without
-    /// joining it or touching its messages (Foundatio provisions a subscription for a service that has not started yet
-    /// this way).
+    /// gets copies of messages published afterwards. A send of no messages does nothing.
     /// </summary>
     /// <remarks>
     /// Throw if any message could not be sent; messages before the failure may already have been sent. Remember a
@@ -42,6 +40,15 @@ public interface IMessageTransport : IAsyncDisposable
     /// Throw <see cref="MessageTooLargeException"/> for a message over <see cref="TransportCapabilities.MaxMessageSize"/>.
     /// </remarks>
     Task SendAsync(MessageDestination destination, IReadOnlyList<OutgoingMessage> messages, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Creates the durable subscription <paramref name="subscription"/> of its topic, as opening a receiver would, so it
+    /// gets copies of messages published afterwards, without receiving from it, joining it or touching its messages.
+    /// Creating one that exists changes nothing. Foundatio calls it to provision a subscription for a service that has
+    /// not started yet.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="subscription"/> is not a <see cref="MessageSourceKind.Subscription"/> source.</exception>
+    Task EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Opens a receiver for a queue, subscription or dead-letter queue, creating the source if needed. Return once the

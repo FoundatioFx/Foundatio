@@ -4,13 +4,14 @@ A provider implements a small contract and proves it by passing a conformance su
 
 ## Message transport
 
-Implement `IMessageTransport` (4 methods) and `IMessageReceiver` (5 methods). [View source](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio/Messaging/Transport)
+Implement `IMessageTransport` and `IMessageReceiver`. [View source](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio/Messaging/Transport)
 
 ```csharp
 public interface IMessageTransport : IAsyncDisposable
 {
     TransportCapabilities Capabilities { get; }
     Task SendAsync(MessageDestination destination, IReadOnlyList<OutgoingMessage> messages, CancellationToken ct = default);
+    Task EnsureSubscriptionAsync(MessageSource subscription, CancellationToken ct = default);
     Task<IMessageReceiver> CreateReceiverAsync(MessageSource source, ReceiverOptions options, CancellationToken ct = default);
     Task DeleteAsync(MessageSource source, CancellationToken ct = default);
     Task<MessageSourceStats?> GetStatsAsync(MessageSource source, CancellationToken ct = default);
@@ -33,7 +34,8 @@ What you must provide:
 |---|---|
 | Queue | Competing receivers; sending before any receiver exists must not lose messages. |
 | Topic + durable subscription | Each named subscription gets a copy and keeps it while no receiver is open. A new subscription starts with messages published after it is created. |
-| One subscription | `MessageDestination.Subscription(topic, name)` delivers to that subscription only (used to replay its dead letters). Like a queue, it must not lose messages sent before a receiver exists. A send to a subscription that does not exist creates it, as opening a receiver does, so messages published to the topic afterwards reach it too; most brokers can't hold the message without creating the entity anyway. A send of no messages to a subscription only creates it, without joining it (no consumer group join, no consumer that takes deliveries) or touching its messages: `ProvisionSubscription<T>` creates other services' subscriptions that way. |
+| One subscription | `MessageDestination.Subscription(topic, name)` delivers to that subscription only (used to replay its dead letters). Like a queue, it must not lose messages sent before a receiver exists. A send to a subscription that does not exist creates it, as opening a receiver does, so messages published to the topic afterwards reach it too; most brokers can't hold the message without creating the entity anyway. A send of no messages does nothing. |
+| Provisioning | `EnsureSubscriptionAsync(subscription)` creates a durable subscription as opening a receiver would, without joining it (no consumer group join, no consumer that takes deliveries) or touching its messages, and changes nothing when it exists: `ProvisionSubscription<T>` creates other services' subscriptions that way. |
 | Instance subscription | A copy for each open receiver; removed when the receiver is disposed or its process dies. |
 | Dead-letter queue | `DeadLetterAsync` moves a message (id, body, headers kept, plus a reason header) to a queue receivable as `MessageSource.DeadLetter(source)`. A message at `MaxMessageSize` must fit with any reason: you may shorten the reason, keeping at least its first 1,024 UTF-8 bytes. Dead-lettering the same id again (after a replay) keeps both. |
 | Deletion | `DeleteAsync` removes a queue or durable subscription with its messages and dead letters, or only the dead letters of a `DeadLetter` source. It succeeds when nothing exists and throws `ArgumentException` for instance subscriptions. Deduplication state may outlive it. You may refuse with `MessageBusException`, keeping the messages, while a receiver is open on the source in any process (Kafka does); otherwise a receiver still open on the deleted source, a durable subscription as much as a queue, must keep receiving new messages or throw from `ReceiveAsync` (preferably `MessageReceiverFaultedException`), never go silently deaf. |
@@ -107,7 +109,7 @@ public class MyTransportTests(ITestOutputHelper output) : MessageTransportTestsB
 }
 ```
 
-Start there. The suite (Foundatio.TestHarness, 76 tests) covers round-trips, ids and group keys with any characters, case-sensitive headers, leases and `LeaseExpiresAt`, renewal, lost and stale leases, abandon and delays, cancellation, how long an empty receive waits and how soon a waiting one wakes, dead letters, fan-out, durable and instance subscriptions, sends to one subscription, deletion with a receiver open, competing receivers, batching, names, size limits, ordering across competing receivers, retries and concurrent senders, deduplication, and counts, plus end-to-end tests through the real client, handlers and dead-letter replay. Several tests use a second transport from `CreatePeerTransport` (by default another `CreateTransport()`) as another process on the same broker; override it if separate instances of your transport don't share state. Tests use unique names, so they can run in parallel against a shared broker, and delete the queues and subscriptions they open when they finish (call `DeleteAfterTest` for ones you create another way). Override `DeliveryTimeout`, `ShortLease` or `ShortDelay` for slow brokers, `StatsTimeout` (15 seconds) when your counts lag longer, and `WakeUpTimeout` (3 seconds) only if your broker cannot deliver to a waiting receive sooner than its own polling interval. Set `ShortLease` to the lease your broker grants if it decides leases itself, and override `StaleCompleteMayRemoveTheMessage` only if it cannot tell a stale receipt (see Lost leases). The count tests poll until the counts match, skip each check whose count you leave null, and skip a test whose source you return null for.
+Start there. The suite (Foundatio.TestHarness) covers round-trips, ids and group keys with any characters, case-sensitive headers, leases and `LeaseExpiresAt`, renewal, lost and stale leases, abandon and delays, cancellation, how long an empty receive waits and how soon a waiting one wakes, dead letters, fan-out, durable and instance subscriptions, sends to one subscription, provisioning, deletion with a receiver open, competing receivers, batching, names, size limits, ordering across competing receivers, retries and concurrent senders, deduplication, and counts, plus end-to-end tests through the real client, handlers and dead-letter replay. Several tests use a second transport from `CreatePeerTransport` (by default another `CreateTransport()`) as another process on the same broker; override it if separate instances of your transport don't share state. Tests use unique names, so they can run in parallel against a shared broker, and delete the queues and subscriptions they open when they finish (call `DeleteAfterTest` for ones you create another way). Override `DeliveryTimeout`, `ShortLease` or `ShortDelay` for slow brokers, `StatsTimeout` (15 seconds) when your counts lag longer, and `WakeUpTimeout` (3 seconds) only if your broker cannot deliver to a waiting receive sooner than its own polling interval. Set `ShortLease` to the lease your broker grants if it decides leases itself, and override `StaleCompleteMayRemoveTheMessage` only if it cannot tell a stale receipt (see Lost leases). The count tests poll until the counts match, skip each check whose count you leave null, and skip a test whose source you return null for.
 
 A provider outside this repo references the suite from the `Foundatio.TestHarness` package, the same version as the `Foundatio` it builds against, in an xUnit v3 test project. The suite targets .NET 10, and the provider API is experimental (see [below](#experimental-api)), so the test project suppresses FOUNDATIO0001 too:
 
@@ -135,7 +137,7 @@ The suite cannot see your broker's internals, so add tests of your own for what 
 
 ## Job store
 
-Implement `IJobStore` (10 methods). [View source](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio/Jobs/Store)
+Implement `IJobStore`. [View source](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio/Jobs/Store)
 
 - `CreateAsync` (returns the job's id, or null if the id exists), `GetAsync`, `QueryAsync` (newest first, continuation token), `CountAsync`, `DeleteAsync`. Persist every field of `JobInfo`, including all `Headers` exactly as given (case-sensitive names, possibly empty values).
 - `CreateAsync(job, availableAfter)`: what `IJobClient` calls for immediate and delayed jobs. Make the job available `availableAfter` after now on the database's clock rather than at `job.AvailableAt`, which comes from the producer's clock, and set `ScheduledFor` to that time when it is `default`. The default implementation uses `job.AvailableAt`, so a producer whose clock runs ahead of the others delays its jobs by the difference.
@@ -155,7 +157,7 @@ To wrap a store (logging, metrics, fault injection in tests), derive from `JobSt
 
 ## Outbox store
 
-A [transactional outbox](./outbox) for another ORM or data layer implements `IOutboxStore` (5 methods) and stages messages through `IOutboxStaging`, in `Foundatio.Messaging.Outbox`. Foundatio runs the dispatcher; Foundatio.EntityFrameworkCore is the example. [View source](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.EntityFrameworkCore/Outbox)
+A [transactional outbox](./outbox) for another ORM or data layer implements `IOutboxStore` and stages messages through `IOutboxStaging`, in `Foundatio.Messaging.Outbox`. Foundatio runs the dispatcher; Foundatio.EntityFrameworkCore is the example. [View source](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.EntityFrameworkCore/Outbox)
 
 - **Staging.** Register with `m.UseOutbox(sp => store)`, then give the app a client per unit of work with `IOutboxStaging.CreateClient(writer)`. Your `IOutboxWriter.WriteAsync` receives each send's `StagedMessage`s, already validated, routed and serialized with their headers, and must add them to the app's transaction (a change tracker, or an `INSERT` on its open transaction). Call `IOutboxStaging.NotifyCommitted()` after a commit that stored some, so this process sends them at once; the dispatcher polls for the rest.
 - `ClaimAsync(maxCount, lease)`: atomically take committed, due messages (never claimed, lease ended, or retry delay over; never parked), oldest first, hide them for `lease` and increment `Attempts`. Skip rows other claims hold instead of waiting on them (`FOR UPDATE SKIP LOCKED`, `UPDLOCK, READPAST`), and judge "due" on the database's clock.

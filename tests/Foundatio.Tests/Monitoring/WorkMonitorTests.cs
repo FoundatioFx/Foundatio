@@ -468,6 +468,8 @@ public class WorkMonitorTests : TestWithLoggingBase
 
         public Task DeleteAsync(MessageSource source, CancellationToken cancellationToken = default) => inner.DeleteAsync(source, cancellationToken);
 
+        public Task EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken = default) => inner.EnsureSubscriptionAsync(subscription, cancellationToken);
+
         public Task<MessageSourceStats?> GetStatsAsync(MessageSource source, CancellationToken cancellationToken = default) => getStats(source);
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

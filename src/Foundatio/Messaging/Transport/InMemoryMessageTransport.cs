@@ -81,6 +81,9 @@ public sealed class InMemoryMessageTransport : IMessageTransport
 
         var now = _timeProvider.GetUtcNow();
         ValidateOutgoing(destination, messages, now);
+        if (messages.Count == 0)
+            return Task.CompletedTask;
+
         var targets = GetTargets(destination);
         if (targets.Count == 0)
             return Task.CompletedTask;
@@ -105,13 +108,27 @@ public sealed class InMemoryMessageTransport : IMessageTransport
             case MessageDestinationKind.Queue:
                 return new[] { GetOrAddSource(MessageSource.Queue(destination.Name)) };
             case MessageDestinationKind.Subscription:
-                var source = MessageSource.Subscription(destination.Name, destination.SubscriptionName!);
-                var subscription = GetOrAddSource(source);
-                _topics.GetOrAdd(source.Topic!, _ => new()).TryAdd(subscription.Key, subscription);
-                return new[] { subscription };
+                return new[] { AddSubscription(MessageSource.Subscription(destination.Name, destination.SubscriptionName!)) };
             default:
                 return _topics.TryGetValue(destination.Name, out var subscriptions) ? subscriptions.Values : Array.Empty<InMemorySource>();
         }
+    }
+
+    /// <inheritdoc />
+    Task IMessageTransport.EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken)
+    {
+        TransportNames.ThrowIfNotSubscription(subscription);
+        ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+        AddSubscription(subscription);
+        return Task.CompletedTask;
+    }
+
+    private InMemorySource AddSubscription(MessageSource source)
+    {
+        var subscription = GetOrAddSource(source);
+        _topics.GetOrAdd(source.Topic!, _ => new()).TryAdd(subscription.Key, subscription);
+        return subscription;
     }
 
     /// <inheritdoc />

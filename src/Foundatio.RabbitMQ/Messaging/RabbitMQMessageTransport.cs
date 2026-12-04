@@ -163,6 +163,25 @@ public sealed class RabbitMQMessageTransport : IMessageTransport
     internal bool IsDisposed => Volatile.Read(ref _disposed) == 1;
 
     /// <inheritdoc />
+    /// <remarks>Declares the subscription's queue and binding, without consuming.</remarks>
+    async Task IMessageTransport.EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(subscription);
+        if (subscription.Kind != MessageSourceKind.Subscription)
+            throw new ArgumentException($"Only a durable subscription can be created ahead of its receiver, not {subscription}.", nameof(subscription));
+        ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            await Topology.EnsureSubscriptionAsync(Names.Topic(subscription.Topic!), Names.Subscription(subscription.Topic!, subscription.Name), cancellationToken).AnyContext();
+        }
+        catch (MessageBusException ex)
+        {
+            throw new MessageBusException($"Could not create {subscription}: {ex.Message}", ex);
+        }
+    }
+
+    /// <inheritdoc />
     /// <remarks>
     /// The queue, or the topic's exchange, is declared first, so a send before any receiver exists is kept. A message to
     /// one subscription goes straight to that subscription's queue.
@@ -175,22 +194,7 @@ public sealed class RabbitMQMessageTransport : IMessageTransport
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         if (messages.Count == 0)
-        {
-            // A send of nothing to a subscription declares its queue and binding, without consuming, so it keeps later publishes.
-            if (destination.Kind == MessageDestinationKind.Subscription)
-            {
-                try
-                {
-                    await Topology.EnsureSubscriptionAsync(Names.Topic(destination.Name), Names.Subscription(destination.Name, destination.SubscriptionName!), cancellationToken).AnyContext();
-                }
-                catch (MessageBusException ex)
-                {
-                    throw new MessageBusException($"Could not create {destination}: {ex.Message}", ex);
-                }
-            }
-
             return;
-        }
 
         string target = destination.Kind switch
         {

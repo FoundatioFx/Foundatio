@@ -160,6 +160,25 @@ public sealed class SqsMessageTransport : IMessageTransport
     internal bool IsDisposed => Volatile.Read(ref _disposed) == 1;
 
     /// <inheritdoc />
+    /// <remarks>Creates the subscription's queue and its SNS subscription.</remarks>
+    async Task IMessageTransport.EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(subscription);
+        if (subscription.Kind != MessageSourceKind.Subscription)
+            throw new ArgumentException($"Only a durable subscription can be created ahead of its receiver, not {subscription}.", nameof(subscription));
+        ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            await SubscribeAsync(subscription.Topic!, _names.Subscription(subscription.Topic!, subscription.Name), cancellationToken).AnyContext();
+        }
+        catch (AmazonServiceException ex)
+        {
+            throw new MessageBusException($"Could not create {subscription}: {ex.Message}", ex);
+        }
+    }
+
+    /// <inheritdoc />
     async Task IMessageTransport.SendAsync(MessageDestination destination, IReadOnlyList<OutgoingMessage> messages, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(destination);
@@ -167,22 +186,7 @@ public sealed class SqsMessageTransport : IMessageTransport
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         if (messages.Count == 0)
-        {
-            // A send of nothing to a subscription creates its queue and SNS subscription, so it keeps later publishes.
-            if (destination.Kind == MessageDestinationKind.Subscription)
-            {
-                try
-                {
-                    await SubscribeAsync(destination.Name, _names.Subscription(destination.Name, destination.SubscriptionName!), cancellationToken).AnyContext();
-                }
-                catch (AmazonServiceException ex)
-                {
-                    throw new MessageBusException($"Could not create {destination}: {ex.Message}", ex);
-                }
-            }
-
             return;
-        }
 
         var now = TimeProvider.GetUtcNow();
         var encoded = messages.Select(m => Encode(destination, m, now)).ToList();

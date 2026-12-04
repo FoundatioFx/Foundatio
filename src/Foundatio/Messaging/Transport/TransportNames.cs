@@ -18,6 +18,13 @@ internal static class TransportNames
         return name;
     }
 
+    public static void ThrowIfNotSubscription(MessageSource subscription)
+    {
+        ArgumentNullException.ThrowIfNull(subscription);
+        if (subscription.Kind != MessageSourceKind.Subscription)
+            throw new ArgumentException($"Only a durable subscription can be created ahead of its receiver, not {subscription}.", nameof(subscription));
+    }
+
     public static string Normalize(string value)
     {
         var builder = new StringBuilder(value.Length);
