@@ -40,6 +40,8 @@ builder.Services.AddFoundatioMessaging(m => m
 Inject `IMessageOutbox` and send through `For(db)` instead of `IMessageClient`:
 
 ```csharp
+using Foundatio.Messaging;              // IMessageOutbox, IMessageHandler<T>; AddFoundatioOutbox() is in Microsoft.EntityFrameworkCore
+
 public sealed class SubmitOrderHandler(AppDbContext db, IMessageOutbox outbox) : IMessageHandler<SubmitOrder>
 {
     public async Task HandleAsync(SubmitOrder command, IMessageContext context, CancellationToken ct)

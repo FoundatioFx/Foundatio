@@ -7,6 +7,10 @@ Use a job when you need status, progress, cancellation or a schedule. Otherwise 
 ## Quick start
 
 ```csharp
+using Foundatio.Jobs;                   // IJobClient, IJobHandler, [Job], EnqueueOptions, JobsStatus
+using Foundatio.Jobs.Store;             // store options, such as RedisJobStoreOptions and SqlServerJobStoreOptions
+using Foundatio.Resilience;             // RetryPolicy
+
 // Arguments are the job's contract. Producers only need this record.
 [Job(Name = "reports.generate")]
 public record GenerateReport(string Format, int Days);
@@ -429,6 +433,8 @@ An occurrence's job is kept, whatever its `RetainSucceededFor` (even zero), unti
 Unit test a job with `TestJobContext`:
 
 ```csharp
+using Foundatio.Testing;                // TestJobContext, AddFoundatioTestHarness
+
 var context = new TestJobContext();
 await new GenerateReportJob(fakeReports).HandleAsync(new GenerateReport("pdf", 2), context, CancellationToken.None);
 Assert.Equal(100, context.Progress);

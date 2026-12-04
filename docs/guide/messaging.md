@@ -14,6 +14,11 @@ Send commands to one consumer, or publish events to every interested service. Ha
 ## Quick start
 
 ```csharp
+using Foundatio.Messaging;              // IMessageClient, IEventSubscriber, IMessageHandler<T>, [Message], options
+using Foundatio.Messaging.Transport;    // every provider's options, such as RedisMessageTransportOptions
+using Foundatio.Resilience;             // RetryPolicy
+// AddFoundatioMessaging and the providers' Use... methods need no using: they are in Microsoft.Extensions.DependencyInjection.
+
 // Contracts: plain records with stable names
 [Message("orders.order-placed")] public record OrderPlaced(int OrderId, string Email);
 [Message("orders.send-receipt")] public record SendReceipt(int OrderId, string Email);
@@ -648,6 +653,8 @@ A handler left out opens no queue or subscription, and its message type stays kn
 Unit test a handler with `TestMessageContext`. It records the outcome the handler chose and the progress it reported:
 
 ```csharp
+using Foundatio.Testing;                // TestMessageContext, AddFoundatioTestHarness, FoundatioTestHarness
+
 var context = new TestMessageContext();
 await new SendReceiptHandler(fakeEmail).HandleAsync(new SendReceipt(1, "a@b.com"), context, CancellationToken.None);
 Assert.Null(context.DeadLetterReason);

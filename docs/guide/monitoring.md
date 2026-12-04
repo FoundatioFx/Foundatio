@@ -9,6 +9,8 @@ Every process tracks its own messages and jobs, whether or not you add monitorin
 ### One instance
 
 ```csharp
+using Foundatio.Monitoring;             // IWorkMonitor, WorkKind, WorkOutcome
+
 builder.Services.AddFoundatioMessaging(m => m
     .UseInMemory()
     .AddConsumer<ImportCatalogHandler>());
