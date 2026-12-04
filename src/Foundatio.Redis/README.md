@@ -43,14 +43,19 @@ ICacheClient cache = new RedisCacheClient(o => o.ConnectionMultiplexer(muxer));
 await cache.SetAsync("user:123", user, TimeSpan.FromMinutes(5));
 var cached = await cache.GetAsync<User>("user:123");
 
-// Queuing
-IQueue<WorkItem> queue = new RedisQueue<WorkItem>(o => o.ConnectionMultiplexer(muxer));
-await queue.EnqueueAsync(new WorkItem { Data = "Hello" });
-var entry = await queue.DequeueAsync();
+// Messaging: commands and events between services (see "Redis message transport" below)
+builder.Services.AddFoundatioMessaging(m => m
+    .UseRedis("localhost")
+    .UseServiceName("orders")
+    .AddConsumer<SendReceiptHandler>());
+await messages.SendAsync(new SendReceipt(orderId));   // IMessageClient, from DI
 
-// Messaging
+// Durable jobs (see "Redis job store" below)
+builder.Services.AddFoundatioJobs(j => j.UseRedis("localhost").AddJob<GenerateReportJob>());
+
+// Legacy queue and message bus, for existing code; new code uses the messaging above
+IQueue<WorkItem> queue = new RedisQueue<WorkItem>(o => o.ConnectionMultiplexer(muxer));
 IMessageBus messageBus = new RedisMessageBus(o => o.Subscriber(muxer.GetSubscriber()));
-await messageBus.PublishAsync(new MyMessage { Data = "Hello" });
 
 // File Storage
 IFileStorage storage = new RedisFileStorage(o => o.ConnectionMultiplexer(muxer));
@@ -73,7 +78,7 @@ builder.Services.AddFoundatioMessaging(m => m
 ```
 
 - `UseRedis()`, with no options, uses the defaults. `UseRedis(sp => new RedisMessageTransportOptions { ... })` builds the options from the service provider, for example from configuration.
-- Both use the `IConnectionMultiplexer` registered in DI, and the host fails to start without one. `UseRedis(connection, options)` takes the connection instead.
+- Both connect with the options' `ConnectionString` when it is set (once per string per service provider, shared with jobs given the same string, and disposed with the provider), and otherwise use the `IConnectionMultiplexer` registered in DI; the host fails to start with neither. `UseRedis(connection, options)` takes the connection instead.
 - `UseRedis("localhost:6379", options)` connects for you: it registers the `IConnectionMultiplexer` (jobs, caches and locks can share it; `UseRedis` on the jobs builder with the same string does), the service provider disposes it, and Redis being down at startup doesn't fail it unless the string sets `abortConnect=true`. The connection logs only StackExchange.Redis's warnings and errors; to see its Information lines (about a hundred per connect and disconnect), register your own multiplexer with `ConfigurationOptions.LoggerFactory` set and call `UseRedis()`. It throws if another `IConnectionMultiplexer` is registered.
 - The service provider creates the transport and disposes it at shutdown. A connection you registered or passed stays yours.
 - To carry only an app's topics, the legacy bus of `AddLegacyMessageBus()` included, while its queues stay on another transport, call it inside `ForTopics`: `m.UseAzureStorageQueues(...).ForTopics(t => t.UseRedis())`. Every `UseRedis` overload works there.
@@ -84,6 +89,7 @@ It supports ordered groups, deduplication, delays of any length and lease expiry
 
 | Option | Default | |
 |---|---|---|
+| `ConnectionString` | none | Connects with this string for `UseRedis(options)` and `UseRedis(sp => options)`, instead of the registered `IConnectionMultiplexer`. |
 | `Prefix` | `foundatio:messaging` | Prepended to every key and wake-up channel. Cannot contain `{` or `}`. |
 | `Database` | `-1` | The database to use; `-1` is the connection's default. |
 | `MaxMessageSize` | 16 MiB | The largest message, measured by `MessageSize.Of`. Can be raised to 256 MiB. |
@@ -154,6 +160,7 @@ It has the same overloads as the transport: `UseRedis()`, `UseRedis(sp => option
 
 | Option | Default | |
 |---|---|---|
+| `ConnectionString` | none | Connects with this string for `UseRedis(options)` and `UseRedis(sp => options)`, instead of the registered `IConnectionMultiplexer`. |
 | `Prefix` | `foundatio:jobs` | Prepended to every key and used as the store's hash tag, so on a cluster the whole store lives on one slot. Cannot contain `{` or `}`. |
 | `Database` | `-1` | The database to use; `-1` is the connection's default. |
 | `LoggerFactory` | from DI | Without `UseRedis`, no logging. |

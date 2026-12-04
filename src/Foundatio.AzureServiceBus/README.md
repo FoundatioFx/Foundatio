@@ -37,16 +37,16 @@ dotnet add package Foundatio.AzureServiceBus
 ```
 
 ```csharp
-// Queuing
-IQueue<WorkItem> queue = new AzureServiceBusQueue<WorkItem>(o => o
-    .ConnectionString("Endpoint=sb://..."));
-await queue.EnqueueAsync(new WorkItem { Data = "Hello" });
-var entry = await queue.DequeueAsync();
+// Messaging: commands and events between services (see "Message transport (preview)" below)
+builder.Services.AddFoundatioMessaging(m => m
+    .UseAzureServiceBus("Endpoint=sb://...")
+    .UseServiceName("orders")
+    .AddConsumer<SendReceiptHandler>());
+await messages.SendAsync(new SendReceipt(orderId));   // IMessageClient, from DI
 
-// Messaging
-IMessageBus messageBus = new AzureServiceBusMessageBus(o => o
-    .ConnectionString("Endpoint=sb://..."));
-await messageBus.PublishAsync(new MyMessage { Data = "Hello" });
+// Legacy queue and message bus, for existing code; new code uses the messaging above
+IQueue<WorkItem> queue = new AzureServiceBusQueue<WorkItem>(o => o.ConnectionString("Endpoint=sb://..."));
+IMessageBus messageBus = new AzureServiceBusMessageBus(o => o.ConnectionString("Endpoint=sb://..."));
 ```
 
 ### Message transport (preview)

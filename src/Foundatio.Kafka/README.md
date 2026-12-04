@@ -37,10 +37,15 @@ dotnet add package Foundatio.Kafka
 ```
 
 ```csharp
-// Messaging
-IMessageBus messageBus = new KafkaMessageBus(o => o
-    .BootstrapServers("localhost:9092"));
-await messageBus.PublishAsync(new MyMessage { Data = "Hello" });
+// Messaging: commands and events between services (see "Message transport (preview)" below)
+builder.Services.AddFoundatioMessaging(m => m
+    .UseKafka("localhost:9092")
+    .UseServiceName("orders")
+    .AddConsumer<SendReceiptHandler>());
+await messages.SendAsync(new SendReceipt(orderId));   // IMessageClient, from DI
+
+// Legacy message bus, for existing code; new code uses the messaging above
+IMessageBus messageBus = new KafkaMessageBus(o => o.BootstrapServers("localhost:9092"));
 ```
 
 ### Message transport (preview)

@@ -37,11 +37,15 @@ dotnet add package Foundatio.AzureStorage
 ```
 
 ```csharp
-// Queuing
-IQueue<WorkItem> queue = new AzureStorageQueue<WorkItem>(o => o
-    .ConnectionString("UseDevelopmentStorage=true"));
-await queue.EnqueueAsync(new WorkItem { Data = "Hello" });
-var entry = await queue.DequeueAsync();
+// Messaging: commands and events between services (see "Message transport (preview)" below)
+builder.Services.AddFoundatioMessaging(m => m
+    .UseAzureStorageQueues("UseDevelopmentStorage=true")
+    .UseServiceName("orders")
+    .AddConsumer<SendReceiptHandler>());
+await messages.SendAsync(new SendReceipt(orderId));   // IMessageClient, from DI
+
+// Legacy queue, for existing code; new code uses the messaging above
+IQueue<WorkItem> queue = new AzureStorageQueue<WorkItem>(o => o.ConnectionString("UseDevelopmentStorage=true"));
 
 // File Storage
 IFileStorage storage = new AzureFileStorage(o => o

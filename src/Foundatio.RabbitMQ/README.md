@@ -37,10 +37,15 @@ dotnet add package Foundatio.RabbitMQ
 ```
 
 ```csharp
-// Messaging
-IMessageBus messageBus = new RabbitMQMessageBus(o => o
-    .ConnectionString("amqp://localhost"));
-await messageBus.PublishAsync(new MyMessage { Data = "Hello" });
+// Messaging: commands and events between services (see "Message transport (preview)" below)
+builder.Services.AddFoundatioMessaging(m => m
+    .UseRabbitMQ("amqp://guest:guest@localhost:5672")
+    .UseServiceName("orders")
+    .AddConsumer<SendReceiptHandler>());
+await messages.SendAsync(new SendReceipt(orderId));   // IMessageClient, from DI
+
+// Legacy message bus, for existing code; new code uses the messaging above
+IMessageBus messageBus = new RabbitMQMessageBus(o => o.ConnectionString("amqp://localhost"));
 ```
 
 ### Message transport (preview)

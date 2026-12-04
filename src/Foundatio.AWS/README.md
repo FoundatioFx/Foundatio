@@ -37,16 +37,16 @@ dotnet add package Foundatio.AWS
 ```
 
 ```csharp
-// Queuing (SQS)
-IQueue<WorkItem> queue = new SQSQueue<WorkItem>(o => o
-    .ConnectionString("serviceurl=http://localhost:4566"));
-await queue.EnqueueAsync(new WorkItem { Data = "Hello" });
-var entry = await queue.DequeueAsync();
+// Messaging: commands and events between services (see "Message transport (preview)" below)
+builder.Services.AddFoundatioMessaging(m => m
+    .UseSqs("serviceurl=http://localhost:4566")
+    .UseServiceName("orders")
+    .AddConsumer<SendReceiptHandler>());
+await messages.SendAsync(new SendReceipt(orderId));   // IMessageClient, from DI
 
-// Messaging (SQS)
-IMessageBus messageBus = new SQSMessageBus(o => o
-    .ConnectionString("serviceurl=http://localhost:4566"));
-await messageBus.PublishAsync(new MyMessage { Data = "Hello" });
+// Legacy queue and message bus (SQS), for existing code; new code uses the messaging above
+IQueue<WorkItem> queue = new SQSQueue<WorkItem>(o => o.ConnectionString("serviceurl=http://localhost:4566"));
+IMessageBus messageBus = new SQSMessageBus(o => o.ConnectionString("serviceurl=http://localhost:4566"));
 
 // File Storage (S3)
 IFileStorage storage = new S3FileStorage(o => o
