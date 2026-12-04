@@ -6,7 +6,12 @@ using Microsoft.Extensions.Options;
 
 namespace Foundatio.Jobs;
 
-/// <summary>Settings for the job worker and scheduler.</summary>
+/// <summary>
+/// Settings for durable jobs, the counterpart of <see cref="Messaging.MessagingOptions"/>: the worker's and
+/// scheduler's, and <see cref="Serializer"/>, <see cref="RetainFailedFor"/> (for cancellations) and
+/// <see cref="TimeProvider"/>, which also apply where jobs are only enqueued, such as a web process that runs none.
+/// Set them with <c>AddFoundatioJobs(j =&gt; j.Configure(o =&gt; ...))</c>.
+/// </summary>
 public sealed class JobWorkerOptions
 {
     /// <summary>How many jobs this instance runs at once. Defaults to the processor count.</summary>
