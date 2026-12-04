@@ -1739,8 +1739,9 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
     }
 
     /// <summary>
-    /// <see cref="MessageSourceStats.OldestQueuedAt"/>, where a transport reports it, is when the oldest queued message
-    /// was sent or became ready, so never before the send or after the read, and null once nothing is queued.
+    /// <see cref="MessageSourceStats.OldestQueuedAt"/> is set while messages are queued on a transport that declares
+    /// <see cref="TransportCapabilities.ReportsOldestQueuedAt"/>, as when the oldest became ready, so never before the
+    /// send or after the read, and null once nothing is queued. It is always null on the others.
     /// </summary>
     [Fact]
     public async Task GetStats_WhileMessagesAreQueued_ReportsWhenTheOldestWasQueued()
@@ -1759,8 +1760,15 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
         var queued = await WaitForStatsAsync(source, "2 queued", s => s.Queued == 2);
         var read = DateTimeOffset.UtcNow;
 
-        if (queued.OldestQueuedAt is { } oldest)
-            Assert.InRange(oldest, before - tolerance, read + tolerance);
+        if (Transport.Capabilities.ReportsOldestQueuedAt)
+        {
+            Assert.NotNull(queued.OldestQueuedAt);
+            Assert.InRange(queued.OldestQueuedAt.Value, before - tolerance, read + tolerance);
+        }
+        else
+        {
+            Assert.Null(queued.OldestQueuedAt);
+        }
 
         await using var receiver = await CreateReceiverAsync(source);
         foreach (var message in await ReceiveAsync(receiver, 2))

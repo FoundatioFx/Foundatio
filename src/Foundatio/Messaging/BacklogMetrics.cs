@@ -28,13 +28,14 @@ internal sealed class BacklogMetrics : BackgroundService
         "Messages in a queue or durable subscription, by foundatio.message.state (queued, delayed, in_flight, dead_lettered), as its broker last reported them");
 
     internal static readonly ObservableGauge<double> OldestAge = FoundatioDiagnostics.Meter.CreateObservableGauge("foundatio.messaging.source.oldest_age", ObserveOldestAge, "s",
-        "How long the longest-waiting queued message of a queue or durable subscription has waited; 0 when none is queued");
+        "How long the longest-waiting queued message of a queue or durable subscription has been ready; 0 when none is queued, and not reported where the transport cannot tell");
 
     private readonly IMessageAdmin _admin;
     private readonly MessagingRuntime _runtime;
     private readonly BacklogMetricsOptions _options;
     private readonly ILogger _logger;
     private volatile IReadOnlyList<Counted> _counted = [];
+    private List<CountedSource> _sources = [];
 
     public BacklogMetrics(IMessageAdmin admin, MessagingRuntime runtime, IOptions<BacklogMetricsOptions> options)
     {
@@ -45,11 +46,17 @@ internal sealed class BacklogMetrics : BackgroundService
         _logger = runtime.LoggerFactory.CreateLogger<BacklogMetrics>();
     }
 
+    /// <summary>Resolves the sources before counting starts, so one that can't be named fails the host's start.</summary>
+    public override Task StartAsync(CancellationToken cancellationToken)
+    {
+        _sources = GetSources().Select(source => new CountedSource(source, CreateTags(source), _runtime.GetTransport(source).Capabilities.ReportsOldestQueuedAt)).ToList();
+        return base.StartAsync(cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await Task.Yield();
-        var sources = GetSources();
-        var tags = sources.Select(CreateTags).ToList();
+        var sources = _sources;
         _logger.LogDebug("Counting the backlog of {Count} sources every {Interval}", sources.Count, _options.Interval);
 
         Running.TryAdd(this, 0);
@@ -58,7 +65,7 @@ internal sealed class BacklogMetrics : BackgroundService
             using var timer = new PeriodicTimer(_options.Interval, _runtime.TimeProvider);
             do
             {
-                _counted = await CountAsync(sources, tags, stoppingToken).AnyContext();
+                _counted = await CountAsync(sources, stoppingToken).AnyContext();
             } while (await timer.WaitForNextTickAsync(stoppingToken).AnyContext());
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -93,20 +100,20 @@ internal sealed class BacklogMetrics : BackgroundService
         return tags;
     }
 
-    private async Task<IReadOnlyList<Counted>> CountAsync(List<MessageSource> sources, List<TagList> tags, CancellationToken stoppingToken)
+    private async Task<IReadOnlyList<Counted>> CountAsync(List<CountedSource> sources, CancellationToken stoppingToken)
     {
         var timeout = _options.Interval < MaxCountTime ? _options.Interval : MaxCountTime;
-        var counted = await Task.WhenAll(sources.Select(async (source, index) =>
+        var counted = await Task.WhenAll(sources.Select(async source =>
         {
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             cancellation.CancelAfter(timeout);
             try
             {
-                return await _admin.GetStatsAsync(source, cancellation.Token).AnyContext() is { } stats ? new Counted(stats, tags[index]) : null;
+                return await _admin.GetStatsAsync(source.Source, cancellation.Token).AnyContext() is { } stats ? new Counted(stats, source) : null;
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
-                _logger.LogWarning(ex, "Could not count the messages of {Source} for the backlog metrics; it reports none until the next count", source);
+                _logger.LogWarning(ex, "Could not count the messages of {Source} for the backlog metrics; it reports none until the next count", source.Source);
                 return null;
             }
         })).AnyContext();
@@ -118,7 +125,7 @@ internal sealed class BacklogMetrics : BackgroundService
     {
         foreach (var metrics in Running.Keys)
         {
-            foreach (var (stats, tags) in metrics._counted)
+            foreach (var (stats, (_, tags, _)) in metrics._counted)
             {
                 if (stats.Queued is { } queued)
                     yield return Measure(queued, tags, "queued");
@@ -143,8 +150,11 @@ internal sealed class BacklogMetrics : BackgroundService
         foreach (var metrics in Running.Keys)
         {
             var now = metrics._runtime.TimeProvider.GetUtcNow();
-            foreach (var (stats, tags) in metrics._counted)
+            foreach (var (stats, (_, tags, reportsAge)) in metrics._counted)
             {
+                if (!reportsAge)
+                    continue;
+
                 if (stats.Queued == 0)
                     yield return new Measurement<double>(0, tags);
                 else if (stats is { Queued: > 0, OldestQueuedAt: { } oldest })
@@ -153,6 +163,9 @@ internal sealed class BacklogMetrics : BackgroundService
         }
     }
 
-    /// <summary>A source's latest counts and the attributes its measurements carry.</summary>
-    private sealed record Counted(MessageSourceStats Stats, TagList Tags);
+    /// <summary>A counted source, the attributes its measurements carry, and whether its transport dates its queued messages.</summary>
+    private sealed record CountedSource(MessageSource Source, TagList Tags, bool ReportsAge);
+
+    /// <summary>A source's latest counts.</summary>
+    private sealed record Counted(MessageSourceStats Stats, CountedSource Source);
 }

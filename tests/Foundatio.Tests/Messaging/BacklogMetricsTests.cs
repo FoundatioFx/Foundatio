@@ -76,6 +76,43 @@ public class BacklogMetricsTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task AddBacklogMetrics_OnATransportThatCannotDateItsMessages_ReportsNoAgeEmptyOrNot()
+    {
+        // Arrange
+        await using var transport = new InMemoryMessageTransport(new TransportCapabilities { MaxDelay = null, ReportsOldestQueuedAt = false });
+        await using var host = await MessagingTestHost.StartAsync(transport, Log, "backlog", m => m
+            .MapMessage<BacklogUndated>("backlog.undated")
+            .MapMessage<BacklogEvent>("backlog.undated-event")
+            .AddBacklogMetrics(b =>
+            {
+                b.Interval = TimeSpan.FromMilliseconds(50);
+                b.AddQueue<BacklogUndated>();
+                b.AddSubscription<BacklogEvent>("billing");
+            }));
+
+        // Act
+        await host.Client.SendAsync(new BacklogUndated(1), cancellationToken: TestCancellationToken);
+        await host.Client.SendAsync(new BacklogUndated(2), cancellationToken: TestCancellationToken);
+
+        // Assert
+        var observed = await ObserveUntilAsync(o => o.Count("backlog.undated", "queued") == 2 && o.Messages.Any(m => m.Destination == "backlog.undated-event"));
+        Assert.Null(observed.Age("backlog.undated"));
+        Assert.Null(observed.Age("backlog.undated-event"));
+    }
+
+    [Fact]
+    public async Task AddBacklogMetrics_WithASourceThatCannotBeNamed_FailsToStart()
+    {
+        await using var transport = new InMemoryMessageTransport();
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => MessagingTestHost.StartAsync(transport, Log, "backlog", m => m
+            .UseMessageConventions(c => c.Queue = type => type == typeof(BacklogUndated) ? "not a name!" : null)
+            .AddBacklogMetrics(b => b.AddQueue<BacklogUndated>())));
+
+        Assert.Contains(nameof(BacklogUndated), error.Message);
+    }
+
+    [Fact]
     public async Task AddBacklogMetrics_AfterTheHostStops_ReportsNothing()
     {
         // Arrange
@@ -179,4 +216,6 @@ public class BacklogMetricsTests : TestWithLoggingBase
     private sealed record BacklogEvent(int Id);
 
     private sealed record BacklogStopped(int Id);
+
+    private sealed record BacklogUndated(int Id);
 }

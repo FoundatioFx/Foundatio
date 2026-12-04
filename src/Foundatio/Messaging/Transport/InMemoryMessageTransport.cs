@@ -24,7 +24,8 @@ public sealed class InMemoryMessageTransport : IMessageTransport
         MaxReceiveBatchSize = 1000,
         LeaseExpiration = true,
         OrderedGroups = true,
-        Deduplication = true
+        Deduplication = true,
+        ReportsOldestQueuedAt = true
     };
 
     private readonly ConcurrentDictionary<string, InMemorySource> _sources = new();
@@ -167,7 +168,7 @@ public sealed class InMemoryMessageTransport : IMessageTransport
             Delayed = delayed,
             InFlight = inFlight,
             DeadLettered = deadLettered,
-            OldestQueuedAt = oldestQueuedAt
+            OldestQueuedAt = Capabilities.ReportsOldestQueuedAt ? oldestQueuedAt : null
         });
     }
 

@@ -111,7 +111,8 @@ public sealed class RedisMessageTransport : IMessageTransport
             LeaseExpiration = true,
             OrderedGroups = true,
             OneOutstandingPerGroup = true,
-            Deduplication = true
+            Deduplication = true,
+            ReportsOldestQueuedAt = true
         };
     }
 

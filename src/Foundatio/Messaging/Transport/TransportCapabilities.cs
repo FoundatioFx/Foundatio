@@ -192,4 +192,14 @@ public sealed record TransportCapabilities
     /// same destination, from any process, within its deduplication window.
     /// </summary>
     public bool Deduplication { get; init; }
+
+    /// <summary>
+    /// True when <see cref="IMessageTransport.GetStatsAsync"/> sets <see cref="MessageSourceStats.OldestQueuedAt"/>
+    /// while messages are queued: since when the oldest queued message has been ready, that is, since it was sent, or
+    /// since its delay, its retry delay or its lapsed lease ended. It may still leave it null for messages it holds
+    /// back, such as those behind an unsettled message of their ordered group. Lets the backlog metrics report an age
+    /// of 0 for an empty source on such a transport, and no age at all on the others, rather than 0 for a backlog they
+    /// can't date. Defaults to false.
+    /// </summary>
+    public bool ReportsOldestQueuedAt { get; init; }
 }
