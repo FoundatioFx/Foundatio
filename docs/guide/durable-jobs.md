@@ -32,7 +32,7 @@ public class CleanupJob(IReportService reports) : IJobHandler
 }
 
 builder.Services.AddFoundatioJobs(j => j
-    .UseInMemory()                            // or UseRedis(); see Using Redis
+    .UseInMemory()                            // or UseRedis() or UseSqlServer(); see Using Redis
     .AddJob<GenerateReportJob>()
     .AddCronJob<CleanupJob>("0 3 * * *"));    // 03:00 UTC daily
 
@@ -54,7 +54,7 @@ A job with arguments is named after its arguments record, which is why `[Job(Nam
 
 ## Using Redis
 
-`UseInMemory()` keeps jobs in the process, so they are lost when it stops and other instances never see them. To share jobs between instances and keep them across restarts, store them in Redis with `dotnet add package Foundatio.Redis`. Redis is the only shared job store today, so an app whose messaging runs on another transport (SQS, Kafka, Azure Service Bus, Azure Storage Queues, RabbitMQ) adds Redis for its jobs; messaging and jobs don't need the same backend:
+`UseInMemory()` keeps jobs in the process, so they are lost when it stops and other instances never see them. To share jobs between instances and keep them across restarts, store them in Redis with `dotnet add package Foundatio.Redis`, or in SQL Server (see [Using SQL Server](#using-sql-server)). Messaging and jobs don't need the same backend, so an app whose messaging runs on SQS, Kafka, Azure Service Bus, Azure Storage Queues or RabbitMQ can keep its jobs in either:
 
 ```csharp
 builder.Services.AddSingleton<IConnectionMultiplexer>(await ConnectionMultiplexer.ConnectAsync("localhost"));
@@ -76,6 +76,38 @@ Job keys have no TTL, and a job Redis evicts or loses on a restart is gone: its 
 - **A separate database number doesn't separate them**: `maxmemory` and the eviction policy apply to the whole server, and Redis Cluster has only database 0. `RedisJobStoreOptions.Database` only keeps the keys apart, for example from a `FLUSHDB` of the cache's database.
 - Under an `allkeys-*` policy, Redis can evict any job key. The store logs a warning the first time it is used when a primary has a `maxmemory` limit and such a policy; it doesn't stop it working.
 - All of a store's jobs live on one cluster shard, so give that shard the memory for them (see [Retention and memory](#retention-and-memory)).
+
+## Using SQL Server
+
+`dotnet add package Foundatio.SqlServer` stores jobs in SQL Server 2016 or later, or Azure SQL, so they live with the rest of your data instead of in a Redis that may be a cache:
+
+```csharp
+builder.Services.AddFoundatioJobs(j => j
+    .UseSqlServer(builder.Configuration.GetConnectionString("App")!)
+    .AddJob<GenerateReportJob>());
+
+// Or read the connection string when the store is created, and keep the tables in a schema of your choice
+j.UseSqlServer(sp => sp.GetRequiredService<IConfiguration>().GetConnectionString("App")!,
+    new SqlServerJobStoreOptions { Schema = "jobs" });
+```
+
+- Jobs are rows of a `jobs` table (plus `job_keys` for held concurrency keys) in the `foundatio` schema. The store creates them on first use, which needs permission to create tables. To create them in your migrations instead, set `CreateSchema = false` and run `SqlServerJobStore.GetSchemaScript(options)`, for example `migrationBuilder.Sql(SqlServerJobStore.GetSchemaScript())` in an EF Core migration. Every process that enqueues or runs the same jobs must use the same database and `Schema`.
+- Times come from the database's clock (`SYSUTCDATETIME()`). Claims read due jobs with `UPDLOCK, READPAST`, so workers never wait for each other, and work the same with `READ_COMMITTED_SNAPSHOT` on, as Azure SQL has it.
+- Ids are at most 450 characters, job names 200 and keys 400, and they compare case-sensitively whatever the database's collation.
+- Workers poll the table (`JobWorkerOptions.PollInterval`, a second) for jobs enqueued by other processes; a job enqueued in the same process wakes its worker at once.
+- Expired jobs are deleted in the background, a few thousand a second at most. Each retained job is a row; keep retention short for high-volume jobs, as with Redis.
+
+To enqueue a job in your own transaction, so it exists only if your changes commit, open a `SqlServerTransactionScope` on the transaction:
+
+```csharp
+await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+// ... update your tables on the connection and transaction ...
+using (new SqlServerTransactionScope(transaction))
+    await jobs.EnqueueAsync(new GenerateReport("pdf", 30));
+await transaction.CommitAsync();
+```
+
+With EF Core, pass `(SqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction()`. Workers see the job once the transaction commits, and an error in the enqueue rolls the whole transaction back. Only the enqueue joins it; the connection must be to the store's database.
 
 ## Running a job
 
@@ -252,7 +284,7 @@ Every instance runs the scheduler, and each occurrence becomes exactly one job, 
 
 When no instance was running at an occurrence, the first instance to start within `MisfireThreshold` of it (one hour by default) runs it late; only the latest missed occurrence runs. That is for a schedule that has run before. A new schedule, one none of whose jobs is in the store, waits for its next occurrence: deploying an hourly job at 10:30 runs it first at 11:00, not at once for 10:00. A schedule whose jobs have all expired counts as new too. An occurrence's job is kept for its retention or until the occurrence after next is due, whichever is later (see [Retention and memory](#retention-and-memory)), so with `RetainSucceededFor` set short, an outage of about two periods already skips the catch-up of a frequent schedule. An instance tells once, when it starts with an occurrence to catch up, by reading the jobs of the schedule's recent occurrences by id and, if none is kept, its running jobs.
 
-An immediate job, or one with a `Delay`, becomes available by the job store's clock (Redis's, for the Redis store), so a producer whose clock is off neither holds its jobs back nor runs them early. `RunAt` and CRON occurrences are absolute times.
+An immediate job, or one with a `Delay`, becomes available by the job store's clock (Redis's or SQL Server's, for those stores), so a producer whose clock is off neither holds its jobs back nor runs them early. `RunAt` and CRON occurrences are absolute times.
 
 A CRON job's `context.ScheduledFor` is the occurrence it runs for, even when it runs late after a misfire, a retry or a shutdown that interrupted it. Use it, not the clock, to choose the window to process, and as the key that makes a repeated run safe. `JobDetails.ScheduledFor` shows the same time; `JobDetails.AvailableAt` is when the job can run next, which a retry moves.
 

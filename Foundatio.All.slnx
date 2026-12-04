@@ -14,6 +14,7 @@
     <Project Path="samples/Foundatio.RabbitMQ.Subscribe/Foundatio.RabbitMQ.Subscribe.csproj" />
     <Project Path="samples/Foundatio.SampleJob/Foundatio.SampleJob.csproj" />
     <Project Path="samples/Foundatio.SampleJobClient/Foundatio.SampleJobClient.csproj" />
+    <Project Path="samples/Foundatio.SqlServer.Sample/Foundatio.SqlServer.Sample.csproj" />
     <Project Path="../Foundatio.Repositories/samples/Foundatio.SampleApp/Client/Foundatio.SampleApp.Client.csproj" />
     <Project Path="../Foundatio.Repositories/samples/Foundatio.SampleApp/Server/Foundatio.SampleApp.Server.csproj" />
     <Project Path="../Foundatio.Repositories/samples/Foundatio.SampleApp/Shared/Foundatio.SampleApp.Shared.csproj" />

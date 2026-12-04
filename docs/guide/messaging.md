@@ -209,6 +209,35 @@ m.UseRabbitMQ(new RabbitMQMessageTransportOptions { Prefix = "myapp" });
 - Sends wait for the broker's confirms for at most `PublishTimeout` (30 seconds), then throw `MessageBusException`. `Hosts` lists nodes to fail over between. On a cluster, set `cluster_partition_handling = pause_minority`: with the default, a node cut off from the others keeps its clients, whose sends time out and whose receivers get nothing for about a minute.
 - See the [RabbitMQ README](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.RabbitMQ#message-transport-preview) for how it maps to RabbitMQ, headers, counts and limits.
 
+### Using SQL Server
+
+`dotnet add package Foundatio.SqlServer` keeps messages in SQL Server 2016 or later, or Azure SQL: no broker to run, and sends can be part of your own transaction.
+
+```csharp
+builder.Services.AddFoundatioMessaging(m => m
+    .UseSqlServer(builder.Configuration.GetConnectionString("App")!)
+    .UseServiceName("billing")
+    .AddConsumer<SendReceiptHandler>());
+```
+
+- Every queue, subscription and dead-letter queue is a set of rows of one `messages` table in the `foundatio` schema, created on first use; set `CreateSchema = false` and run `SqlServerMessageTransport.GetSchemaScript(options)` in your migrations to create it yourself. A publish copies the message to each of the topic's subscriptions in one statement.
+- Receives lease messages with `UPDLOCK, READPAST` on the database's clock. Delays and retry delays are unlimited, and `DeduplicationId` is honoured for `DeduplicationWindow` (5 minutes). It doesn't order groups.
+- Receivers poll, backing off to `MaxPollInterval` (a second) while a source is empty, so a message sent from another process can wait that long; each idle receiver runs one indexed query per interval. Sends through the same process wake its receivers at once.
+- Messages can be 16 MiB with their headers (`MaxMessageSize`, up to 1 GiB), but every message is a row in your database's log; store large payloads elsewhere and send a reference.
+- Names are at most 200 characters and compare case-sensitively.
+
+To send or publish in your own transaction, open a `SqlServerTransactionScope` on it: the messages are stored with your changes when it commits and never exist if it rolls back.
+
+```csharp
+await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+// ... update your tables on the connection and transaction ...
+using (new SqlServerTransactionScope(transaction))
+    await messages.PublishAsync(new OrderPlaced(orderId));
+await transaction.CommitAsync();
+```
+
+Receivers see the messages once the transaction commits, at their next poll. Only sends and publishes join the transaction; the connection must be to the transport's database. With EF Core, pass `(SqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction()`. The same scope covers jobs enqueued to the SQL Server job store.
+
 ## Send or publish?
 
 | | `SendAsync` (command) | `PublishAsync` (event) |
@@ -327,7 +356,7 @@ Stopping the host doesn't cancel handlers at once. As soon as the host begins st
 
 Delivery is at least once: a crash or lost lease delivers a message again, so make handlers idempotent. A message is completed only after its handler returns, so a crash after a side effect and before the completion repeats the side effect too.
 
-A send or publish through `IMessageClient` is not part of your database transaction. To commit messages with your changes, so a crash or rollback can't lose or orphan them, send through the [transactional outbox](./outbox) (Foundatio.EntityFrameworkCore). Otherwise send after the transaction commits, and make handlers tolerate a message whose data was rolled back or not yet visible.
+A send or publish through `IMessageClient` is not part of your database transaction. To commit messages with your changes, so a crash or rollback can't lose or orphan them, send through the [transactional outbox](./outbox) (Foundatio.EntityFrameworkCore), or use the [SQL Server transport](#using-sql-server) in a `SqlServerTransactionScope`. Otherwise send after the transaction commits, and make handlers tolerate a message whose data was rolled back or not yet visible.
 
 When the broker can't be reached to renew a lease (SQS, Redis, Service Bus), Foundatio cancels the handler's `CancellationToken` shortly before the lease ends (a quarter of the lease before, at most 5 seconds) and leaves the message unsettled, as the job worker does with a job's lease, so it doesn't keep running while the broker gives the message to another consumer. Pass the token on to whatever the handler awaits. Kafka and RabbitMQ leases don't expire, so failed renewals there never cancel a handler.
 

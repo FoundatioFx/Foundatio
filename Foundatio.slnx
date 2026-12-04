@@ -15,6 +15,7 @@
     <Project Path="samples/Foundatio.RabbitMQ.Subscribe/Foundatio.RabbitMQ.Subscribe.csproj" />
     <Project Path="samples/Foundatio.SampleJob/Foundatio.SampleJob.csproj" />
     <Project Path="samples/Foundatio.SampleJobClient/Foundatio.SampleJobClient.csproj" />
+    <Project Path="samples/Foundatio.SqlServer.Sample/Foundatio.SqlServer.Sample.csproj" />
   </Folder>
   <Folder Name="/Solution Items/">
     <File Path=".editorconfig" />

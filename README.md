@@ -67,6 +67,7 @@ await using var handle = await locker.AcquireAsync("resource-key");
 | [AWS (S3/SQS/SNS)](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.AWS) | | ✅ | ✅ | ✅ | |
 | [RabbitMQ](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.RabbitMQ) | | | ✅ | | |
 | [Kafka](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.Kafka) | | | ✅ | | |
+| [SQL Server](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.SqlServer) | | | ✅ | | ✅ |
 | [Aliyun](https://github.com/FoundatioFx/Foundatio.Aliyun) | | | | ✅ | |
 | [SFTP](https://github.com/FoundatioFx/Foundatio.Storage.SshNet) | | | | ✅ | |
 
@@ -126,7 +127,7 @@ Contributions are welcome! Please feel free to submit a Pull Request. See our [d
 3. Run `dotnet build` to build
 4. Run `dotnet test` to run tests
 
-The Redis, AWS, Kafka, Azure Service Bus, Azure Storage and RabbitMQ providers live in this repo (`src/Foundatio.Redis`, `src/Foundatio.AWS`, `src/Foundatio.Kafka`, `src/Foundatio.AzureServiceBus`, `src/Foundatio.AzureStorage`, `src/Foundatio.RabbitMQ`), and their tests need real services. Start them with `docker compose up -d && docker compose up ready` before `dotnet test`; the RabbitMQ tests start their own brokers through Aspire and only need Docker running. Without Docker, run only the core tests with `dotnet test --project tests/Foundatio.Tests/Foundatio.Tests.csproj`.
+The Redis, AWS, Kafka, Azure Service Bus, Azure Storage, RabbitMQ and SQL Server providers live in this repo (`src/Foundatio.Redis`, `src/Foundatio.AWS`, `src/Foundatio.Kafka`, `src/Foundatio.AzureServiceBus`, `src/Foundatio.AzureStorage`, `src/Foundatio.RabbitMQ`, `src/Foundatio.SqlServer`), and their tests need real services. Start them with `docker compose up -d && docker compose up ready` before `dotnet test`; the RabbitMQ tests start their own brokers through Aspire and only need Docker running. Without Docker, run only the core tests with `dotnet test --project tests/Foundatio.Tests/Foundatio.Tests.csproj`.
 
 ## 🔗 Related Projects
 

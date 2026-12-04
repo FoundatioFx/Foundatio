@@ -78,6 +78,19 @@ var messageBus = new RedisMessageBus(o => o.Subscriber = redis.GetSubscriber());
 var locker = new CacheLockProvider(cache, messageBus);
 ```
 
+### SqlServerLockProvider
+
+`dotnet add package Foundatio.SqlServer`. Each held lock is a row of a `locks` table, expiring on the database's clock, so an app whose state lives in SQL Server needs no cache or message bus for locking:
+
+```csharp
+using Foundatio.Lock;
+
+ILockProvider locker = new SqlServerLockProvider(connectionString);
+await using var handle = await locker.AcquireAsync("resource-key");
+```
+
+The table is created on first use, in the `foundatio` schema, unless `CreateSchema = false`; `SqlServerLockProvider.GetSchemaScript(options)` returns its DDL for migrations. A waiting acquire polls the table, backing off from 50 milliseconds to a second and never past the holder's expiry, and a release through the same provider wakes its waiters at once. Resources are at most 450 characters.
+
 ### ThrottlingLockProvider
 
 Limits the number of operations within a time period:
