@@ -446,7 +446,7 @@ foreach (var handler in catalog.Subscribers)
     m.AddSubscriber(handler);
 ```
 
-They take the same options and throw the same errors as the generic ones, and also reject a type that isn't a closed class.
+They take the same options and throw the same errors as the generic ones, and also reject what the generic constraints would: a value type, an open generic type, or a handler that isn't a class.
 
 ### Choosing which handlers a process runs
 

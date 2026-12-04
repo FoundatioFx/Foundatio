@@ -269,13 +269,13 @@ public sealed class FoundatioMessagingBuilder
 
     /// <summary>Like <see cref="MapMessage{T}"/>, for a message type found at runtime, for example by scanning assemblies.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="messageType"/> is null.</exception>
-    /// <exception cref="ArgumentException"><paramref name="messageType"/> is not a closed class type, or a name is not valid.</exception>
+    /// <exception cref="ArgumentException"><paramref name="messageType"/> is a value type or an open generic type, or a name is not valid.</exception>
     public FoundatioMessagingBuilder MapMessage(Type messageType, string name, string? queue = null, string? topic = null, MessageKind kind = MessageKind.Unspecified)
     {
         ThrowIfForTopics();
         ArgumentNullException.ThrowIfNull(messageType);
-        if (!messageType.IsClass || messageType.ContainsGenericParameters)
-            throw new ArgumentException($"{messageType.FullName ?? messageType.Name} must be a class with no open generic parameters.", nameof(messageType));
+        if (messageType.IsValueType || messageType.ContainsGenericParameters)
+            throw new ArgumentException($"{messageType.FullName ?? messageType.Name} must be a class or interface with no open generic parameters.", nameof(messageType));
 
         MessageTypeRegistry.ValidateName(name, nameof(name));
         if (!Enum.IsDefined(kind))

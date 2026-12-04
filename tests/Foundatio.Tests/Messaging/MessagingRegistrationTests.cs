@@ -63,6 +63,7 @@ public class MessagingRegistrationTests : TestWithLoggingBase
         Assert.Throws<ArgumentException>(() => services.AddFoundatioMessaging(m => m.MapMessage(typeof(List<>), "tests.list")));
 
         Assert.Contains("IMessageHandler<T>", notAHandler.Message);
+        services.AddFoundatioMessaging(m => m.MapMessage(typeof(IOrderEvent), "tests.order-event"));
     }
 
     [Fact]
@@ -266,6 +267,7 @@ public class MessagingRegistrationTests : TestWithLoggingBase
 
     public record PlaceOrder(int OrderId);
     public record OrderPlaced(int OrderId);
+    public interface IOrderEvent;
     public record ShipOrder(int OrderId);
     [Message("tests.attributed")] public record AttributedEvent(int OrderId);
     [Message("tests.charge-card", Kind = MessageKind.Command)] public record ChargeCard(int OrderId);
