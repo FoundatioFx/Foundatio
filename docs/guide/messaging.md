@@ -269,7 +269,11 @@ services.AddFoundatioMessaging(m => m
 - The name is the subscribing service's `UseServiceName`, or its subscriber's `SubscriptionOptions.Name` when it sets one. Map `OrderPlaced` the same way in both services, so they agree on the topic.
 - The host creates them when it starts, before its own handlers start, on the topics' transport. It doesn't receive from them, join a Kafka consumer group or open a RabbitMQ consumer, so a subscription the service already receives from isn't disturbed, and creating one that exists changes nothing. If the broker can't be reached then, the error is logged and creating it is retried in the background.
 - Any process may do it, including one that only publishes. Each process that publishes the event before its subscribers start needs it.
-- A provisioned subscription is durable: one that no service ever receives from keeps every copy until you delete it with `IMessageAdmin.DeleteAsync`.
+- A provisioned subscription is durable: one that no service ever receives from keeps the copies it gets until you delete it with `IMessageAdmin.DeleteAsync`, or until the broker's own retention removes them:
+  - **Kafka**: the topic's `retention.ms` deletes old records, and the broker forgets the committed offsets of a group with no members after `offsets.retention.minutes` (7 days by default). The next start then provisions the group again at the end of the topic, skipping what was published meanwhile. So provisioning bridges a subscriber that starts within the offsets retention, not one that never starts.
+  - **SQS**: messages expire after the queue's `MessageRetentionPeriod` (4 days by default, at most 14).
+  - **Azure Service Bus**: messages expire after the subscription's default time to live.
+  - Redis and RabbitMQ keep them, in the memory or disk they have; Azure Storage too, unless the transport's `MessageTimeToLive` is set.
 
 Commands don't need this: a send waits in its queue whether or not a consumer has started.
 

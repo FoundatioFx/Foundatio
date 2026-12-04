@@ -348,8 +348,12 @@ public sealed class FoundatioMessagingBuilder
     /// The subscription is created on the topics' transport (see <see cref="ForTopics"/>) through the provider SPI, so
     /// it works on every transport, and creating one that exists changes nothing. Map <typeparamref name="T"/> the way
     /// the subscriber does, so both use the same topic. A subscription is durable state: one no service ever
-    /// receives from keeps every copy until you delete it with <see cref="IMessageAdmin.DeleteAsync"/>. If the broker
-    /// can't be reached at start, the error is logged and creating it is retried in the background.
+    /// receives from keeps the copies it gets until you delete it with <see cref="IMessageAdmin.DeleteAsync"/>, or
+    /// until the broker's retention removes them: Kafka deletes records after the topic's <c>retention.ms</c> and
+    /// forgets an empty group's offsets after <c>offsets.retention.minutes</c> (7 days by default), after which the
+    /// next start provisions it again at the end of the topic; SQS expires messages after the queue's
+    /// <c>MessageRetentionPeriod</c>, and Service Bus after the subscription's time to live. If the broker can't be
+    /// reached at start, the error is logged and creating it is retried in the background.
     /// </remarks>
     /// <example>
     /// <code>
