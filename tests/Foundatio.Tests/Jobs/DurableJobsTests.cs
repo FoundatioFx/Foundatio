@@ -117,7 +117,7 @@ public class DurableJobsTests : TestWithLoggingBase
     {
         await using var host = await StartAsync(j => j.AddCronJob<FlakyTickJob>("0 0 1 1 *", new CronJobOptions
         {
-            JobTypeOptions = new JobTypeOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(50)) } }
+            JobTypeOptions = new JobTypeOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(50)) } }
         }));
         var newYear = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
         const string jobId = "cron:flaky-tick:20200101T000000Z";
@@ -168,7 +168,7 @@ public class DurableJobsTests : TestWithLoggingBase
         _probe.LegacyResult = "failed";
         await using var host = await StartAsync(j =>
         {
-            j.Configure(o => o.DefaultRetryPolicy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(50)) });
+            j.Configure(o => o.DefaultRetryPolicy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(50)) });
             if (scheduled)
                 j.AddCronJob<LegacyJob<ResultLegacyJob>>("0 0 1 1 *");
             else
@@ -189,7 +189,7 @@ public class DurableJobsTests : TestWithLoggingBase
         _probe.LegacyResult = "failed";
         await using var host = await StartAsync(j => j.AddCronJob<LegacyJob<ResultLegacyJob>>("0 0 1 1 *", new CronJobOptions
         {
-            JobTypeOptions = new JobTypeOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 2, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(50)) } }
+            JobTypeOptions = new JobTypeOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 2, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(50)) } }
         }));
 
         var handle = await host.Jobs.EnqueueAsync<LegacyJob<ResultLegacyJob>>(cancellationToken: TestCancellationToken);
@@ -346,7 +346,7 @@ public class DurableJobsTests : TestWithLoggingBase
     [Fact]
     public async Task FailingJob_IsRetriedThenFails()
     {
-        await using var host = await StartAsync(j => j.AddJob<FlakyJob>(new JobTypeOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(50)) } }));
+        await using var host = await StartAsync(j => j.AddJob<FlakyJob>(new JobTypeOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(50)) } }));
 
         var handle = await host.Jobs.EnqueueAsync(new Flaky(FailTimes: 10), cancellationToken: TestCancellationToken);
         var job = await handle.WaitForCompletionAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
@@ -361,7 +361,7 @@ public class DurableJobsTests : TestWithLoggingBase
     [Fact]
     public async Task FailingJob_SucceedsWhenARetryWorks()
     {
-        await using var host = await StartAsync(j => j.AddJob<FlakyJob>(new JobTypeOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(50)) } }));
+        await using var host = await StartAsync(j => j.AddJob<FlakyJob>(new JobTypeOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(50)) } }));
 
         var handle = await host.Jobs.EnqueueAsync(new Flaky(FailTimes: 1), cancellationToken: TestCancellationToken);
         var job = await handle.WaitForCompletionAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
@@ -1555,7 +1555,7 @@ public class DurableJobsTests : TestWithLoggingBase
     [Fact]
     public async Task AddJob_WithOptionsFromServices_AppliesThemWhenTheHostStarts()
     {
-        await using var host = await StartAsync(j => j.AddJob<FlakyJob>(sp => new JobTypeOptions { RetryPolicy = new RetryPolicy { MaxAttempts = sp.GetRequiredService<JobSettings>().Attempts, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(10)) } }),
+        await using var host = await StartAsync(j => j.AddJob<FlakyJob>(sp => new JobTypeOptions { RetryPolicy = new RetryPolicy { MaxAttempts = sp.GetRequiredService<JobSettings>().Attempts, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(10)) } }),
             s => s.AddSingleton(new JobSettings(Attempts: 2)));
 
         var job = await (await host.Jobs.EnqueueAsync(new Flaky(FailTimes: 10), cancellationToken: TestCancellationToken)).WaitForCompletionAsync(TimeSpan.FromSeconds(10), TestCancellationToken);

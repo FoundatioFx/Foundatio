@@ -22,7 +22,7 @@ namespace Foundatio.Tests.Messaging;
 /// <summary>Messaging whose topics are on a transport of their own, set with <see cref="FoundatioMessagingBuilder.ForTopics"/>.</summary>
 public class TopicTransportTests : TestWithLoggingBase
 {
-    private static readonly RetryPolicy OneFastRetry = new() { MaxAttempts = 2, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(10)) };
+    private static readonly RetryPolicy OneFastRetry = new() { MaxAttempts = 2, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(10)) };
 
     public TopicTransportTests(ITestOutputHelper output) : base(output)
     {

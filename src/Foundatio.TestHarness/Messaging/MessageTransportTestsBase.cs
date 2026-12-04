@@ -2002,7 +2002,7 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
             {
                 Interlocked.Increment(ref attempts);
                 throw new InvalidOperationException($"boom {context.Attempt}");
-            }, new HandlerOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(100)) } }));
+            }, new HandlerOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(100)) } }));
 
         await host.Client.SendAsync(new ConformanceMessage(1), cancellationToken: TestCancellationToken);
 

@@ -5,11 +5,19 @@ namespace Foundatio.Resilience;
 
 /// <summary>How many times a failed message or job is attempted, and how long to wait between attempts.</summary>
 /// <remarks>
-/// Policies compare by value, delegates included. <see cref="Exponential"/>, <see cref="Fixed"/> and
-/// <see cref="DoNotRetry{TException}"/> return the same delegate for the same arguments, so two policies built the same
-/// way are equal: <c>new RetryPolicy { MaxAttempts = 3 } == new RetryPolicy { MaxAttempts = 3 }</c>. Policies with
+/// Policies compare by value, delegates included. <see cref="Exponential"/>, <see cref="Fixed"/>,
+/// <see cref="ExponentialDelay"/>, <see cref="FixedDelay"/> and <see cref="DoNotRetry{TException}"/> use the same
+/// delegate for the same arguments, so two policies built the same way are equal:
+/// <c>RetryPolicy.Fixed(TimeSpan.FromSeconds(30)) == RetryPolicy.Fixed(TimeSpan.FromSeconds(30))</c>. Policies with
 /// delegates you write yourself are equal only when they share the delegate instance.
 /// </remarks>
+/// <example>
+/// <code>
+/// RetryPolicy = RetryPolicy.Fixed(TimeSpan.FromSeconds(30), maxAttempts: 3);
+/// RetryPolicy = RetryPolicy.Exponential(TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(5)).DoNotRetry&lt;ValidationException&gt;();
+/// RetryPolicy = new RetryPolicy { MaxAttempts = 10, Delay = RetryPolicy.FixedDelay(TimeSpan.FromSeconds(5)) };
+/// </code>
+/// </example>
 public sealed record RetryPolicy
 {
     // Bounded, so code that builds policies from ever-changing values cannot grow them without limit.
@@ -28,7 +36,7 @@ public sealed record RetryPolicy
     public int MaxAttempts { get; init; } = 5;
 
     /// <summary>The wait after the given failed attempt (1-based).</summary>
-    public Func<int, TimeSpan> Delay { get; init; } = Exponential(TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(10));
+    public Func<int, TimeSpan> Delay { get; init; } = ExponentialDelay(TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(10));
 
     /// <summary>Return false for exceptions that should not be retried. All exceptions are retried by default.</summary>
     public Func<Exception, bool>? ShouldRetry { get; init; }
@@ -44,8 +52,22 @@ public sealed record RetryPolicy
         return this with { ShouldRetry = filter };
     }
 
-    /// <summary>Waits <paramref name="initial"/>, then four times longer after each attempt, up to <paramref name="max"/>, with ±20% jitter.</summary>
-    public static Func<int, TimeSpan> Exponential(TimeSpan initial, TimeSpan max)
+    /// <summary>
+    /// <paramref name="maxAttempts"/> attempts, waiting <paramref name="initial"/> after the first, then four times longer
+    /// after each, up to <paramref name="max"/>, with ±20% jitter.
+    /// </summary>
+    public static RetryPolicy Exponential(TimeSpan initial, TimeSpan max, int maxAttempts = 5)
+        => new() { MaxAttempts = maxAttempts, Delay = ExponentialDelay(initial, max) };
+
+    /// <summary><paramref name="maxAttempts"/> attempts, always waiting <paramref name="delay"/> between them.</summary>
+    public static RetryPolicy Fixed(TimeSpan delay, int maxAttempts = 5)
+        => new() { MaxAttempts = maxAttempts, Delay = FixedDelay(delay) };
+
+    /// <summary>
+    /// A <see cref="Delay"/> that waits <paramref name="initial"/>, then four times longer after each attempt, up to
+    /// <paramref name="max"/>, with ±20% jitter.
+    /// </summary>
+    public static Func<int, TimeSpan> ExponentialDelay(TimeSpan initial, TimeSpan max)
     {
         if (ExponentialDelays.TryGetValue((initial, max), out var cached))
             return cached;
@@ -57,8 +79,8 @@ public sealed record RetryPolicy
         });
     }
 
-    /// <summary>Always waits <paramref name="delay"/>.</summary>
-    public static Func<int, TimeSpan> Fixed(TimeSpan delay)
+    /// <summary>A <see cref="Delay"/> that always waits <paramref name="delay"/>.</summary>
+    public static Func<int, TimeSpan> FixedDelay(TimeSpan delay)
     {
         return FixedDelays.TryGetValue(delay, out var cached) ? cached : Cache(FixedDelays, delay, _ => delay);
     }

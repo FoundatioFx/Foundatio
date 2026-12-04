@@ -51,7 +51,7 @@ public class MessagingFailureBenchmarks
     {
         _batch = Enumerable.Repeat(BenchPayload.Create(100), Batch).ToArray();
         _transport = new InMemoryMessageTransport();
-        var policy = mode is Mode.DeadLetterByThrowing ? RetryPolicy.None : new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.Fixed(TimeSpan.Zero) };
+        var policy = mode is Mode.DeadLetterByThrowing ? RetryPolicy.None : new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.FixedDelay(TimeSpan.Zero) };
         _host = await BenchHost.StartAsync(s => s.AddFoundatioMessaging(m => m
             .UseTransport(_transport)
             .MapMessage<BenchPayload>("bench.payload")

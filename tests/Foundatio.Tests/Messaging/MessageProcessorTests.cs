@@ -28,7 +28,7 @@ public class MessageProcessorTests : TestWithLoggingBase
 
     // A body larger than half the buffered-bytes cap, so one fits within it and two do not.
     private const int LargeBodyLength = (int)(ReceiveAhead.MaxBufferedBytes / 2) + 1024 * 1024;
-    private static readonly RetryPolicy LongRetries = new() { Delay = RetryPolicy.Fixed(TimeSpan.FromMinutes(1)) };
+    private static readonly RetryPolicy LongRetries = new() { Delay = RetryPolicy.FixedDelay(TimeSpan.FromMinutes(1)) };
     private readonly InMemoryMessageTransport _transport = new();
 
     public MessageProcessorTests(ITestOutputHelper output) : base(output)
@@ -342,7 +342,7 @@ public class MessageProcessorTests : TestWithLoggingBase
                 return Volatile.Read(ref deadLettersFail) ? throw new IOException("Access denied to the dead-letter queue") : Task.CompletedTask;
             }
         };
-        var policy = new RetryPolicy { MaxAttempts = 2, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(10)) };
+        var policy = new RetryPolicy { MaxAttempts = 2, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(10)) };
 
         await using var consumer = await StartAsync(transport, m => m.AddConsumer<PoisonCommand>((_, _, _) =>
         {

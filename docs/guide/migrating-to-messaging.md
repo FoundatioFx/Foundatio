@@ -110,7 +110,7 @@ m.AddConsumer<WorkItemHandler>(new HandlerOptions
 | Legacy option | v2 | Note |
 |---|---|---|
 | `Retries` (default 2) | `RetryPolicy.MaxAttempts` | **Off by one**: `Retries` counts retries, `MaxAttempts` counts every attempt, so `Retries = 2` is `MaxAttempts = 3`. The default goes from 3 attempts to 5 |
-| `RetryDelay` (1 min) × `RetryMultipliers` (`{ 1, 3, 5, 10 }`) | `RetryPolicy.Delay` | The default waits about 1, 4, 16 and 64 s (×4, ±20% jitter, at most 10 min), so a poison message is dead-lettered after about 85 s instead of about 4 min. Use `RetryPolicy.Exponential(initial, max)`, `RetryPolicy.Fixed(delay)` or your own `Func<int, TimeSpan>` |
+| `RetryDelay` (1 min) × `RetryMultipliers` (`{ 1, 3, 5, 10 }`) | `RetryPolicy.Delay` | The default waits about 1, 4, 16 and 64 s (×4, ±20% jitter, at most 10 min), so a poison message is dead-lettered after about 85 s instead of about 4 min. Use `RetryPolicy.ExponentialDelay(initial, max)`, `RetryPolicy.FixedDelay(delay)` or your own `Func<int, TimeSpan>` |
 | `WorkItemTimeout` (5 min) | `HandlerOptions.LeaseDuration` (1 min) | Renewed while the handler runs, so it only bounds how long a crashed instance holds a message, not how long a handler may run |
 | `Behaviors` such as `DuplicateDetectionQueueBehavior` | `SendOptions.DeduplicationId` | A time window, and only on transports that deduplicate. Work moved to a durable job gets the behavior's own contract from `EnqueueOptions.DeduplicationKey`; see [work items and interval jobs](#work-items-and-interval-jobs) |
 | `GetDeadletterItemsAsync()` | `IMessageAdmin.PeekDeadLettersAsync(source)` | Entries already in the legacy dead-letter list stay there; drain or inspect them with the old queue |

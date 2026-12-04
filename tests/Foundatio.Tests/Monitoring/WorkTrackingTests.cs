@@ -20,7 +20,7 @@ namespace Foundatio.Tests.Monitoring;
 
 public class WorkTrackingTests : TestWithLoggingBase
 {
-    private static readonly RetryPolicy FastRetries = new() { MaxAttempts = 3, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(10)) };
+    private static readonly RetryPolicy FastRetries = new() { MaxAttempts = 3, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(10)) };
 
     private readonly InMemoryMessageTransport _transport = new();
 

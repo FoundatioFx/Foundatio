@@ -19,7 +19,7 @@ namespace Foundatio.Tests.Testing;
 
 public class FoundatioTestHarnessTests : TestWithLoggingBase
 {
-    private static readonly RetryPolicy FastRetries = new() { MaxAttempts = 3, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(20)) };
+    private static readonly RetryPolicy FastRetries = new() { MaxAttempts = 3, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(20)) };
 
     private readonly ITestOutputHelper _output;
     private readonly List<IHost> _hosts = [];
@@ -160,7 +160,7 @@ public class FoundatioTestHarnessTests : TestWithLoggingBase
     public async Task WaitForIdleAsync_WhileARetryIsHeldInProcess_WaitsForTheRetry()
     {
         int attempts = 0;
-        var retries = new RetryPolicy { MaxAttempts = 2, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(300)) };
+        var retries = new RetryPolicy { MaxAttempts = 2, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(300)) };
         var host = await StartHarnessAsync(o => o.TransportCapabilities = new TransportCapabilities { MaxRetryDelay = TimeSpan.Zero },
             services => services.AddFoundatioMessaging(m => m.AddConsumer<ShipOrder>((_, context, _) =>
             {
@@ -769,7 +769,7 @@ public class FoundatioTestHarnessTests : TestWithLoggingBase
             .AddSingleton(new ReceiptSettings(Attempts: 2))
             .AddFoundatioMessaging(m => m.AddConsumer<BouncingHandler>(sp => new HandlerOptions
             {
-                RetryPolicy = new RetryPolicy { MaxAttempts = sp.GetRequiredService<ReceiptSettings>().Attempts, Delay = RetryPolicy.Fixed(TimeSpan.FromMinutes(10)) }
+                RetryPolicy = new RetryPolicy { MaxAttempts = sp.GetRequiredService<ReceiptSettings>().Attempts, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMinutes(10)) }
             })));
         var harness = host.Services.GetRequiredService<FoundatioTestHarness>();
 

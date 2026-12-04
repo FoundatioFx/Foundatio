@@ -466,7 +466,7 @@ public class MessagingTests : TestWithLoggingBase
     {
         await using var producer = await StartAsync(m => m.MapMessage<OrderShipped>("orders.event", queue: "orders"));
         await using var consumer = await StartAsync(m => m
-            .Configure(o => o.DefaultRetryPolicy = new RetryPolicy { MaxAttempts = 2, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(50)) })
+            .Configure(o => o.DefaultRetryPolicy = new RetryPolicy { MaxAttempts = 2, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(50)) })
             .MapMessage<OrderCancelled>("orders.cancelled", queue: "orders")
             .AddConsumer<OrderCancelled>((_, _, _) => Task.CompletedTask));
 
@@ -570,7 +570,7 @@ public class MessagingTests : TestWithLoggingBase
     public async Task Send_OfAnUnknownTypeToAnAbstractBaseConsumer_IsRetriedThenDeadLetteredWithoutDeserializing()
     {
         await using var consumer = await StartAsync(m => m
-            .Configure(o => o.DefaultRetryPolicy = new RetryPolicy { MaxAttempts = 2, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(50)) })
+            .Configure(o => o.DefaultRetryPolicy = new RetryPolicy { MaxAttempts = 2, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(50)) })
             .AddConsumer<ShipmentEvent>((_, _, _) => Task.CompletedTask));
 
         await _transport.SendAsync(MessageDestination.Queue("tests.shipment-event"), [UnknownShipmentEvent()], TestCancellationToken);
@@ -647,7 +647,7 @@ public class MessagingTests : TestWithLoggingBase
     public async Task FailingMessage_LogsItsTypeAndSourceOnEachRetryAndSaysItWasDeadLettered()
     {
         await using var host = await StartAsync(m => m.AddConsumer<PlaceOrder>((_, _, _) => throw new InvalidOperationException("broken"),
-            new HandlerOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 2, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(50)) } }));
+            new HandlerOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 2, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(50)) } }));
         var source = MessageSource.Queue(QueueName<PlaceOrder>());
 
         string id = await host.Client.SendAsync(new PlaceOrder(1), cancellationToken: TestCancellationToken);
@@ -990,7 +990,7 @@ public class MessagingTests : TestWithLoggingBase
                 throw new InvalidOperationException("transient");
 
             return Task.CompletedTask;
-        }, new HandlerOptions { MaxConcurrency = 8, RetryPolicy = new RetryPolicy { Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(100)) } }));
+        }, new HandlerOptions { MaxConcurrency = 8, RetryPolicy = new RetryPolicy { Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(100)) } }));
 
         await host.Client.SendBatchAsync(Enumerable.Range(1, 5).Select(i => new PlaceOrder(i)), new SendOptions { GroupKey = "customer-1" }, TestCancellationToken);
 
@@ -1201,7 +1201,7 @@ public class MessagingTests : TestWithLoggingBase
     public async Task AddSubscriber_HandlersSharingASubscription_AllRunAgainWhenOneThrows()
     {
         var calls = new HandlerCalls { FailCrmSyncOnFirstAttempt = true };
-        var policy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(10)) };
+        var policy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(10)) };
         await using var host = await StartAsync(m => m
             .AddSubscriber<WelcomeEmailHandler>(new SubscriptionOptions { RetryPolicy = policy })
             .AddSubscriber<CrmSyncHandler>(new SubscriptionOptions { RetryPolicy = policy }), s => s.AddSingleton(calls));
@@ -1217,7 +1217,7 @@ public class MessagingTests : TestWithLoggingBase
     {
         var calls = new HandlerCalls { FailCrmSyncOnFirstAttempt = true };
         await using var host = await StartAsync(m => m
-            .Configure(o => o.DefaultRetryPolicy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(10)) })
+            .Configure(o => o.DefaultRetryPolicy = new RetryPolicy { MaxAttempts = 3, Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(10)) })
             .AddSubscriber<WelcomeEmailHandler>()
             .AddSubscriber<CrmSyncHandler>(new SubscriptionOptions { Name = "crm-sync" }), s => s.AddSingleton(calls));
 
@@ -1308,13 +1308,13 @@ public class MessagingTests : TestWithLoggingBase
         await using var host = await StartAsync(m => m
             .AddSubscriber<WelcomeEmailHandler>(new SubscriptionOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 3 } })
             .AddSubscriber<CrmSyncHandler>(new SubscriptionOptions { RetryPolicy = new RetryPolicy { MaxAttempts = 3 } })
-            .AddSubscriber<OrderShipped>((_, _, _) => Task.CompletedTask, new SubscriptionOptions { RetryPolicy = new RetryPolicy { Delay = RetryPolicy.Fixed(TimeSpan.FromSeconds(1)) }.DoNotRetry<ArgumentException>() })
-            .AddSubscriber<OrderCancelled>((_, _, _) => Task.CompletedTask, new SubscriptionOptions { RetryPolicy = new RetryPolicy { Delay = RetryPolicy.Fixed(TimeSpan.FromSeconds(1)) }.DoNotRetry<ArgumentException>() }),
+            .AddSubscriber<OrderShipped>((_, _, _) => Task.CompletedTask, new SubscriptionOptions { RetryPolicy = new RetryPolicy { Delay = RetryPolicy.FixedDelay(TimeSpan.FromSeconds(1)) }.DoNotRetry<ArgumentException>() })
+            .AddSubscriber<OrderCancelled>((_, _, _) => Task.CompletedTask, new SubscriptionOptions { RetryPolicy = new RetryPolicy { Delay = RetryPolicy.FixedDelay(TimeSpan.FromSeconds(1)) }.DoNotRetry<ArgumentException>() }),
             s => s.AddSingleton(new HandlerCalls()));
 
         Assert.Equal(3, host.Services.GetRequiredService<MessagingStatus>().GetProcessors().Count);
         Assert.Equal(RetryPolicy.Default, new RetryPolicy());
-        Assert.Equal(RetryPolicy.Exponential(TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(1)), RetryPolicy.Exponential(TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(1)));
+        Assert.Equal(RetryPolicy.ExponentialDelay(TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(1)), RetryPolicy.ExponentialDelay(TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(1)));
     }
 
     [Fact]

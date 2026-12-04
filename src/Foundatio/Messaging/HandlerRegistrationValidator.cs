@@ -105,7 +105,7 @@ internal static class HandlerRegistrationValidator
         if (!Equals(first.RetryPolicy, other.RetryPolicy))
         {
             return first.RetryPolicy is { } a && other.RetryPolicy is { } b && a.MaxAttempts == b.MaxAttempts
-                ? (nameof(HandlerOptions.RetryPolicy), $"two policies with MaxAttempts {a.MaxAttempts} but different {(Equals(a.Delay, b.Delay) ? "ShouldRetry" : "Delay")} delegates; share one RetryPolicy instance, or build both with RetryPolicy.Exponential, Fixed and DoNotRetry, which return the same delegate for the same arguments", null)
+                ? (nameof(HandlerOptions.RetryPolicy), $"two policies with MaxAttempts {a.MaxAttempts} but different {(Equals(a.Delay, b.Delay) ? "ShouldRetry" : "Delay")} delegates; share one RetryPolicy instance, or build both with RetryPolicy.Exponential, Fixed, ExponentialDelay, FixedDelay and DoNotRetry, which use the same delegate for the same arguments", null)
                 : (nameof(HandlerOptions.RetryPolicy), Describe(first.RetryPolicy), Describe(other.RetryPolicy));
         }
         if (first.LeaseDuration != other.LeaseDuration)

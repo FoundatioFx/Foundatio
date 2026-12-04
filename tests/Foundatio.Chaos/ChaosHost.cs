@@ -39,7 +39,7 @@ public static class ChaosHost
         var retryPolicy = new RetryPolicy
         {
             MaxAttempts = settings.GetInt("max-attempts", 3),
-            Delay = RetryPolicy.Fixed(TimeSpan.FromMilliseconds(settings.GetInt("retry-delay-ms", 2000)))
+            Delay = RetryPolicy.FixedDelay(TimeSpan.FromMilliseconds(settings.GetInt("retry-delay-ms", 2000)))
         };
 
         services.AddFoundatioMessaging(m =>

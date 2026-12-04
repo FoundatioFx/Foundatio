@@ -65,7 +65,7 @@ internal sealed class MessageHandlerRegistration
         }
 
         Options = retryDelay is { } delay && ConfiguredOptions.RetryPolicy is { } policy
-            ? ConfiguredOptions with { RetryPolicy = policy with { Delay = Resilience.RetryPolicy.Fixed(delay) } }
+            ? ConfiguredOptions with { RetryPolicy = policy with { Delay = Resilience.RetryPolicy.FixedDelay(delay) } }
             : ConfiguredOptions;
     }
 

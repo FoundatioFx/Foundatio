@@ -55,7 +55,7 @@ public static class TestHarnessServiceCollectionExtensions
         if (options.RetryDelay is { } retryDelay)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(retryDelay, TimeSpan.Zero, nameof(options.RetryDelay));
-            var delay = Resilience.RetryPolicy.Fixed(retryDelay);
+            var delay = Resilience.RetryPolicy.FixedDelay(retryDelay);
             services.PostConfigure<MessagingOptions>(o =>
             {
                 o.TestRetryDelay = retryDelay;
