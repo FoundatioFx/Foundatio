@@ -312,7 +312,9 @@ public sealed class FoundatioMessagingBuilder
 
     /// <summary>
     /// Gives <typeparamref name="T"/> a stable wire name, and optionally its queue, its topic, and whether it is a
-    /// command or an event. Same as <see cref="MessageAttribute"/>.
+    /// command or an event. Same as <see cref="MessageAttribute"/>, and wins over it: what this call leaves unset
+    /// still comes from the type's attribute, then from <see cref="UseMessageConventions"/>, so renaming a type with
+    /// it keeps the queue, topic and kind its attribute declares.
     /// </summary>
     public FoundatioMessagingBuilder MapMessage<T>(string name, string? queue = null, string? topic = null, MessageKind kind = MessageKind.Unspecified) where T : class
         => MapMessage(typeof(T), name, queue, topic, kind);

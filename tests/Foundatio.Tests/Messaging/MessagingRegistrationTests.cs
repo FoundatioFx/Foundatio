@@ -95,6 +95,29 @@ public class MessagingRegistrationTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task MapMessage_LeavingQueueTopicOrKindUnset_KeepsWhatTheAttributeDeclaresOverAConvention()
+    {
+        await using var host = await StartAsync(m => m
+            .MapMessage<ChargeCard>("tests.mapped-charge-card")
+            .MapMessage<AttributedRoutes>("tests.mapped-routes")
+            .UseMessageConventions(c =>
+            {
+                c.Queue = _ => "tests.convention-queue";
+                c.Topic = _ => "tests.convention-topic";
+                c.Kind = _ => MessageKind.Event;
+            }));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => host.Client.PublishAsync(new ChargeCard(1), cancellationToken: TestCancellationToken));
+        await host.Client.SendAsync(new AttributedRoutes(2), cancellationToken: TestCancellationToken);
+        var admin = host.Services.GetRequiredService<IMessageAdmin>();
+
+        Assert.Equal(1, _transport.GetMessageCount(MessageSource.Queue("tests.attribute-queue")));
+        Assert.Equal(MessageSource.Queue("tests.attribute-queue"), admin.GetQueue<AttributedRoutes>());
+        Assert.Equal("tests.attribute-topic", admin.GetSubscription<AttributedRoutes>("audit").Topic);
+        Assert.Equal("tests.convention-topic", admin.GetSubscription<ChargeCard>("audit").Topic);
+    }
+
+    [Fact]
     public async Task UseMessageConventions_GivingAnInvalidName_FailsAtStartupNamingTheType()
     {
         var error = await Assert.ThrowsAsync<ArgumentException>(() => StartAsync(m => m
@@ -271,6 +294,7 @@ public class MessagingRegistrationTests : TestWithLoggingBase
     public record ShipOrder(int OrderId);
     [Message("tests.attributed")] public record AttributedEvent(int OrderId);
     [Message("tests.charge-card", Kind = MessageKind.Command)] public record ChargeCard(int OrderId);
+    [Message("tests.routes", Queue = "tests.attribute-queue", Topic = "tests.attribute-topic", Kind = MessageKind.Command)] public record AttributedRoutes(int OrderId);
     public record CardCharged(int OrderId);
     public interface ICommand;
     public record RefundCard(int OrderId) : ICommand;

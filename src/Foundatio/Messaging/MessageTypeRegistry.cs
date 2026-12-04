@@ -23,13 +23,18 @@ internal sealed class MessageTypeRegistry
         _conventions = conventions;
     }
 
+    /// <summary>
+    /// Maps <paramref name="type"/> to <paramref name="name"/>. Each of the queue, topic and kind it leaves unset comes
+    /// from the type's <see cref="MessageAttribute"/>, then the conventions, then the default.
+    /// </summary>
     public void Map(Type type, string name, string? queue = null, string? topic = null, MessageKind kind = MessageKind.Unspecified)
     {
         ArgumentNullException.ThrowIfNull(type);
+        var attribute = type.GetCustomAttribute<MessageAttribute>(inherit: false);
         var route = new MessageRoute(type, ValidateName(name, nameof(name)),
-            ValidateName(queue ?? ApplyConvention(_conventions?.Queue, type, nameof(MessageConventions.Queue)) ?? name, nameof(queue)),
-            ValidateName(topic ?? ApplyConvention(_conventions?.Topic, type, nameof(MessageConventions.Topic)) ?? name, nameof(topic)),
-            kind == MessageKind.Unspecified ? GetConventionalKind(type) : kind);
+            ValidateName(queue ?? attribute?.Queue ?? ApplyConvention(_conventions?.Queue, type, nameof(MessageConventions.Queue)) ?? name, nameof(queue)),
+            ValidateName(topic ?? attribute?.Topic ?? ApplyConvention(_conventions?.Topic, type, nameof(MessageConventions.Topic)) ?? name, nameof(topic)),
+            kind != MessageKind.Unspecified ? kind : attribute is { Kind: not MessageKind.Unspecified } ? attribute.Kind : GetConventionalKind(type));
 
         lock (_lock)
         {
