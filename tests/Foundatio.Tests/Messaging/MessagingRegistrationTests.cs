@@ -271,7 +271,7 @@ public class MessagingRegistrationTests : TestWithLoggingBase
     }
 
     [Fact]
-    public async Task RunHandlersWhere_LeavingNoneOfTheRegisteredHandlers_WarnsAndStillCatchesAMixUp()
+    public async Task RunHandlersWhere_LeavingNoneOfTheRegisteredHandlers_SaysSoWithoutWarningAndStillCatchesAMixUp()
     {
         await using var host = await StartAsync(m => m
             .AddConsumer<PlaceOrderHandler>()
@@ -281,8 +281,9 @@ public class MessagingRegistrationTests : TestWithLoggingBase
         await host.Client.PublishAsync(new PlaceOrder(1), cancellationToken: TestCancellationToken);
 
         Assert.Empty(host.Services.GetRequiredService<MessagingStatus>().GetProcessors());
+        var leftNone = Assert.Single(Log.LogEntries, e => e.Message.Contains("RunHandlersWhere left none of the 2", StringComparison.Ordinal));
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Information, leftNone.LogLevel);
         var warnings = Log.LogEntries.Where(e => e.LogLevel == Microsoft.Extensions.Logging.LogLevel.Warning).Select(e => e.Message).ToList();
-        Assert.Contains(warnings, w => w.Contains("RunHandlersWhere left none of the 2", StringComparison.Ordinal));
         Assert.Contains(warnings, w => w.StartsWith($"{NameOf<PlaceOrder>()} was published with PublishAsync", StringComparison.Ordinal));
     }
 
@@ -310,6 +311,35 @@ public class MessagingRegistrationTests : TestWithLoggingBase
         Assert.Equal(["OrderPlaced 2"], _calls.Values);
         Assert.Contains("RunHandlersWhere", timeout.Message);
         await host.StopAsync(TestCancellationToken);
+    }
+
+    [Fact]
+    public async Task RunHandlersWhere_LeavingOutHandlersWhoseOptionsNeedAServiceThisProcessLacks_StartsWithoutCreatingThem()
+    {
+        // Arrange
+        int consumerOptions = 0;
+        HandlerOptions WorkerOnlyConsumer(IServiceProvider sp)
+        {
+            Interlocked.Increment(ref consumerOptions);
+            return sp.GetRequiredService<WorkerOnlySettings>().Consumer;
+        }
+
+        static SubscriptionOptions WorkerOnlySubscriber(IServiceProvider sp) => sp.GetRequiredService<WorkerOnlySettings>().Subscriber;
+
+        // Act
+        await using var web = await StartAsync(m => m
+            .AddConsumer<PlaceOrderHandler>(WorkerOnlyConsumer)
+            .AddSubscriber<OrderPlacedHandler>(WorkerOnlySubscriber)
+            .RunHandlersWhere((sp, _) => sp.GetService<WorkerOnlySettings>() is not null));
+        var worker = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync(m => m
+            .AddConsumer<PlaceOrderHandler>()
+            .AddSubscriber<OrderPlacedHandler>(WorkerOnlySubscriber)
+            .RunHandlersWhere((_, _) => true)));
+
+        // Assert
+        Assert.Equal(0, consumerOptions);
+        Assert.Empty(web.Services.GetRequiredService<MessagingStatus>().GetProcessors());
+        Assert.Contains(nameof(WorkerOnlySettings), worker.Message);
     }
 
     [Fact]
@@ -342,6 +372,7 @@ public class MessagingRegistrationTests : TestWithLoggingBase
     }
 
     public record PlaceOrder(int OrderId);
+    public sealed record WorkerOnlySettings(HandlerOptions Consumer, SubscriptionOptions Subscriber);
     public record OrderPlaced(int OrderId);
     public interface IOrderEvent;
     public record ShipOrder(int OrderId);

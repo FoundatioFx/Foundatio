@@ -52,6 +52,28 @@ public class BacklogMetricsTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task AddBacklogMetrics_WithHandlersRunHandlersWhereLeavesOut_ReportsTheirQueuesAndSubscriptions()
+    {
+        // Arrange
+        await using var transport = new InMemoryMessageTransport();
+        await using var host = await MessagingTestHost.StartAsync(transport, Log, "backlog", m => m
+            .MapMessage<BacklogWork>("backlog.left-out-work")
+            .MapMessage<BacklogEvent>("backlog.left-out-event")
+            .AddConsumer<BacklogWork>((_, _, _) => Task.CompletedTask)
+            .AddSubscriber<BacklogEvent>((_, _, _) => Task.CompletedTask)
+            .RunHandlersWhere((_, _) => false)
+            .AddBacklogMetrics(b => b.Interval = TimeSpan.FromMilliseconds(50)));
+
+        // Act
+        await host.Client.SendAsync(new BacklogWork(1), cancellationToken: TestCancellationToken);
+        await host.Client.SendAsync(new BacklogWork(2), cancellationToken: TestCancellationToken);
+
+        // Assert
+        var observed = await ObserveUntilAsync(o => o.Count("backlog.left-out-work", "queued") == 2 && o.Messages.Any(m => m.Destination == "backlog.left-out-event"));
+        Assert.Equal("subscription", observed.Messages.First(m => m.Destination == "backlog.left-out-event").Tags["foundatio.source.kind"]);
+    }
+
+    [Fact]
     public async Task AddBacklogMetrics_WithAnEmptySubscription_ReportsZeroCountsAndAge()
     {
         // Arrange

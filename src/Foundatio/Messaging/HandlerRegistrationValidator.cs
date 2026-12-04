@@ -15,7 +15,10 @@ internal static class HandlerRegistrationValidator
     /// delivery, set different delivery settings, or when <see cref="FoundatioMessagingBuilder.RunHandlersWhere"/> runs
     /// some of a source's handlers but not all of them.
     /// </summary>
-    public static void Validate(MessagingRuntime runtime, MessagingRegistrations registrations)
+    /// <param name="runtime">The runtime, with the handlers this process runs.</param>
+    /// <param name="registrations">The registrations.</param>
+    /// <param name="known">The registered handlers whose sources are known: all of them, but subscribers left out whose options factory failed.</param>
+    public static void Validate(MessagingRuntime runtime, MessagingRegistrations registrations, IReadOnlyList<MessageHandlerRegistration> known)
     {
         var handlers = runtime.Handlers;
         if (!runtime.CanNameSubscriptionsByDefault)
@@ -51,8 +54,8 @@ internal static class HandlerRegistrationValidator
             }
         }
 
-        if (handlers.Count != registrations.Handlers.Count)
-            ThrowIfASourceIsSplit(runtime, registrations.Handlers);
+        if (handlers.Count != known.Count)
+            ThrowIfASourceIsSplit(runtime, known);
     }
 
     /// <summary>

@@ -276,8 +276,8 @@ public sealed class FoundatioMessagingBuilder
     /// transport can tell. Off unless added.
     /// </summary>
     /// <remarks>
-    /// Counts the sources of this process's handlers and those <paramref name="configure"/> adds, such as queues this
-    /// process only sends to, every <see cref="BacklogMetricsOptions.Interval"/> while the host runs, with
+    /// Counts the sources of this process's handlers, those of the handlers <see cref="RunHandlersWhere"/> leaves out,
+    /// and those <paramref name="configure"/> adds, such as queues this process only sends to, every <see cref="BacklogMetricsOptions.Interval"/> while the host runs, with
     /// <see cref="IMessageAdmin.GetStatsAsync"/>; a gauge reports the latest counts. Every process that adds it reports
     /// the same counts of a shared source, so aggregate them with <c>max</c>, not <c>sum</c>. A source whose count
     /// fails is logged as a warning and reports nothing until its next count.
@@ -612,9 +612,11 @@ public sealed class FoundatioMessagingBuilder
     /// </para>
     /// <para>
     /// A handler left out still makes its message type known, so this process can send and publish it, and the
-    /// send/publish mix-up warning still knows how it is handled. Its options factory still runs, before the
-    /// predicates, which see the resulting <see cref="MessageHandlerInfo.Scope"/>. The host logs which handlers were
-    /// left out, and warns when none of the registered handlers run.
+    /// send/publish mix-up warning still knows how it is handled. A left-out consumer's options factory never runs. A
+    /// subscriber's runs before the predicates, which see the resulting <see cref="MessageHandlerInfo.Scope"/>; when it
+    /// throws and the predicates leave the subscriber out, the error is ignored and its subscription isn't checked for
+    /// a split. <see cref="AddBacklogMetrics"/> counts the queues and durable subscriptions of left-out handlers too. The
+    /// host logs at Information which handlers were left out.
     /// </para>
     /// </remarks>
     /// <example>

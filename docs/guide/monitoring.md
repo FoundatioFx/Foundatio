@@ -223,7 +223,7 @@ Handlers' and jobs' progress reports add `progress` events to their span.
 
 ## Scaling on the backlog
 
-`AddBacklogMetrics` publishes each source's counts as the gauges above, for dashboards, alerts and autoscalers. It counts the queues and durable subscriptions of the process's handlers, plus any you add, such as a queue the process only sends to, so a deployment scaled to zero is still measured by whichever process runs:
+`AddBacklogMetrics` publishes each source's counts as the gauges above, for dashboards, alerts and autoscalers. It counts the queues and durable subscriptions of the process's handlers, including those [`RunHandlersWhere`](./messaging#choosing-which-handlers-a-process-runs) leaves out of it, plus any you add, such as a queue of a type the process only sends and never registers a handler for, so a deployment scaled to zero is still measured by whichever process runs:
 
 ```csharp
 builder.Services.AddFoundatioMessaging(m => m

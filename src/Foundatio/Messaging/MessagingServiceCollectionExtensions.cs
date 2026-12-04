@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Foundatio;
@@ -86,14 +87,7 @@ public static class MessagingServiceCollectionExtensions
                 + "ForTopics chooses only the topics' transport; queues need one too.");
         var topicTransport = services.GetService<TopicTransportRegistration>()?.Transport;
 
-        // Left-out handlers' options are resolved too, so the predicates see each subscriber's scope and the validator
-        // sees each handler's source.
-        foreach (var handler in registrations.Handlers)
-            handler.Resolve(services, handler.Kind == MessageHandlerKind.Consumer ? FoundatioMessagingBuilder.ValidateConsumer : FoundatioMessagingBuilder.Validate, options.TestRetryDelay);
-
-        var handlers = registrations.HandlerFilters.Count == 0
-            ? registrations.Handlers.ToList()
-            : registrations.Handlers.Where(h => registrations.HandlerFilters.All(runs => runs(services, h.Info))).ToList();
+        var (handlers, unresolved) = SelectHandlers(services, registrations, options.TestRetryDelay);
         foreach (var handler in handlers)
             handler.UseMiddleware(registrations.Middleware);
 
@@ -125,7 +119,65 @@ public static class MessagingServiceCollectionExtensions
         foreach (var messageType in handlers.Select(h => h.MessageType).Distinct())
             runtime.RegisterDerivedTypes(messageType);
 
-        HandlerRegistrationValidator.Validate(runtime, registrations);
+        var known = unresolved.Count == 0 ? registrations.Handlers : registrations.Handlers.Where(h => !unresolved.Contains(h)).ToList();
+        HandlerRegistrationValidator.Validate(runtime, registrations, known);
+        runtime.LeftOutSources = known.Except(handlers)
+            .Where(h => h.Kind == MessageHandlerKind.Consumer || h.Scope == SubscriptionScope.Service && (h.SubscriptionName is not null || runtime.CanNameSubscriptionsByDefault))
+            .Select(runtime.GetSource)
+            .DistinctBy(s => s.ToString())
+            .ToList();
         return runtime;
+    }
+
+    /// <summary>
+    /// Resolves the handlers' options and applies <see cref="FoundatioMessagingBuilder.RunHandlersWhere"/>. A consumer's
+    /// options don't change what the predicates see or which queue it shares, so a left-out consumer's options factory
+    /// never runs. A subscriber's factory runs before the predicates, which see the scope it returns; when it throws and
+    /// the predicates leave the subscriber out (judged with the default scope), the failure is ignored, since a factory
+    /// may need a service only the processes that run the subscriber register, and the subscriber is returned in
+    /// <c>Unresolved</c>, whose sources can't be known.
+    /// </summary>
+    private static (List<MessageHandlerRegistration> Running, HashSet<MessageHandlerRegistration> Unresolved) SelectHandlers(IServiceProvider services, MessagingRegistrations registrations, TimeSpan? retryDelay)
+    {
+        static Func<HandlerOptions, HandlerOptions> ValidatorOf(MessageHandlerRegistration handler)
+            => handler.Kind == MessageHandlerKind.Consumer ? FoundatioMessagingBuilder.ValidateConsumer : FoundatioMessagingBuilder.Validate;
+
+        if (registrations.HandlerFilters.Count == 0)
+        {
+            foreach (var handler in registrations.Handlers)
+                handler.Resolve(services, ValidatorOf(handler), retryDelay);
+
+            return (registrations.Handlers.ToList(), []);
+        }
+
+        var failures = new Dictionary<MessageHandlerRegistration, Exception>();
+        foreach (var handler in registrations.Handlers.Where(h => h.Kind == MessageHandlerKind.Subscriber))
+        {
+            try
+            {
+                handler.Resolve(services, ValidatorOf(handler), retryDelay);
+            }
+            catch (Exception ex) when (handler.OptionsFactory is not null)
+            {
+                failures[handler] = ex;
+            }
+        }
+
+        var running = registrations.Handlers.Where(h => registrations.HandlerFilters.All(runs => runs(services, h.Info))).ToList();
+        foreach (var handler in running)
+        {
+            if (failures.TryGetValue(handler, out var failure))
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+            if (handler.Kind == MessageHandlerKind.Consumer)
+                handler.Resolve(services, ValidatorOf(handler), retryDelay);
+        }
+
+        if (failures.Count > 0 && services.GetService<ILoggerFactory>()?.CreateLogger(typeof(FoundatioMessagingBuilder)) is { } logger && logger.IsEnabled(LogLevel.Debug))
+        {
+            foreach (var (handler, failure) in failures)
+                logger.LogDebug(failure, "The options factory of {Handler}, which RunHandlersWhere leaves out of this process, failed, so its subscription is not checked here", handler.HandlerName);
+        }
+
+        return (running, failures.Keys.ToHashSet());
     }
 }

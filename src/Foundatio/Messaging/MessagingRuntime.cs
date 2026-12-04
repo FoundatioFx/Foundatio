@@ -49,6 +49,12 @@ internal sealed class MessagingRuntime : IAsyncDisposable, IDisposable
     /// </summary>
     public IMessageTransport TopicTransport { get; }
 
+    /// <summary>
+    /// The queues and durable subscriptions of registered handlers <see cref="FoundatioMessagingBuilder.RunHandlersWhere"/>
+    /// leaves out of this process, which <see cref="FoundatioMessagingBuilder.AddBacklogMetrics"/> counts too.
+    /// </summary>
+    public IReadOnlyList<MessageSource> LeftOutSources { get; set; } = [];
+
     /// <summary>The transport that carries <paramref name="source"/>: a dead-letter queue is on the transport of its source.</summary>
     public IMessageTransport GetTransport(MessageSource source) => (source.DeadLetterOf ?? source).Kind == MessageSourceKind.Queue ? QueueTransport : TopicTransport;
 

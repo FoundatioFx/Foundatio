@@ -23,7 +23,8 @@ public sealed class MessageHandlerInfo
     public MessageHandlerKind HandlerKind { get; }
 
     /// <summary>
-    /// A subscriber's scope, from its options (a factory's too, which runs before the predicates):
+    /// A subscriber's scope, from its options (a factory's too, which runs before the predicates; the default,
+    /// <see cref="SubscriptionScope.Service"/>, when that factory throws):
     /// <see cref="SubscriptionScope.Instance"/> for one that gets every copy in every process, such as a local cache
     /// invalidation, and <see cref="SubscriptionScope.Service"/> for one that shares a durable subscription. Null for a
     /// consumer.
