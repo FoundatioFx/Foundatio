@@ -242,6 +242,82 @@ public class DurableJobsTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task TypeOverloads_RegisterAndScheduleJobsFoundByReflection()
+    {
+        Type[] jobTypes = [typeof(TickJob), typeof(ResizeImageJob)];
+        await using var host = await StartAsync(j =>
+        {
+            foreach (var jobType in jobTypes)
+                j.AddJob(jobType);
+
+            j.AddCronJob(typeof(LegacyJob<LegacyCleanupJob>), "*/5 * * * *", new CronJobOptions { JobTypeOptions = new JobTypeOptions { RetryPolicy = RetryPolicy.None } });
+        });
+
+        await host.CreateScheduler().RunDueAsync(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), TestCancellationToken);
+        var tick = await host.Jobs.EnqueueAsync<TickJob>(cancellationToken: TestCancellationToken);
+        var resize = await host.Jobs.EnqueueAsync(new ResizeImage("cat.png", 64), cancellationToken: TestCancellationToken);
+
+        Assert.Equal(JobState.Succeeded, (await tick.WaitForCompletionAsync(TimeSpan.FromSeconds(10), TestCancellationToken)).State);
+        Assert.Equal(JobState.Succeeded, (await resize.WaitForCompletionAsync(TimeSpan.FromSeconds(10), TestCancellationToken)).State);
+        await WaitForAsync(async () => (await host.Jobs.GetAsync("cron:legacy-cleanup:20260101T000000Z", TestCancellationToken))?.State == JobState.Succeeded);
+    }
+
+    [Fact]
+    public void TypeOverloads_RejectTypesTheGenericOnesWouldNotCompileFor()
+    {
+        var services = new ServiceCollection();
+
+        Assert.Throws<ArgumentNullException>(() => services.AddFoundatioJobs(j => j.AddJob((Type)null!)));
+        Assert.Throws<ArgumentException>(() => services.AddFoundatioJobs(j => j.AddJob(typeof(ResizeImage))));
+        var legacy = Assert.Throws<ArgumentException>(() => services.AddFoundatioJobs(j => j.AddCronJob(typeof(LegacyCleanupJob), "* * * * *")));
+        var arguments = Assert.Throws<ArgumentException>(() => services.AddFoundatioJobs(j => j.AddCronJob(typeof(ResizeImageJob), "* * * * *")));
+        Assert.Throws<ArgumentException>(() => services.AddFoundatioJobs(j => j.AddJob(typeof(GenericJob<>))));
+
+        Assert.Contains("LegacyJob<LegacyCleanupJob>", legacy.Message);
+        Assert.Contains("IJobHandler", arguments.Message);
+    }
+
+    [Fact]
+    public void JobNamesOf_AType_GivesTheSameNameAsTheGenericOverload()
+    {
+        Assert.Equal(JobNames.Of<TickJob>(), JobNames.Of(typeof(TickJob)));
+        Assert.Equal(JobNames.Of<ResizeImageJob>(), JobNames.Of(typeof(ResizeImageJob)));
+        Assert.Equal(JobNames.Of<ResizeImage>(), JobNames.Of(typeof(ResizeImage)));
+        Assert.Equal("legacy-cleanup", JobNames.Of(typeof(LegacyJob<LegacyCleanupJob>)));
+        Assert.Equal("legacy-cleanup", JobNames.Of(typeof(LegacyCleanupJob)));
+        Assert.Throws<ArgumentNullException>(() => JobNames.Of(null!));
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_ByJobName_RunsTheArgumentFreeJobInWhicheverProcessRunsIt()
+    {
+        await using var producer = await StartAsync(_ => { });
+        await using var worker = await StartAsync(j => j.AddJob<TickJob>().AddLegacyJob<LegacyCleanupJob>());
+
+        var tick = await producer.Jobs.EnqueueAsync("tick", new EnqueueOptions { CorrelationId = "run-now" }, TestCancellationToken);
+        var legacy = await worker.Jobs.EnqueueAsync(JobNames.Of(typeof(LegacyCleanupJob)), cancellationToken: TestCancellationToken);
+
+        var job = await tick.WaitForCompletionAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+        Assert.Equal(JobState.Succeeded, job.State);
+        Assert.Equal("tick", job.Name);
+        Assert.Equal("run-now", Assert.Single(_probe.Contexts).CorrelationId);
+        Assert.Equal("cleaned up", (await legacy.WaitForCompletionAsync(TimeSpan.FromSeconds(10), TestCancellationToken)).Message);
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_ByTheNameOfAJobThatTakesArguments_ThrowsWhereTheJobIsRegistered()
+    {
+        await using var host = await StartAsync(j => j.AddJob<ResizeImageJob>());
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => host.Jobs.EnqueueAsync(JobNames.Of<ResizeImage>(), cancellationToken: TestCancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => host.Jobs.EnqueueAsync("not valid!", cancellationToken: TestCancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => host.Jobs.EnqueueAsync(" ", cancellationToken: TestCancellationToken));
+
+        Assert.Contains("takes ResizeImage arguments", error.Message);
+        Assert.Equal(0, await host.Jobs.CountAsync(cancellationToken: TestCancellationToken));
+    }
+
+    [Fact]
     public async Task EnqueueAsync_WithAJobInsteadOfArguments_ThrowsNamingTheCallToMake()
     {
         await using var host = await StartAsync(_ => { });
@@ -2117,5 +2193,10 @@ public class DurableJobsTests : TestWithLoggingBase
     public sealed class LegacyCleanupJob(ILoggerFactory loggerFactory) : JobBase(loggerFactory)
     {
         protected override Task<JobResult> RunInternalAsync(JobContext context) => Task.FromResult(JobResult.SuccessWithMessage("cleaned up"));
+    }
+
+    public sealed class GenericJob<T> : IJobHandler
+    {
+        public Task HandleAsync(IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }

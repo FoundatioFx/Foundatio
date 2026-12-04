@@ -412,6 +412,19 @@ A subscriber ignores types on its topic that it has no handler for. A handler fo
 - **Derived types this service can't load,** defined only in the publisher, arrive as the most derived concrete base type the handler accepts, without the fields that type lacks.
 - **When every base type the handler accepts is abstract or an interface,** there is nothing to deserialize such a message as. On a topic the handler misses it, and Foundatio logs a warning once per type; on a queue it is retried, then dead-lettered. Move the type into the base type's assembly, or map a concrete type to its name with `MapMessage<T>("name")`.
 
+## Registering handlers found by reflection
+
+`AddConsumer`, `AddSubscriber` and `MapMessage` each have a `Type` overload, for handlers and message types an app finds by scanning its assemblies:
+
+```csharp
+foreach (var handler in catalog.Consumers)
+    m.AddConsumer(handler, new HandlerOptions { MaxConcurrency = 4 });
+foreach (var handler in catalog.Subscribers)
+    m.AddSubscriber(handler);
+```
+
+They take the same options and throw the same errors as the generic ones, and also reject a type that isn't a closed class.
+
 ## Testing
 
 Unit test a handler with `TestMessageContext`. It records the outcome the handler chose and the progress it reported:

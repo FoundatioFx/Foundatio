@@ -116,7 +116,11 @@ await jobs.EnqueueAsync(new GenerateReport("csv", 7), new EnqueueOptions
 
 var handle = await jobs.EnqueueAsync<CleanupJob>();   // a job without arguments
 JobDetails done = await handle.WaitForCompletionAsync(TimeSpan.FromMinutes(1));
+
+await jobs.EnqueueAsync("MyApp.Jobs.CleanupJob");       // the same, by its job name
 ```
+
+Enqueuing by name suits an admin "run now" endpoint that has only the name from `JobDetails.Name` or `JobNames.Of(type)`, and works from a process that doesn't reference the job class. It is for jobs without arguments: in a process that registers the job, naming one that takes arguments throws.
 
 `GetAsync`, `QueryAsync` and `WaitForCompletionAsync` return `JobDetails`: the job's state, attempt, progress, message, error, timestamps, correlation id and headers. It leaves out the claim token that fences workers and the serialized arguments, so it is safe to return from an API. `GetArguments<TArgs>()` reads the arguments back; it returns null for a job without arguments and for a succeeded job, whose arguments are dropped (see [Retention and memory](#retention-and-memory)).
 
@@ -207,6 +211,8 @@ j.AddCronJob<StackEventCountJob>("*/5 * * * * *", new CronJobOptions   // every 
 ```
 
 A job that runs every few seconds, like a hosted interval job, can be a CRON job with six fields. Each occurrence is a stored job, so set `RetainSucceededFor` on the schedule: zero keeps each occurrence's job only until the occurrence after next is due plus a minute, which every-5-seconds works out to about 14 jobs at a time instead of 17,280 a day under the default one-day retention. Each occurrence costs a read of the previous one and a create from each instance's scheduler, and a claim and a completion from the worker that runs it, on top of an idle worker polling the store about once a second.
+
+For job classes found by reflection, `AddJob(type)`, `AddCronJob(type, expression)` and `JobNames.Of(type)` do what their generic versions do; schedule a legacy job as `typeof(LegacyJob<>).MakeGenericType(type)`.
 
 `AddCronJob<TJob>` also registers the job, with `CronJobOptions.JobTypeOptions` if you set them. A schedule of arguments, `AddCronJob(expression, arguments)`, doesn't register the job that takes them, so register it with `AddJob` in the process that runs it, and set its options there; setting `JobTypeOptions` on such a schedule throws. A process that runs jobs logs a warning at startup for a schedule whose job it doesn't run, and when it enqueues one (once per job name), since that is usually a forgotten `AddJob`.
 

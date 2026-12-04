@@ -23,6 +23,7 @@ internal sealed class JobClient : IJobClient, IDisposable
     // Job names of argument types already checked not to be jobs, and of job types, so an enqueue does not reflect over the type again.
     private readonly ConcurrentDictionary<Type, EnqueuedJobName> _argumentNames = new();
     private readonly ConcurrentDictionary<Type, EnqueuedJobName> _jobNames = new();
+    private readonly ConcurrentDictionary<string, EnqueuedJobName> _namedJobs = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _reportedNotRunHere = new(StringComparer.Ordinal);
     private readonly UnrunJobWatch? _unrunJobs;
     private readonly ILogger _logger;
@@ -65,14 +66,32 @@ internal sealed class JobClient : IJobClient, IDisposable
         return CreateAsync(name.Name, ReadOnlyMemory<byte>.Empty, options, cancellationToken, enqueuedName: name);
     }
 
-    private EnqueuedJobName AddName(ConcurrentDictionary<Type, EnqueuedJobName> names, Type type)
+    public Task<JobHandle> EnqueueAsync(string jobName, EnqueueOptions? options = null, CancellationToken cancellationToken = default)
     {
-        string jobName = JobNaming.GetName(type);
+        if (!_namedJobs.TryGetValue(jobName ?? throw new ArgumentNullException(nameof(jobName)), out var name))
+        {
+            Messaging.MessageTypeRegistry.ValidateName(jobName, nameof(jobName));
+            if (_runtime.Jobs.TryGetValue(jobName, out var registration) && registration.ArgumentsType is { } argumentsType)
+            {
+                throw new ArgumentException($"Job {jobName} takes {argumentsType.Name} arguments, so it can't be enqueued by name. "
+                    + "Enqueue its arguments with EnqueueAsync(arguments) instead.", nameof(jobName));
+            }
+
+            name = AddName(_namedJobs, jobName, jobName);
+        }
+
+        return CreateAsync(name.Name, ReadOnlyMemory<byte>.Empty, options, cancellationToken, enqueuedName: name);
+    }
+
+    private EnqueuedJobName AddName(ConcurrentDictionary<Type, EnqueuedJobName> names, Type type) => AddName(names, type, JobNaming.GetName(type));
+
+    private EnqueuedJobName AddName<TKey>(ConcurrentDictionary<TKey, EnqueuedJobName> names, TKey key, string jobName) where TKey : notnull
+    {
         WarnIfNotRunHere(jobName);
 
         // Past the cache's limit a name is not followed, since each enqueue would create a new one to follow.
         var name = new EnqueuedJobName(jobName, runsHere: _runtime.Jobs.ContainsKey(jobName) || names.Count >= MaxCachedTypes);
-        return names.Count < MaxCachedTypes ? names.GetOrAdd(type, name) : name;
+        return names.Count < MaxCachedTypes ? names.GetOrAdd(key, name) : name;
     }
 
     /// <summary>

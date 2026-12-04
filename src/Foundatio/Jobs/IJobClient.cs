@@ -19,6 +19,17 @@ public interface IJobClient
     /// </summary>
     Task<JobHandle> EnqueueAsync<TJob>(EnqueueOptions? options = null, CancellationToken cancellationToken = default) where TJob : class, IJobHandler;
 
+    /// <summary>
+    /// Enqueues the job named <paramref name="jobName"/>, which takes no arguments, for example to run a CRON job now
+    /// from an admin endpoint that has only its name. The name is the one <see cref="JobNames.Of(System.Type)"/> gives,
+    /// and <see cref="JobDetails.Name"/> shows. The process that runs the job doesn't have to be this one.
+    /// </summary>
+    /// <exception cref="System.ArgumentException">
+    /// <paramref name="jobName"/> is not a valid name, or names a job registered in this process that takes arguments:
+    /// enqueue those with <see cref="EnqueueAsync{TArgs}(TArgs, EnqueueOptions?, CancellationToken)"/>.
+    /// </exception>
+    Task<JobHandle> EnqueueAsync(string jobName, EnqueueOptions? options = null, CancellationToken cancellationToken = default);
+
     /// <summary>Returns the job, or null when it does not exist or its retention has run out.</summary>
     Task<JobDetails?> GetAsync(string jobId, CancellationToken cancellationToken = default);
 

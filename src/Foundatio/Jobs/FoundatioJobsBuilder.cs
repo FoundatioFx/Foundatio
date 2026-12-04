@@ -79,12 +79,23 @@ public sealed class FoundatioJobsBuilder
     /// such as the one <see cref="AddCronJob{TJob}(string, CronJobOptions?)"/> adds, but two different sets of options
     /// for one job throw.
     /// </remarks>
-    public FoundatioJobsBuilder AddJob<TJob>(JobTypeOptions? options = null) where TJob : class
+    public FoundatioJobsBuilder AddJob<TJob>(JobTypeOptions? options = null) where TJob : class => AddJob(typeof(TJob), options);
+
+    /// <summary>
+    /// Like <see cref="AddJob{TJob}(JobTypeOptions?)"/>, for a job type found at runtime, for example by scanning
+    /// assemblies. Register a legacy <see cref="IJob"/> as <c>typeof(LegacyJob&lt;&gt;).MakeGenericType(jobType)</c>.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="jobType"/> is null.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="jobType"/> is not a concrete, closed class that implements <see cref="IJobHandler{TArgs}"/> or <see cref="IJobHandler"/>.
+    /// </exception>
+    public FoundatioJobsBuilder AddJob(Type jobType, JobTypeOptions? options = null)
     {
+        ValidateJobType(jobType);
         bool hasOptions = options is not null;
         options ??= new JobTypeOptions();
         options.Validate();
-        return AddJob(typeof(TJob), JobRegistration.For(typeof(TJob), options, hasOptions));
+        return AddRegistrations(jobType, JobRegistration.For(jobType, options, hasOptions));
     }
 
     /// <summary>
@@ -96,13 +107,27 @@ public sealed class FoundatioJobsBuilder
     /// j.AddJob&lt;GenerateReportJob&gt;(sp => new JobTypeOptions { MaxConcurrency = sp.GetRequiredService&lt;IOptions&lt;ReportSettings&gt;&gt;().Value.Workers });
     /// </code>
     /// </example>
-    public FoundatioJobsBuilder AddJob<TJob>(Func<IServiceProvider, JobTypeOptions> options) where TJob : class
+    public FoundatioJobsBuilder AddJob<TJob>(Func<IServiceProvider, JobTypeOptions> options) where TJob : class => AddJob(typeof(TJob), options);
+
+    /// <summary>
+    /// Like <see cref="AddJob{TJob}(Func{IServiceProvider, JobTypeOptions})"/>, for a job type found at runtime; see
+    /// <see cref="AddJob(Type, JobTypeOptions?)"/>.
+    /// </summary>
+    public FoundatioJobsBuilder AddJob(Type jobType, Func<IServiceProvider, JobTypeOptions> options)
     {
+        ValidateJobType(jobType);
         ArgumentNullException.ThrowIfNull(options);
-        return AddJob(typeof(TJob), JobRegistration.For(typeof(TJob), new JobTypeOptions(), hasOptions: true, options));
+        return AddRegistrations(jobType, JobRegistration.For(jobType, new JobTypeOptions(), hasOptions: true, options));
     }
 
-    private FoundatioJobsBuilder AddJob(Type jobType, IReadOnlyList<JobRegistration> registrations)
+    private static void ValidateJobType(Type jobType)
+    {
+        ArgumentNullException.ThrowIfNull(jobType);
+        if (!jobType.IsClass || jobType.ContainsGenericParameters)
+            throw new ArgumentException($"{jobType.FullName ?? jobType.Name} must be a class with no open generic parameters.", nameof(jobType));
+    }
+
+    private FoundatioJobsBuilder AddRegistrations(Type jobType, IReadOnlyList<JobRegistration> registrations)
     {
         foreach (var registration in registrations)
         {
@@ -150,10 +175,28 @@ public sealed class FoundatioJobsBuilder
     /// <param name="cronExpression">Five fields (minute precision) or six (seconds first), for example <c>"0 * * * *"</c> for hourly.</param>
     /// <param name="options">The schedule's time zone, name, overlap, misfire behavior and retention.</param>
     public FoundatioJobsBuilder AddCronJob<TJob>(string cronExpression, CronJobOptions? options = null) where TJob : class, IJobHandler
+        => AddCronJob(typeof(TJob), cronExpression, options);
+
+    /// <summary>
+    /// Like <see cref="AddCronJob{TJob}(string, CronJobOptions?)"/>, for a job type found at runtime, for example by
+    /// scanning assemblies. Schedule a legacy <see cref="IJob"/> as <c>typeof(LegacyJob&lt;&gt;).MakeGenericType(jobType)</c>.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="jobType"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="jobType"/> is not a concrete, closed class that implements <see cref="IJobHandler"/>.</exception>
+    public FoundatioJobsBuilder AddCronJob(Type jobType, string cronExpression, CronJobOptions? options = null)
     {
+        ValidateJobType(jobType);
+        if (!typeof(IJobHandler).IsAssignableFrom(jobType))
+        {
+            throw new ArgumentException(typeof(IJob).IsAssignableFrom(jobType)
+                ? $"{jobType.Name} is a legacy IJob. Schedule it as AddCronJob<LegacyJob<{jobType.Name}>>(...), or with typeof(LegacyJob<>).MakeGenericType(jobType)."
+                : $"{jobType.FullName} does not implement IJobHandler, so a schedule has no arguments to run it with. Schedule its arguments with AddCronJob(cronExpression, arguments).",
+                nameof(jobType));
+        }
+
         options ??= new CronJobOptions();
-        AddJob<TJob>(options.JobTypeOptions);
-        return AddSchedule(JobNaming.GetName(typeof(TJob)), cronExpression, null, options);
+        AddJob(jobType, options.JobTypeOptions);
+        return AddSchedule(JobNaming.GetName(jobType), cronExpression, null, options);
     }
 
     /// <summary>

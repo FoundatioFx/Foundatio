@@ -243,10 +243,20 @@ public sealed class FoundatioMessagingBuilder
 
     /// <summary>Gives <typeparamref name="T"/> a stable wire name, and optionally its queue and topic. Same as <see cref="MessageAttribute"/>.</summary>
     public FoundatioMessagingBuilder MapMessage<T>(string name, string? queue = null, string? topic = null) where T : class
+        => MapMessage(typeof(T), name, queue, topic);
+
+    /// <summary>Like <see cref="MapMessage{T}"/>, for a message type found at runtime, for example by scanning assemblies.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="messageType"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="messageType"/> is not a closed class type, or a name is not valid.</exception>
+    public FoundatioMessagingBuilder MapMessage(Type messageType, string name, string? queue = null, string? topic = null)
     {
         ThrowIfForTopics();
+        ArgumentNullException.ThrowIfNull(messageType);
+        if (!messageType.IsClass || messageType.ContainsGenericParameters)
+            throw new ArgumentException($"{messageType.FullName ?? messageType.Name} must be a class with no open generic parameters.", nameof(messageType));
+
         MessageTypeRegistry.ValidateName(name, nameof(name));
-        _registrations.Maps.Add((typeof(T), name, queue, topic));
+        _registrations.Maps.Add((messageType, name, queue, topic));
         return this;
     }
 
@@ -259,9 +269,21 @@ public sealed class FoundatioMessagingBuilder
     /// <see cref="HandlerOptions"/>, or the host fails to start.
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="options"/> is a <see cref="SubscriptionOptions"/> that sets a Name or Scope, which consumers do not have.</exception>
-    public FoundatioMessagingBuilder AddConsumer<THandler>(HandlerOptions? options = null) where THandler : class
+    public FoundatioMessagingBuilder AddConsumer<THandler>(HandlerOptions? options = null) where THandler : class => AddConsumer(typeof(THandler), options);
+
+    /// <summary>
+    /// Like <see cref="AddConsumer{THandler}(HandlerOptions?)"/>, for a handler class found at runtime, for example by
+    /// scanning assemblies.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="handlerType"/> is null.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="handlerType"/> is not a concrete, closed class that implements <see cref="IMessageHandler{T}"/>, or
+    /// <paramref name="options"/> is a <see cref="SubscriptionOptions"/> that sets a Name or Scope.
+    /// </exception>
+    public FoundatioMessagingBuilder AddConsumer(Type handlerType, HandlerOptions? options = null)
     {
-        return AddHandlers(MessageHandlerRegistration.ForHandlerType(typeof(THandler), MessageHandlerKind.Consumer, ValidateConsumer(options)).ToList(), typeof(THandler));
+        ValidateHandlerType(handlerType);
+        return AddHandlers(MessageHandlerRegistration.ForHandlerType(handlerType, MessageHandlerKind.Consumer, ValidateConsumer(options)).ToList(), handlerType);
     }
 
     /// <summary>
@@ -273,10 +295,17 @@ public sealed class FoundatioMessagingBuilder
     /// m.AddConsumer&lt;SendReceiptHandler&gt;(sp => new HandlerOptions { RetryPolicy = sp.GetRequiredService&lt;IOptions&lt;AppOptions&gt;&gt;().Value.ReceiptRetries });
     /// </code>
     /// </example>
-    public FoundatioMessagingBuilder AddConsumer<THandler>(Func<IServiceProvider, HandlerOptions> options) where THandler : class
+    public FoundatioMessagingBuilder AddConsumer<THandler>(Func<IServiceProvider, HandlerOptions> options) where THandler : class => AddConsumer(typeof(THandler), options);
+
+    /// <summary>
+    /// Like <see cref="AddConsumer{THandler}(Func{IServiceProvider, HandlerOptions})"/>, for a handler class found at
+    /// runtime; see <see cref="AddConsumer(Type, HandlerOptions?)"/>.
+    /// </summary>
+    public FoundatioMessagingBuilder AddConsumer(Type handlerType, Func<IServiceProvider, HandlerOptions> options)
     {
+        ValidateHandlerType(handlerType);
         ArgumentNullException.ThrowIfNull(options);
-        return AddHandlers(MessageHandlerRegistration.ForHandlerType(typeof(THandler), MessageHandlerKind.Consumer, new HandlerOptions(), options).ToList(), typeof(THandler));
+        return AddHandlers(MessageHandlerRegistration.ForHandlerType(handlerType, MessageHandlerKind.Consumer, new HandlerOptions(), options).ToList(), handlerType);
     }
 
     /// <summary>
@@ -309,19 +338,35 @@ public sealed class FoundatioMessagingBuilder
     /// and <see cref="HandlerOptions.MaxConcurrency"/>, or the host fails to start. Give a subscriber its own
     /// <see cref="SubscriptionOptions.Name"/> to isolate it.
     /// </remarks>
-    public FoundatioMessagingBuilder AddSubscriber<THandler>(SubscriptionOptions? options = null) where THandler : class
+    public FoundatioMessagingBuilder AddSubscriber<THandler>(SubscriptionOptions? options = null) where THandler : class => AddSubscriber(typeof(THandler), options);
+
+    /// <summary>
+    /// Like <see cref="AddSubscriber{THandler}(SubscriptionOptions?)"/>, for a handler class found at runtime, for example
+    /// by scanning assemblies.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="handlerType"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="handlerType"/> is not a concrete, closed class that implements <see cref="IMessageHandler{T}"/>.</exception>
+    public FoundatioMessagingBuilder AddSubscriber(Type handlerType, SubscriptionOptions? options = null)
     {
-        return AddHandlers(MessageHandlerRegistration.ForHandlerType(typeof(THandler), MessageHandlerKind.Subscriber, Validate(options ?? new SubscriptionOptions())).ToList(), typeof(THandler));
+        ValidateHandlerType(handlerType);
+        return AddHandlers(MessageHandlerRegistration.ForHandlerType(handlerType, MessageHandlerKind.Subscriber, Validate(options ?? new SubscriptionOptions())).ToList(), handlerType);
     }
 
     /// <summary>
     /// Like <see cref="AddSubscriber{THandler}(SubscriptionOptions?)"/>, with options created from the app's services
     /// when the host starts, for example from configuration bound with <c>IOptions&lt;T&gt;</c>.
     /// </summary>
-    public FoundatioMessagingBuilder AddSubscriber<THandler>(Func<IServiceProvider, SubscriptionOptions> options) where THandler : class
+    public FoundatioMessagingBuilder AddSubscriber<THandler>(Func<IServiceProvider, SubscriptionOptions> options) where THandler : class => AddSubscriber(typeof(THandler), options);
+
+    /// <summary>
+    /// Like <see cref="AddSubscriber{THandler}(Func{IServiceProvider, SubscriptionOptions})"/>, for a handler class found
+    /// at runtime; see <see cref="AddSubscriber(Type, SubscriptionOptions?)"/>.
+    /// </summary>
+    public FoundatioMessagingBuilder AddSubscriber(Type handlerType, Func<IServiceProvider, SubscriptionOptions> options)
     {
+        ValidateHandlerType(handlerType);
         ArgumentNullException.ThrowIfNull(options);
-        return AddHandlers(MessageHandlerRegistration.ForHandlerType(typeof(THandler), MessageHandlerKind.Subscriber, new SubscriptionOptions(), options).ToList(), typeof(THandler));
+        return AddHandlers(MessageHandlerRegistration.ForHandlerType(handlerType, MessageHandlerKind.Subscriber, new SubscriptionOptions(), options).ToList(), handlerType);
     }
 
     /// <summary>
@@ -361,6 +406,13 @@ public sealed class FoundatioMessagingBuilder
         }
 
         return this;
+    }
+
+    private static void ValidateHandlerType(Type handlerType)
+    {
+        ArgumentNullException.ThrowIfNull(handlerType);
+        if (!handlerType.IsClass || handlerType.ContainsGenericParameters)
+            throw new ArgumentException($"{handlerType.FullName ?? handlerType.Name} must be a class with no open generic parameters.", nameof(handlerType));
     }
 
     private void ThrowIfForTopics()

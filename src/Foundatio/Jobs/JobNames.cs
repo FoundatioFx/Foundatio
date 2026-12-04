@@ -17,9 +17,18 @@ public static class JobNames
     /// The type's <see cref="JobAttribute.Name"/> is not a valid name, or the type handles several arguments types, each
     /// a job of its own: pass the arguments type.
     /// </exception>
-    public static string Of<TJob>() where TJob : class
+    public static string Of<TJob>() where TJob : class => Of(typeof(TJob));
+
+    /// <summary>
+    /// The job name of <paramref name="jobType"/>, for a type found at runtime; see <see cref="Of{TJob}"/>. A legacy
+    /// <see cref="IJob"/> gives the same name as the <see cref="LegacyJob{TJob}"/> that runs it.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="jobType"/> is null.</exception>
+    /// <exception cref="ArgumentException">See <see cref="Of{TJob}"/>.</exception>
+    public static string Of(Type jobType)
     {
-        var type = typeof(TJob);
+        ArgumentNullException.ThrowIfNull(jobType);
+        var type = jobType;
         if (typeof(IJobHandler).IsAssignableFrom(type))
             return JobNaming.GetName(type);
 
@@ -29,7 +38,7 @@ public static class JobNames
             0 => JobNaming.GetName(type),
             1 => JobNaming.GetName(argumentsTypes[0]),
             _ => throw new ArgumentException($"{type.Name} handles {String.Join(" and ", argumentsTypes.Select(t => t.Name))}, each a job named after its arguments type. "
-                + $"Pass the arguments type, for example JobNames.Of<{argumentsTypes[0].Name}>().", nameof(TJob))
+                + $"Pass the arguments type, for example JobNames.Of<{argumentsTypes[0].Name}>().", nameof(jobType))
         };
     }
 }
