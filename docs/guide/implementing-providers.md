@@ -169,7 +169,7 @@ Prove it with `OutboxTestsBase`: implement `AddOutbox`, `BeginAsync` (a unit of 
 
 Give apps a `Use*` extension on `FoundatioMessagingBuilder` or `FoundatioJobsBuilder` that calls `UseTransport(factory)` or `UseStore(factory)`, so the service provider creates and disposes your transport or store. In the factory:
 
-- Fill a logger factory left unset from the service provider. Fill a clock left unset from `IOptions<MessagingOptions>` (`TimeProvider`) for a transport, or `IOptions<JobWorkerOptions>` for a store, then the registered `TimeProvider`: apps and the test harness set those to keep Foundatio on one clock while tests move the app's.
+- Fill a logger factory left unset from the service provider (`sp.GetService<ILoggerFactory>()`). Fill a clock left unset with `MessagingOptions.ResolveTimeProvider(sp)` for a transport, or `JobWorkerOptions.ResolveTimeProvider(sp)` for a store that keeps time in the process: they return the clock messaging or jobs run on, which apps and the test harness set to keep Foundatio on one clock while tests move the app's.
 - Use a client the app registered (a connection, an SDK client) when the options don't say how to connect, and leave it open on dispose; dispose only what you created.
 - Offer a `Use*(connectionString)` overload for the common case.
 - Only call `UseTransport(factory)` or `UseStore(factory)` and register services on `Services`. Apps call a transport's `Use*` inside `ForTopics(t => t.UseYours())` too, where every other builder call (`Configure`, `MapMessage`, handlers) throws; take settings as options of your transport instead.

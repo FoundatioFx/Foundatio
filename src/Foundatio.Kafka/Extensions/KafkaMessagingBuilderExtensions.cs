@@ -2,7 +2,6 @@ using System;
 using Foundatio.Messaging;
 using Foundatio.Messaging.Transport;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
@@ -58,7 +57,7 @@ public static class KafkaMessagingBuilderExtensions
         return new KafkaMessageTransport(options with
         {
             LoggerFactory = options.LoggerFactory ?? services.GetService<ILoggerFactory>(),
-            TimeProvider = options.TimeProvider ?? services.GetService<IOptions<MessagingOptions>>()?.Value.TimeProvider ?? services.GetService<TimeProvider>()
+            TimeProvider = options.TimeProvider ?? MessagingOptions.ResolveTimeProvider(services)
         });
     }
 }

@@ -50,9 +50,23 @@ public sealed class MessagingOptions
     /// <summary>Set by the test harness: replaces the delay of every retry policy, the handlers' own included.</summary>
     internal TimeSpan? TestRetryDelay { get; set; }
 
-    /// <summary>The clock messaging uses in <paramref name="services"/>: <see cref="TimeProvider"/>, the registered one, or the system clock.</summary>
-    internal static TimeProvider ResolveTimeProvider(IServiceProvider services)
+    /// <summary>
+    /// The clock messaging uses in <paramref name="services"/>: <see cref="TimeProvider"/>, the registered one, or the
+    /// system clock. A transport's <c>Use…</c> helper passes it to the transport it creates, unless the transport's own
+    /// options set a clock, so leases and delivery times are measured on the clock the rest of messaging runs on.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// builder.UseTransport(sp => new MyTransport(options with
+    /// {
+    ///     TimeProvider = options.TimeProvider ?? MessagingOptions.ResolveTimeProvider(sp),
+    ///     LoggerFactory = options.LoggerFactory ?? sp.GetService&lt;ILoggerFactory&gt;()
+    /// }));
+    /// </code>
+    /// </example>
+    public static TimeProvider ResolveTimeProvider(IServiceProvider services)
     {
+        ArgumentNullException.ThrowIfNull(services);
         return services.GetService<IOptions<MessagingOptions>>()?.Value.TimeProvider ?? services.GetService<TimeProvider>() ?? System.TimeProvider.System;
     }
 

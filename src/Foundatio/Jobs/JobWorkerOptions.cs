@@ -55,9 +55,13 @@ public sealed class JobWorkerOptions
     /// <summary>Set by the test harness: replaces the delay of every retry policy, the job types' own included.</summary>
     internal TimeSpan? TestRetryDelay { get; set; }
 
-    /// <summary>The clock jobs use in <paramref name="services"/>: <see cref="TimeProvider"/>, the registered one, or the system clock.</summary>
-    internal static TimeProvider ResolveTimeProvider(IServiceProvider services)
+    /// <summary>
+    /// The clock jobs use in <paramref name="services"/>: <see cref="TimeProvider"/>, the registered one, or the system
+    /// clock. A store's <c>Use…</c> helper passes it to a store that keeps time in the process, as the in-memory one does.
+    /// </summary>
+    public static TimeProvider ResolveTimeProvider(IServiceProvider services)
     {
+        ArgumentNullException.ThrowIfNull(services);
         return services.GetService<IOptions<JobWorkerOptions>>()?.Value.TimeProvider ?? services.GetService<TimeProvider>() ?? System.TimeProvider.System;
     }
 
