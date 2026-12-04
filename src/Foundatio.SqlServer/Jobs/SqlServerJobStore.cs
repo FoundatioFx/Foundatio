@@ -413,9 +413,9 @@ public sealed class SqlServerJobStore : IJobStore
         string jobs = $"{SqlServerDatabase.Quote(schema)}.[jobs]";
         string keys = $"{SqlServerDatabase.Quote(schema)}.[job_keys]";
         const string Ordinal = SqlServerDatabase.Ordinal;
+        string Index(string index, string createIndex) => SqlServerDatabase.CreateIndexStatement(schema, "jobs", index, createIndex);
         return SqlServerDatabase.CreateSchemaStatement(schema) + $"""
             IF OBJECT_ID(N'{schema}.jobs', N'U') IS NULL
-            BEGIN
                 CREATE TABLE {jobs} (
                     id nvarchar({MaxIdLength}) {Ordinal} NOT NULL,
                     name nvarchar({MaxNameLength}) {Ordinal} NOT NULL,
@@ -448,25 +448,22 @@ public sealed class SqlServerJobStore : IJobStore
                     seq bigint IDENTITY(1, 1) NOT NULL,
                     CONSTRAINT [PK_jobs] PRIMARY KEY CLUSTERED (id)
                 );
-                CREATE INDEX [IX_jobs_due] ON {jobs} (name, due_at, seq) INCLUDE (concurrency_key, state) WHERE due_at IS NOT NULL;
-                CREATE INDEX [IX_jobs_key_due] ON {jobs} (name, concurrency_key, due_at, seq) INCLUDE (state) WHERE due_at IS NOT NULL AND concurrency_key IS NOT NULL;
-                CREATE INDEX [IX_jobs_waiting] ON {jobs} (name, concurrency_key, available_at, seq) WHERE waiting = 1;
-                CREATE UNIQUE INDEX [UX_jobs_deduplication] ON {jobs} (name, deduplication_key) WHERE deduplication_active = 1;
-                CREATE INDEX [IX_jobs_created] ON {jobs} (created_at DESC, id DESC) INCLUDE (expires_at);
-                CREATE INDEX [IX_jobs_name_created] ON {jobs} (name, created_at DESC, id DESC) INCLUDE (expires_at);
-                CREATE INDEX [IX_jobs_state_created] ON {jobs} (state, created_at DESC, id DESC) INCLUDE (expires_at);
-                CREATE INDEX [IX_jobs_state_name_created] ON {jobs} (state, name, created_at DESC, id DESC) INCLUDE (expires_at);
-                CREATE INDEX [IX_jobs_expires] ON {jobs} (expires_at) WHERE expires_at IS NOT NULL;
-            END
+            {Index("IX_jobs_due", $"CREATE INDEX [IX_jobs_due] ON {jobs} (name, due_at, seq) INCLUDE (concurrency_key, state) WHERE due_at IS NOT NULL")}
+            {Index("IX_jobs_key_due", $"CREATE INDEX [IX_jobs_key_due] ON {jobs} (name, concurrency_key, due_at, seq) INCLUDE (state) WHERE due_at IS NOT NULL AND concurrency_key IS NOT NULL")}
+            {Index("IX_jobs_waiting", $"CREATE INDEX [IX_jobs_waiting] ON {jobs} (name, concurrency_key, available_at, seq) WHERE waiting = 1")}
+            {Index("UX_jobs_deduplication", $"CREATE UNIQUE INDEX [UX_jobs_deduplication] ON {jobs} (name, deduplication_key) WHERE deduplication_active = 1")}
+            {Index("IX_jobs_created", $"CREATE INDEX [IX_jobs_created] ON {jobs} (created_at DESC, id DESC) INCLUDE (expires_at)")}
+            {Index("IX_jobs_name_created", $"CREATE INDEX [IX_jobs_name_created] ON {jobs} (name, created_at DESC, id DESC) INCLUDE (expires_at)")}
+            {Index("IX_jobs_state_created", $"CREATE INDEX [IX_jobs_state_created] ON {jobs} (state, created_at DESC, id DESC) INCLUDE (expires_at)")}
+            {Index("IX_jobs_state_name_created", $"CREATE INDEX [IX_jobs_state_name_created] ON {jobs} (state, name, created_at DESC, id DESC) INCLUDE (expires_at)")}
+            {Index("IX_jobs_expires", $"CREATE INDEX [IX_jobs_expires] ON {jobs} (expires_at) WHERE expires_at IS NOT NULL")}
             IF OBJECT_ID(N'{schema}.job_keys', N'U') IS NULL
-            BEGIN
                 CREATE TABLE {keys} (
                     name nvarchar({MaxNameLength}) {Ordinal} NOT NULL,
                     concurrency_key nvarchar({MaxKeyLength}) {Ordinal} NOT NULL,
                     job_id nvarchar({MaxIdLength}) {Ordinal} NOT NULL,
                     CONSTRAINT [PK_job_keys] PRIMARY KEY NONCLUSTERED (name, concurrency_key)
                 );
-            END
             """;
     }
 

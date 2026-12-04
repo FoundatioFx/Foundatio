@@ -166,9 +166,9 @@ public sealed class SqlServerMessageTransport : IMessageTransport
         SqlServerDatabase.ValidateSchema(schema);
         string quoted = SqlServerDatabase.Quote(schema);
         const string Ordinal = SqlServerDatabase.Ordinal;
+        string Index(string table, string index, string createIndex) => SqlServerDatabase.CreateIndexStatement(schema, table, index, createIndex);
         return SqlServerDatabase.CreateSchemaStatement(schema) + $"""
             IF OBJECT_ID(N'{schema}.messages', N'U') IS NULL
-            BEGIN
                 CREATE TABLE {quoted}.[messages] (
                     seq bigint IDENTITY(1, 1) NOT NULL,
                     source nvarchar(450) {Ordinal} NOT NULL,
@@ -182,10 +182,8 @@ public sealed class SqlServerMessageTransport : IMessageTransport
                     delivery_count int NOT NULL,
                     CONSTRAINT [PK_messages] PRIMARY KEY CLUSTERED (seq)
                 );
-                CREATE INDEX [IX_messages_due] ON {quoted}.[messages] (source, due_at, seq) INCLUDE (lease_token);
-            END
+            {Index("messages", "IX_messages_due", $"CREATE INDEX [IX_messages_due] ON {quoted}.[messages] (source, due_at, seq) INCLUDE (lease_token)")}
             IF OBJECT_ID(N'{schema}.message_subscriptions', N'U') IS NULL
-            BEGIN
                 CREATE TABLE {quoted}.[message_subscriptions] (
                     source nvarchar(450) {Ordinal} NOT NULL,
                     topic nvarchar({MaxNameLength}) {Ordinal} NOT NULL,
@@ -194,18 +192,15 @@ public sealed class SqlServerMessageTransport : IMessageTransport
                     created_at datetime2(7) NOT NULL,
                     CONSTRAINT [PK_message_subscriptions] PRIMARY KEY CLUSTERED (source)
                 );
-                CREATE INDEX [IX_message_subscriptions_topic] ON {quoted}.[message_subscriptions] (topic) INCLUDE (expires_at);
-            END
+            {Index("message_subscriptions", "IX_message_subscriptions_topic", $"CREATE INDEX [IX_message_subscriptions_topic] ON {quoted}.[message_subscriptions] (topic) INCLUDE (expires_at)")}
             IF OBJECT_ID(N'{schema}.message_deduplication', N'U') IS NULL
-            BEGIN
                 CREATE TABLE {quoted}.[message_deduplication] (
                     destination nvarchar(450) {Ordinal} NOT NULL,
                     deduplication_id nvarchar({OutgoingMessage.MaxIdLength}) {Ordinal} NOT NULL,
                     expires_at datetime2(7) NOT NULL,
                     CONSTRAINT [PK_message_deduplication] PRIMARY KEY NONCLUSTERED (destination, deduplication_id)
                 );
-                CREATE INDEX [IX_message_deduplication_expires] ON {quoted}.[message_deduplication] (expires_at);
-            END
+            {Index("message_deduplication", "IX_message_deduplication_expires", $"CREATE INDEX [IX_message_deduplication_expires] ON {quoted}.[message_deduplication] (expires_at)")}
             """;
     }
 

@@ -128,8 +128,13 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
         var missing = await Assert.ThrowsAsync<JobStoreException>(() => store.CreateAsync(job, TestCancellationToken));
         Assert.Contains("Invalid object name", missing.Message);
 
-        await ExecuteAsync(script);
-        await ExecuteAsync(script);
+        // As sqlcmd runs it, with QUOTED_IDENTIFIER off, which filtered indexes don't allow; then again after losing an index.
+        await ExecuteAsync(script, quotedIdentifier: false);
+        int indexes = await CountIndexesAsync(schema);
+        await ExecuteAsync($"DROP INDEX [IX_jobs_due] ON [{schema}].[jobs];");
+        await ExecuteAsync(script, quotedIdentifier: false);
+        Assert.Equal(indexes, await CountIndexesAsync(schema));
+        Assert.True(indexes >= 8, $"Only {indexes} indexes were created.");
         Assert.Equal(job.Id, await store.CreateAsync(job, TestCancellationToken));
         Assert.Equal(job.Id, (await store.ClaimOneAsync(Claim(job.Name), TestCancellationToken))?.Id);
         Assert.Null(await Store.GetAsync(job.Id, TestCancellationToken));
@@ -193,11 +198,28 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
         return (int)(await command.ExecuteScalarAsync(TestCancellationToken))!;
     }
 
-    private async Task ExecuteAsync(string sql)
+    private async Task<int> CountIndexesAsync(string schema)
     {
         await using var connection = new SqlConnection(ConnectionString);
         await connection.OpenAsync(TestCancellationToken);
         await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM sys.indexes WHERE object_id IN (OBJECT_ID(@jobs), OBJECT_ID(@keys)) AND name IS NOT NULL";
+        command.Parameters.AddWithValue("@jobs", schema + ".jobs");
+        command.Parameters.AddWithValue("@keys", schema + ".job_keys");
+        return (int)(await command.ExecuteScalarAsync(TestCancellationToken))!;
+    }
+
+    private async Task ExecuteAsync(string sql, bool quotedIdentifier = true)
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(TestCancellationToken);
+        await using var command = connection.CreateCommand();
+        if (!quotedIdentifier)
+        {
+            command.CommandText = "SET QUOTED_IDENTIFIER OFF;";
+            await command.ExecuteNonQueryAsync(TestCancellationToken);
+        }
+
         command.CommandText = sql;
         await command.ExecuteNonQueryAsync(TestCancellationToken);
     }

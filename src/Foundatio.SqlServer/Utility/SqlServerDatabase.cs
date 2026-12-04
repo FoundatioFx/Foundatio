@@ -189,11 +189,19 @@ internal sealed class SqlServerDatabase
     }
 
     /// <summary>
-    /// The script that creates <paramref name="schema"/> when it does not exist, for the start of an idempotent schema
-    /// script. CREATE SCHEMA must be alone in its batch, so it runs through EXEC.
+    /// The start of an idempotent schema script: the SET options filtered indexes need, which tools such as
+    /// <c>sqlcmd</c> leave off by default, and the statement that creates <paramref name="schema"/> when it does not exist.
+    /// CREATE SCHEMA must be alone in its batch, so it runs through EXEC.
     /// </summary>
     public static string CreateSchemaStatement(string schema) =>
-        $"IF SCHEMA_ID(N'{schema}') IS NULL EXEC(N'CREATE SCHEMA {Quote(schema)}');\n";
+        $"SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON;\nIF SCHEMA_ID(N'{schema}') IS NULL EXEC(N'CREATE SCHEMA {Quote(schema)}');\n";
+
+    /// <summary>
+    /// <paramref name="createIndex"/>, run only when <paramref name="table"/> has no index named <paramref name="index"/>,
+    /// so a script that stopped part way adds the indexes it missed when it runs again.
+    /// </summary>
+    public static string CreateIndexStatement(string schema, string table, string index, string createIndex) =>
+        $"IF INDEXPROPERTY(OBJECT_ID(N'{schema}.{table}'), N'{index}', 'IndexID') IS NULL {createIndex};";
 
     /// <summary>A connection and transaction a write runs in; disposing closes the connection only when it is the component's own.</summary>
     public readonly struct ConnectionLease(SqlConnection connection, SqlTransaction? transaction, bool owned) : IAsyncDisposable
