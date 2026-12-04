@@ -9,7 +9,7 @@ namespace Foundatio.Utility;
 /// </summary>
 internal sealed class OutgoingHealth(string name, TimeProvider timeProvider)
 {
-    private readonly System.Threading.Lock _lock = new();
+    private readonly object _lock = new();
     private volatile bool _failing;
     private DateTimeOffset? _failingSince;
     private string? _lastError;
