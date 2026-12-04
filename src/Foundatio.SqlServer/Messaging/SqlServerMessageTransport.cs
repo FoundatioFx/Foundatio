@@ -123,7 +123,9 @@ public sealed class SqlServerMessageTransport : IMessageTransport
         _pruneSql = $"""
             SET NOCOUNT ON;
             DECLARE @now datetime2(7) = SYSUTCDATETIME(), @source nvarchar(450);
-            DELETE TOP (1000) FROM {_deduplication} WITH (READPAST, INDEX([IX_message_deduplication_expires])) WHERE expires_at <= @now;
+            WITH expired AS (
+                SELECT TOP (1000) destination FROM {_deduplication} WITH (READPAST, INDEX([IX_message_deduplication_expires])) WHERE expires_at <= @now)
+            DELETE FROM expired;
             WHILE 1 = 1
             BEGIN
                 SELECT TOP (1) @source = source FROM {Subscriptions} WITH (READPAST) WHERE expires_at <= @now;

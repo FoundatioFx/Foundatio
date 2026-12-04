@@ -392,7 +392,12 @@ public sealed class SqlServerJobStore : IJobStore
             SELECT CASE WHEN EXISTS (SELECT 1 FROM @r WHERE expires_at IS NULL OR expires_at > @now) THEN 1 ELSE 0 END;
             """;
 
-        _sweepSql = $"DELETE TOP ({SweepBatchSize}) FROM {_jobs} WITH (ROWLOCK, READPAST, INDEX([IX_jobs_expires])) WHERE expires_at IS NOT NULL AND expires_at <= SYSUTCDATETIME();";
+        _sweepSql = $"""
+            WITH expired AS (
+                SELECT TOP ({SweepBatchSize}) id FROM {_jobs} WITH (ROWLOCK, READPAST, INDEX([IX_jobs_expires]))
+                WHERE expires_at IS NOT NULL AND expires_at <= SYSUTCDATETIME())
+            DELETE FROM expired;
+            """;
     }
 
     /// <summary>

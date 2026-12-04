@@ -93,6 +93,49 @@ public class SqlServerMessageTransportTests(ITestOutputHelper output) : MessageT
         await Assert.ThrowsAsync<MessageReceiverFaultedException>(() => lapsed.ReceiveAsync(10, TimeSpan.FromSeconds(1), TestCancellationToken));
     }
 
+    [Fact]
+    public async Task Pruning_RemovesLapsedInstanceSubscriptionsAndExpiredDeduplicationIds()
+    {
+        // Arrange: a lapsed instance subscription with a message, and a deduplication id past its window.
+        string topic = "prune-" + Guid.NewGuid().ToString("N")[..8];
+        string hint = "pruned" + Guid.NewGuid().ToString("N")[..6];
+        string deduplicationId = "prune-" + Guid.NewGuid().ToString("N");
+        await using (var shortWindow = new SqlServerMessageTransport(ConnectionString, CreateOptions() with { DeduplicationWindow = TimeSpan.FromMilliseconds(1) }))
+            await ((IMessageTransport)shortWindow).SendAsync(MessageDestination.Queue(topic), [Outgoing("deduplicated") with { DeduplicationId = deduplicationId }], TestCancellationToken);
+
+        // As a process that died leaves them: its receiver never removed the subscription or its messages.
+        string source = $"i:{topic}/{hint}.crashed";
+        await CountAsync($"""
+            INSERT INTO foundatio.message_subscriptions (source, topic, name, expires_at, created_at) VALUES (N'{source}', N'{topic}', N'{hint}.crashed', DATEADD(second, -1, SYSUTCDATETIME()), SYSUTCDATETIME());
+            INSERT INTO foundatio.messages (source, message_id, body, enqueued_at, due_at, delivery_count) VALUES (N'{source}', N'orphan', 0x00, SYSUTCDATETIME(), SYSUTCDATETIME(), 0);
+            SELECT 0;
+            """);
+
+        // Act: a transport starts pruning when it is first used.
+        await using var transport = new SqlServerMessageTransport(ConnectionString, CreateOptions());
+        await ((IMessageTransport)transport).SendAsync(MessageDestination.Queue("prune-trigger"), [Outgoing("trigger")], TestCancellationToken);
+
+        // Assert
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        while (await CountAsync($"SELECT COUNT(*) FROM foundatio.message_subscriptions WHERE source LIKE N'i:{topic}/{hint}.%'") > 0
+            || await CountAsync($"SELECT COUNT(*) FROM foundatio.message_deduplication WHERE deduplication_id = N'{deduplicationId}'") > 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The lapsed subscription or the expired deduplication id was not removed.");
+            await Task.Delay(100, TestCancellationToken);
+        }
+
+        Assert.Equal(0, await CountAsync($"SELECT COUNT(*) FROM foundatio.messages WHERE source LIKE N'i:{topic}/{hint}.%'"));
+    }
+
+    private async Task<int> CountAsync(string sql)
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(TestCancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return (int)(await command.ExecuteScalarAsync(TestCancellationToken))!;
+    }
+
     private async Task LapseAsync(string nameHint)
     {
         await using var connection = new SqlConnection(ConnectionString);

@@ -143,6 +143,33 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
         Assert.Equal(2, await Store.CountAsync(JobState.Queued, name, TestCancellationToken));
     }
 
+    [Fact]
+    public async Task Sweep_DeletesFinishedJobsWhoseRetentionRanOut()
+    {
+        var job = NewJob();
+        await Store.CreateAsync(job, TestCancellationToken);
+        var claimed = (await Store.ClaimAsync(Claim(job.Name), TestCancellationToken))!;
+        Assert.True(await Store.CompleteAsync(job.Id, claimed.ClaimToken!, JobCompletion.Failed(TimeSpan.FromMilliseconds(200), "failed"), TestCancellationToken));
+        Assert.Equal(1, await CountRowsAsync(job.Id));
+
+        // Claims and queries start a sweep at most once a second; the expired row is deleted, not only hidden.
+        await WaitUntilAsync(async () =>
+        {
+            await Store.QueryAsync(new JobQuery { Name = job.Name }, TestCancellationToken);
+            return await CountRowsAsync(job.Id) == 0;
+        });
+    }
+
+    private async Task<int> CountRowsAsync(string jobId)
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(TestCancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM foundatio.jobs WHERE id = @id";
+        command.Parameters.AddWithValue("@id", jobId);
+        return (int)(await command.ExecuteScalarAsync(TestCancellationToken))!;
+    }
+
     private async Task ExecuteAsync(string sql)
     {
         await using var connection = new SqlConnection(ConnectionString);
