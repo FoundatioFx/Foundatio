@@ -32,6 +32,8 @@ public sealed class MessagingTestHost : IAsyncDisposable
     public IServiceProvider Services => _services;
     /// <summary>The host's message client, for sending and publishing as this service.</summary>
     public IMessageClient Client => _services.GetRequiredService<IMessageClient>();
+    /// <summary>The host's event subscriber, for subscribing at runtime as this service.</summary>
+    public IEventSubscriber Subscriber => _services.GetRequiredService<IEventSubscriber>();
 
     /// <summary>Starts a host named <paramref name="serviceName"/> on <paramref name="transport"/>, which the caller disposes.</summary>
     /// <param name="transport">The transport, shared with the other hosts of the test.</param>

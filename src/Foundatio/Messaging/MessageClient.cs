@@ -25,7 +25,6 @@ internal sealed class MessageClient : IMessageClient
     private readonly string _queueSystem;
     private readonly string _topicSystem;
     private readonly IReadOnlyList<MessageHandlerRegistration> _handlers;
-    private readonly IReadOnlyList<Func<IServiceProvider, IMessageMiddleware>> _middleware;
     private readonly ConcurrentDictionary<string, byte> _reportedUnsupportedOptions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Type, byte> _checkedSends = new();
     private readonly ConcurrentDictionary<Type, byte> _checkedPublishes = new();
@@ -33,16 +32,14 @@ internal sealed class MessageClient : IMessageClient
 
     /// <param name="runtime">The runtime it sends on.</param>
     /// <param name="handlers">This app's registered handlers, to warn when a message is sent to the wrong kind of handler.</param>
-    /// <param name="middleware">The app's <see cref="IMessageMiddleware"/>, which runs around <see cref="SubscribeAsync{T}"/> handlers too.</param>
     /// <param name="stages">
     /// Hands each message to the <see cref="OutboxStaging.CurrentWriter"/> of the call instead of the transport:
     /// the innermost client of the outbox's decorator chain.
     /// </param>
-    public MessageClient(MessagingRuntime runtime, IReadOnlyList<MessageHandlerRegistration>? handlers = null, IReadOnlyList<Func<IServiceProvider, IMessageMiddleware>>? middleware = null, bool stages = false)
+    public MessageClient(MessagingRuntime runtime, IReadOnlyList<MessageHandlerRegistration>? handlers = null, bool stages = false)
     {
         _runtime = runtime;
         _handlers = handlers ?? [];
-        _middleware = middleware ?? [];
         _stages = stages;
         _logger = runtime.LoggerFactory.CreateLogger<MessageClient>();
         _queueSystem = MessagingInstruments.GetSystemName(runtime.QueueTransport);
@@ -68,25 +65,6 @@ internal sealed class MessageClient : IMessageClient
 
     public Task<IReadOnlyList<string>> PublishBatchAsync<T>(IEnumerable<T> messages, Func<T, MessageKeys>? keys, PublishOptions? options = null, CancellationToken cancellationToken = default) where T : class
         => SendBatchCoreAsync(MessageDestinationKind.Topic, messages, keys, options, options?.Topic, cancellationToken);
-
-    public async Task<IAsyncDisposable> SubscribeAsync<T>(Func<T, IMessageContext, CancellationToken, Task> handler, SubscriptionOptions? options = null, CancellationToken cancellationToken = default) where T : class
-    {
-        ArgumentNullException.ThrowIfNull(handler);
-        if (_stages)
-            throw new NotSupportedException(OutboxStaging.SubscribeNotSupported);
-
-        options ??= new SubscriptionOptions();
-        options.Validate();
-        options = options with { Scope = options.Scope ?? SubscriptionScope.Instance };
-
-        _runtime.Types.GetRoute(typeof(T)).ThrowIfMisdirected(MessageDestinationKind.Topic);
-        var registration = MessageHandlerRegistration.ForDelegate(handler, MessageHandlerKind.Subscriber, options);
-        registration.Resolve(EmptyServiceProvider.Instance, o => o, _runtime.Options.TestRetryDelay);
-        registration.UseMiddleware(_middleware);
-        _runtime.RegisterDerivedTypes(typeof(T));
-        var processor = await _runtime.StartProcessorAsync(_runtime.GetSource(registration), [registration], retryInBackground: false, cancellationToken).AnyContext();
-        return new AsyncDisposableAction(() => _runtime.StopProcessorAsync(processor));
-    }
 
     private Task<IReadOnlyList<string>> SendBatchCoreAsync<T>(MessageDestinationKind kind, IEnumerable<T> messages, Func<T, MessageKeys>? keySelector,
         DeliveryOptions? options, string? destinationOverride, CancellationToken cancellationToken) where T : class

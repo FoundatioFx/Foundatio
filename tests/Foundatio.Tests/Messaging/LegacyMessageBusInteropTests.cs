@@ -41,7 +41,7 @@ public class LegacyMessageBusInteropTests : TestWithLoggingBase
         var legacy = new Counter();
         var v2 = new Counter();
         await bus.SubscribeAsync<InteropEvent>(_ => legacy.Increment(), TestCancellationToken);
-        await using var subscription = await client.SubscribeAsync<InteropEvent>((_, _, _) => v2.IncrementAsync(), cancellationToken: TestCancellationToken);
+        await using var subscription = await host.Services.GetRequiredService<IEventSubscriber>().SubscribeAsync<InteropEvent>((_, _, _) => v2.IncrementAsync(), cancellationToken: TestCancellationToken);
 
         // Act
         if (publishWithMessageClient)

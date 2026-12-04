@@ -198,15 +198,6 @@ public abstract class OutboxTestsBase : TestWithLoggingBase
         await WaitForEmptyAsync(host);
     }
 
-    /// <summary>An outbox client only sends and publishes.</summary>
-    [Fact]
-    public virtual async Task Subscribe_Throws()
-    {
-        await using var host = await StartHostAsync(dispatch: false);
-        await using var work = await BeginAsync(host.Services, transaction: false);
-        await Assert.ThrowsAsync<NotSupportedException>(() => work.Messages.SubscribeAsync<OutboxEvent>((_, _, _) => Task.CompletedTask, cancellationToken: TestCancellationToken));
-    }
-
     /// <summary>A claim hides its messages until its lease ends; then they are claimed again, with the same ids and one more attempt.</summary>
     [Fact]
     public virtual async Task Claim_HidesMessagesUntilTheLeaseEnds()

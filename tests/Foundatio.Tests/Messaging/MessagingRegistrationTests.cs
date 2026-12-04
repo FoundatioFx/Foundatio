@@ -159,7 +159,7 @@ public class MessagingRegistrationTests : TestWithLoggingBase
         await Assert.ThrowsAsync<InvalidOperationException>(() => client.PublishAsync(new RefundCard(1), cancellationToken: TestCancellationToken));
         await Assert.ThrowsAsync<InvalidOperationException>(() => client.SendAsync(new CardCharged(2), new SendOptions { Queue = "tests.elsewhere" }, TestCancellationToken));
         await Assert.ThrowsAsync<InvalidOperationException>(() => client.PublishBatchAsync<object>([new PlaceOrder(1), new ChargeCard(2)], cancellationToken: TestCancellationToken));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => client.SubscribeAsync<ChargeCard>((_, _, _) => Task.CompletedTask, cancellationToken: TestCancellationToken));
+        var subscribed = await Assert.ThrowsAsync<InvalidOperationException>(() => host.Subscriber.SubscribeAsync<ChargeCard>((_, _, _) => Task.CompletedTask, cancellationToken: TestCancellationToken));
 
         await client.SendAsync(new ChargeCard(3), cancellationToken: TestCancellationToken);
         await client.SendAsync(new RefundCard(3), cancellationToken: TestCancellationToken);
@@ -168,6 +168,8 @@ public class MessagingRegistrationTests : TestWithLoggingBase
         await client.PublishAsync(new PlaceOrder(3), cancellationToken: TestCancellationToken);
 
         Assert.Contains("tests.charge-card is a command", published.Message);
+        Assert.Contains("register a consumer with AddConsumer instead of subscribing", subscribed.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("publishing", subscribed.Message);
         Assert.Contains("SendAsync", published.Message);
         Assert.Contains("tests.card-charged is an event", sent.Message);
         Assert.Contains("PublishAsync", sent.Message);

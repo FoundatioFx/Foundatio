@@ -13,8 +13,6 @@ namespace Foundatio.Messaging.Outbox;
 /// </summary>
 internal sealed class OutboxStaging : IOutboxStaging
 {
-    internal const string SubscribeNotSupported = "An outbox client only sends and publishes; subscribe with the IMessageClient from the service provider.";
-
     private static readonly AsyncLocal<IOutboxWriter?> Writer = new();
     private readonly Lazy<IMessageClient> _chain;
 
@@ -73,8 +71,5 @@ internal sealed class OutboxStaging : IOutboxStaging
             Writer.Value = writer;
             return await chain.PublishBatchAsync(messages, keys, options, cancellationToken).AnyContext();
         }
-
-        public Task<IAsyncDisposable> SubscribeAsync<T>(Func<T, IMessageContext, CancellationToken, Task> handler, SubscriptionOptions? options = null, CancellationToken cancellationToken = default) where T : class
-            => throw new NotSupportedException(SubscribeNotSupported);
     }
 }

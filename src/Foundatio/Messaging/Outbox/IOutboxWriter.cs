@@ -26,8 +26,7 @@ public interface IOutboxStaging
     /// <summary>
     /// Returns a client whose sends and publishes are validated, routed and serialized as <see cref="IMessageClient"/>'s
     /// are, through the application's <see cref="FoundatioMessagingBuilder.DecorateClient"/> decorators, and then given
-    /// to <paramref name="writer"/> instead of the transport. Its <see cref="IMessageClient.SubscribeAsync{T}"/> throws
-    /// <see cref="System.NotSupportedException"/>. The client is cheap; create one per unit of work.
+    /// to <paramref name="writer"/> instead of the transport. The client is cheap; create one per unit of work.
     /// </summary>
     /// <param name="writer">Stores what the client's sends and publishes produce.</param>
     /// <param name="services">

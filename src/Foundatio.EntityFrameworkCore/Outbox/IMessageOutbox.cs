@@ -28,7 +28,7 @@ public interface IMessageOutbox
     /// <c>SaveChanges</c>. Each message is validated, routed and serialized at once, as <see cref="IMessageClient"/>
     /// does, through the app's client decorators, so mistakes throw here and the message keeps the correlation id,
     /// trace context and headers of this moment; the returned id is the one it is sent with. Nothing is sent if the
-    /// context is never saved. <see cref="IMessageClient.SubscribeAsync{T}"/> throws <see cref="System.NotSupportedException"/>.
+    /// context is never saved.
     /// </summary>
     /// <param name="db">A context whose model maps the outbox (<c>modelBuilder.AddFoundatioOutbox()</c>), on the same database as the context passed to <c>UseOutbox&lt;TContext&gt;()</c>.</param>
     /// <exception cref="System.InvalidOperationException"><paramref name="db"/>'s model doesn't map the outbox.</exception>

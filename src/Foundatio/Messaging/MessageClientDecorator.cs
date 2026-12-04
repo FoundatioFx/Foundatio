@@ -53,7 +53,4 @@ public abstract class MessageClientDecorator : IMessageClient
     public virtual Task<IReadOnlyList<string>> PublishBatchAsync<T>(IEnumerable<T> messages, Func<T, MessageKeys>? keys, PublishOptions? options = null, CancellationToken cancellationToken = default) where T : class
         => Inner.PublishBatchAsync(messages, keys, options, cancellationToken);
 
-    /// <inheritdoc />
-    public virtual Task<IAsyncDisposable> SubscribeAsync<T>(Func<T, IMessageContext, CancellationToken, Task> handler, SubscriptionOptions? options = null, CancellationToken cancellationToken = default) where T : class
-        => Inner.SubscribeAsync(handler, options, cancellationToken);
 }

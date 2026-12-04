@@ -148,14 +148,14 @@ public class MessageMiddlewareTests : TestWithLoggingBase
     {
         var seen = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         await StartAsync(m => m.UseMiddleware<TenantMiddleware>(), new object());
-        var client = _host!.Services.GetRequiredService<IMessageClient>();
-        await using var subscription = await client.SubscribeAsync<OrderShipped>((_, context, _) =>
+        var subscriber = _host!.Services.GetRequiredService<IEventSubscriber>();
+        await using var subscription = await subscriber.SubscribeAsync<OrderShipped>((_, context, _) =>
         {
             seen.TrySetResult(context.Services.GetRequiredService<TenantContext>().TenantId);
             return Task.CompletedTask;
         }, cancellationToken: TestCancellationToken);
 
-        await client.PublishAsync(new OrderShipped(1), new PublishOptions { Headers = new Dictionary<string, string> { [TenantHeader] = "acme" } }, TestCancellationToken);
+        await _host.Services.GetRequiredService<IMessageClient>().PublishAsync(new OrderShipped(1), new PublishOptions { Headers = new Dictionary<string, string> { [TenantHeader] = "acme" } }, TestCancellationToken);
 
         Assert.Equal("acme", await seen.Task.WaitAsync(TimeSpan.FromSeconds(10), TestCancellationToken));
     }

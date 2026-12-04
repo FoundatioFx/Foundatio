@@ -5,7 +5,7 @@ public sealed record SubscriptionOptions : HandlerOptions
 {
     /// <summary>
     /// Defaults to <see cref="SubscriptionScope.Service"/> for registered subscribers and
-    /// <see cref="SubscriptionScope.Instance"/> for <see cref="IMessageClient.SubscribeAsync{T}"/>.
+    /// <see cref="SubscriptionScope.Instance"/> for <see cref="IEventSubscriber.SubscribeAsync{T}"/>.
     /// </summary>
     public SubscriptionScope? Scope { get; init; }
 

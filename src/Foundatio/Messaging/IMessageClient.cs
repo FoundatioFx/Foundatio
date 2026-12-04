@@ -9,7 +9,8 @@ namespace Foundatio.Messaging;
 /// <remarks>
 /// <see cref="SendAsync{T}"/> delivers a message to exactly one consumer: replicas of the consuming service compete
 /// for it. <see cref="PublishAsync{T}"/> delivers a copy to every subscribing service (and every instance, for
-/// instance-scoped subscribers). Delivery is at least once, so handlers must tolerate duplicates.
+/// instance-scoped subscribers). Delivery is at least once, so handlers must tolerate duplicates. To subscribe at
+/// runtime, use <see cref="IEventSubscriber"/>.
 /// <para>
 /// A batch that throws may have been partly sent. Sending it again is only safe from duplicates when each message
 /// keeps its id: give the batch a <see cref="MessageKeys"/> selector, and on a transport that deduplicates, a
@@ -47,9 +48,4 @@ public interface IMessageClient
     /// <returns>The message ids, in the order of <paramref name="messages"/>.</returns>
     Task<IReadOnlyList<string>> PublishBatchAsync<T>(IEnumerable<T> messages, Func<T, MessageKeys>? keys, PublishOptions? options = null, CancellationToken cancellationToken = default) where T : class;
 
-    /// <summary>
-    /// Subscribes to published events at runtime until the returned subscription is disposed. By default every
-    /// instance receives a copy, which suits pushing events to connected clients or invalidating local state.
-    /// </summary>
-    Task<IAsyncDisposable> SubscribeAsync<T>(Func<T, IMessageContext, CancellationToken, Task> handler, SubscriptionOptions? options = null, CancellationToken cancellationToken = default) where T : class;
 }

@@ -351,7 +351,7 @@ public sealed class FoundatioMessagingBuilder
     /// <para>
     /// It shares the message types <see cref="IMessageClient"/> knows, those mapped with <see cref="MapMessage{T}"/>,
     /// marked with <see cref="MessageAttribute"/>, or handled by a registered handler: <see cref="IMessagePublisher.PublishAsync"/>
-    /// of one also reaches its <see cref="IMessageClient"/> subscribers, and <see cref="IMessageClient.PublishAsync{T}"/>
+    /// of one also reaches its v2 subscribers (registered or <see cref="IEventSubscriber"/>), and <see cref="IMessageClient.PublishAsync{T}"/>
     /// of one also reaches its <see cref="IMessageSubscriber.SubscribeAsync{T}"/> subscribers, each once. Other types
     /// stay on the legacy bus. Between services, each one must know the type.
     /// </para>

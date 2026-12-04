@@ -20,7 +20,7 @@ Check these first; work that depends on them stays on the original APIs for now:
 | `entry.RenewLockAsync()` | Automatic while the handler runs |
 | Queue options (`Retries`, `RetryDelay`, `WorkItemTimeout`) | `HandlerOptions`; see [queue options](#queue-options) |
 | `IMessagePublisher.PublishAsync(msg)` | `IMessageClient.PublishAsync(msg)`. Both reach each other's subscribers of types messaging knows; see [mixing the two](#mixing-imessagebus-and-imessageclient) |
-| `IMessageSubscriber.SubscribeAsync<T>(...)` (every instance) | `AddSubscriber<THandler>(new SubscriptionOptions { Scope = SubscriptionScope.Instance })`, or `IMessageClient.SubscribeAsync` |
+| `IMessageSubscriber.SubscribeAsync<T>(...)` (every instance) | `AddSubscriber<THandler>(new SubscriptionOptions { Scope = SubscriptionScope.Instance })`, or `IEventSubscriber.SubscribeAsync` |
 | A queue processed by one service while others publish to it | `AddSubscriber<THandler>()`; each service, named with `UseServiceName`, gets its own copy |
 | `WorkItemJob` + `WorkItemHandlerBase` with progress | `IJobHandler<TArgs>` + `IJobClient.EnqueueAsync(args)`; progress via `IJobContext` |
 | `JobWithLockBase` CRON jobs, `services.AddCronJob<T>(...)` | An `IJobHandler` + `AddFoundatioJobs(j => j.AddCronJob<T>("..."))`; one run per occurrence, no lock needed |

@@ -17,7 +17,8 @@ namespace Microsoft.Extensions.DependencyInjection;
 public static class MessagingServiceCollectionExtensions
 {
     /// <summary>
-    /// Adds Foundatio messaging: <see cref="IMessageClient"/> for sending and publishing, plus any handlers you register.
+    /// Adds Foundatio messaging: <see cref="IMessageClient"/> for sending and publishing, <see cref="IEventSubscriber"/>
+    /// for subscribing at runtime, plus any handlers you register.
     /// Registered handlers start receiving when the host starts. Call as many times as you like; registrations accumulate.
     /// </summary>
     /// <example>
@@ -50,6 +51,7 @@ public static class MessagingServiceCollectionExtensions
                 var outgoing = sp.GetRequiredService<OutgoingPipeline>();
                 return outgoing.IsEmpty ? client : new OutgoingMessageClient(client, outgoing, outgoing.ScopeOf(sp));
             });
+            services.TryAddSingleton<IEventSubscriber>(sp => new EventSubscriber(sp.GetRequiredService<MessagingRuntime>(), registrations.Middleware));
             services.TryAddSingleton<IMessageAdmin>(sp =>
             {
                 var runtime = sp.GetRequiredService<MessagingRuntime>();
@@ -68,7 +70,7 @@ public static class MessagingServiceCollectionExtensions
 
     private static IMessageClient CreateClient(IServiceProvider services, MessagingRegistrations registrations)
     {
-        IMessageClient client = new MessageClient(services.GetRequiredService<MessagingRuntime>(), registrations.Handlers, registrations.Middleware);
+        IMessageClient client = new MessageClient(services.GetRequiredService<MessagingRuntime>(), registrations.Handlers);
         foreach (var decorate in registrations.ClientDecorators)
             client = decorate(services, client);
 

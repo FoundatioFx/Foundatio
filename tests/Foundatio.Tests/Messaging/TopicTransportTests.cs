@@ -38,7 +38,7 @@ public class TopicTransportTests : TestWithLoggingBase
             .AddConsumer<PlaceOrder>((_, _, _) => Record(handled, "consumer"))
             .AddSubscriber<OrderPlaced>((_, _, _) => Record(handled, "service"))
             .AddSubscriber<OrderPlaced>((_, _, _) => Record(handled, "instance"), new SubscriptionOptions { Scope = SubscriptionScope.Instance, Name = "split-instance" }));
-        await using var subscription = await host.Client.SubscribeAsync<OrderPlaced>((_, _, _) => Record(handled, "runtime"), cancellationToken: TestCancellationToken);
+        await using var subscription = await host.Subscriber.SubscribeAsync<OrderPlaced>((_, _, _) => Record(handled, "runtime"), cancellationToken: TestCancellationToken);
 
         await host.Client.SendAsync(new PlaceOrder(1), cancellationToken: TestCancellationToken);
         await host.Client.PublishAsync(new OrderPlaced(1), cancellationToken: TestCancellationToken);

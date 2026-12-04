@@ -430,7 +430,7 @@ public class MessagingTests : TestWithLoggingBase
         using (var request = source.StartActivity("request"))
         {
             Assert.NotNull(request);
-            subscription = await host.Client.SubscribeAsync<OrderShipped>((_, _, _) =>
+            subscription = await host.Subscriber.SubscribeAsync<OrderShipped>((_, _, _) =>
             {
                 handled.TrySetResult(Activity.Current?.OperationName);
                 return Task.CompletedTask;
@@ -742,13 +742,13 @@ public class MessagingTests : TestWithLoggingBase
     {
         await using var host = await StartAsync(_ => { });
         var received = new ConcurrentBag<int>();
-        var subscription = await host.Client.SubscribeAsync<OrderShipped>((message, _, _) => { received.Add(message.OrderId); return Task.CompletedTask; }, cancellationToken: TestCancellationToken);
+        var subscription = await host.Subscriber.SubscribeAsync<OrderShipped>((message, _, _) => { received.Add(message.OrderId); return Task.CompletedTask; }, cancellationToken: TestCancellationToken);
 
         await host.Client.PublishAsync(new OrderShipped(1), cancellationToken: TestCancellationToken);
         await WaitForAsync(() => received.Count == 1);
         await subscription.DisposeAsync();
         var witnessed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var witness = await host.Client.SubscribeAsync<OrderShipped>((_, _, _) => { witnessed.TrySetResult(); return Task.CompletedTask; }, cancellationToken: TestCancellationToken);
+        await using var witness = await host.Subscriber.SubscribeAsync<OrderShipped>((_, _, _) => { witnessed.TrySetResult(); return Task.CompletedTask; }, cancellationToken: TestCancellationToken);
         await host.Client.PublishAsync(new OrderShipped(2), cancellationToken: TestCancellationToken);
         await witnessed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestCancellationToken);
 
@@ -1496,13 +1496,13 @@ public class MessagingTests : TestWithLoggingBase
     public async Task SubscribeAsync_ServiceScopedWithoutAServiceNameOnABrokerTransport_Throws()
     {
         using var provider = BuildServices(m => m.UseTransport(new InterceptingMessageTransport(_transport)));
-        var client = provider.GetRequiredService<IMessageClient>();
+        var subscriber = provider.GetRequiredService<IEventSubscriber>();
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.SubscribeAsync<OrderShipped>((_, _, _) => Task.CompletedTask,
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => subscriber.SubscribeAsync<OrderShipped>((_, _, _) => Task.CompletedTask,
             new SubscriptionOptions { Scope = SubscriptionScope.Service }, TestCancellationToken));
 
         Assert.Contains("UseServiceName", error.Message);
-        await using var instance = await client.SubscribeAsync<OrderShipped>((_, _, _) => Task.CompletedTask, cancellationToken: TestCancellationToken);
+        await using var instance = await subscriber.SubscribeAsync<OrderShipped>((_, _, _) => Task.CompletedTask, cancellationToken: TestCancellationToken);
     }
 
     [Fact]

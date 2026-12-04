@@ -263,15 +263,15 @@ m.UseMessageConventions(c => c.Kind = type => typeof(ICommand).IsAssignableFrom(
     : typeof(IEvent).IsAssignableFrom(type) ? MessageKind.Event : MessageKind.Unspecified);
 ```
 
-Publishing a command, sending an event, or subscribing to a command with `SubscribeAsync` throws `InvalidOperationException`, and a host whose consumer handles an event, or whose subscriber handles a command, fails to start. A type that declares nothing is checked only against your app's own handlers: the first time it is sent while your app only subscribes to it, or published while your app only consumes it, a warning is logged suggesting the other call.
+Publishing a command, sending an event, or subscribing to a command with `IEventSubscriber.SubscribeAsync` throws `InvalidOperationException`, and a host whose consumer handles an event, or whose subscriber handles a command, fails to start. A type that declares nothing is checked only against your app's own handlers: the first time it is sent while your app only subscribes to it, or published while your app only consumes it, a warning is logged suggesting the other call.
 
 For "every running instance" (local caches, pushing to WebSocket clients) use an instance-scoped subscriber:
 
 ```csharp
 m.AddSubscriber<InvalidateLocalCache>(new SubscriptionOptions { Scope = SubscriptionScope.Instance });
 
-// or at runtime, until disposed
-await using var subscription = await messages.SubscribeAsync<OrderPlaced>((order, context, ct) => hub.NotifyAsync(order, ct));
+// or at runtime, until disposed, with the IEventSubscriber from the service provider
+await using var subscription = await subscriber.SubscribeAsync<OrderPlaced>((order, context, ct) => hub.NotifyAsync(order, ct));
 ```
 
 Each instance opens one subscription per topic it subscribes to, and an event type has its own topic by default. So a handler class of six event types opens six instance subscriptions in every instance, and on Redis each one is a stream with its own heartbeat. To use one, route the types to one topic, the way the legacy bus carried every type on one topic:
@@ -385,7 +385,7 @@ services.AddFoundatioMessaging(m => m
     .AddConsumer<SendReceiptHandler>());
 ```
 
-- It runs for every handler registered with `AddConsumer` or `AddSubscriber` or subscribed at runtime with `SubscribeAsync`, once per handler and delivery, inside the handler's DI scope: a middleware class is resolved from it (registered as scoped unless you registered it), so the `TenantContext` it sets is the one the handler's constructor gets. Delegate handlers get the same scope through `context.Services`.
+- It runs for every handler registered with `AddConsumer` or `AddSubscriber` or subscribed at runtime with `IEventSubscriber.SubscribeAsync`, once per handler and delivery, inside the handler's DI scope: a middleware class is resolved from it (registered as scoped unless you registered it), so the `TenantContext` it sets is the one the handler's constructor gets. Delegate handlers get the same scope through `context.Services`.
 - Middleware added first runs outermost, and `next` runs the rest and then the handler.
 - It decides the outcome as handler code would: throwing is a failed attempt and is retried, returning without calling `next` skips the handler and completes the message, and `context.DeadLetter(...)` or `context.Retry(...)` settle it that way.
 - It also runs around each [`IDeadLetterHandler<T>`](#acting-when-a-message-is-dead-lettered) call, with `context.IsDeadLettering` true and `next` calling the dead-letter handler. The message is dead-lettered whatever the middleware does there: throwing is logged, not calling `next` skips the dead-letter handler, and `DeadLetter` and `Retry` have no effect. A middleware that records messages as processed, for idempotency, should skip one that is being dead-lettered, so a replay of it still runs:

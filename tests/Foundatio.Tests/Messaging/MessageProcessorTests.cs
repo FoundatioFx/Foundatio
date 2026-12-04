@@ -936,7 +936,7 @@ public class MessageProcessorTests : TestWithLoggingBase
         foreach (var hostedService in provider.GetServices<IHostedService>())
             await hostedService.StartAsync(TestCancellationToken);
 
-        await using var subscription = await provider.GetRequiredService<IMessageClient>()
+        await using var subscription = await provider.GetRequiredService<IEventSubscriber>()
             .SubscribeAsync<GroupedCommand>((_, _, _) => Task.CompletedTask, cancellationToken: TestCancellationToken);
         await WaitForAsync(() => transport.OpenReceivers == 2, TimeSpan.FromSeconds(5));
 
