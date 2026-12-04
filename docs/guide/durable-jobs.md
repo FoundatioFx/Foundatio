@@ -115,7 +115,7 @@ using (new SqlServerTransactionScope(transaction))
 await transaction.CommitAsync();
 ```
 
-With EF Core, pass `(SqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction()`. Workers see the job once the transaction commits, and an error in the enqueue rolls the whole transaction back. Only the enqueue joins it; the connection must be to the store's database.
+With EF Core, pass `(SqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction()`. Workers see the job once the transaction commits, and nothing waits for the open transaction meanwhile. An enqueue that finds the job id or deduplication key already taken leaves the transaction usable; any other error in the enqueue rolls the whole transaction back. Only the enqueue joins it; the connection must be to the store's database. The enqueue is counted in `foundatio.jobs.enqueued` when it returns, so a rolled-back one is counted too.
 
 ## Running a job
 

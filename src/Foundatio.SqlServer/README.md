@@ -22,7 +22,9 @@ builder.Services.AddFoundatioJobs(j => j
 ```
 
 - Jobs are rows of the `jobs` table, plus `job_keys` for the concurrency keys running jobs hold, in the `foundatio` schema (`SqlServerJobStoreOptions.Schema`).
-- Every time comes from the database's clock (`SYSUTCDATETIME()`), so workers with skewed clocks agree. Claims read due jobs with `UPDLOCK, READPAST`, so workers never wait for each other's claims, with or without `READ_COMMITTED_SNAPSHOT`.
+- Every time comes from the database's clock (`SYSUTCDATETIME()`), so workers with skewed clocks agree. Claims read due jobs with `UPDLOCK, READPAST`, so workers never wait for each other's claims, with or without `READ_COMMITTED_SNAPSHOT`. Claims that meet jobs with concurrency keys take turns per job name, under an application lock, so they never deadlock.
+- Nothing waits for an app's open transaction: a job it enqueued is invisible until it commits. Without `READ_COMMITTED_SNAPSHOT`, `GetAsync`, queries and counts wait at most half a second for a row another transaction holds, then skip such rows.
+- The table is clustered on an increasing sequence; counts by state and name, as the backlog metrics and the monitor take them, read one narrow index range, so they cost about one row read per job counted.
 - A due job whose concurrency key another job holds is set aside (its due time cleared) and made due again by the job that releases the key, so a hot key never makes claims scan. A deduplication key is a filtered unique index.
 - Completions that finish together share one transaction and commit. A run that succeeds with no retention is deleted at once; other expired jobs are swept in the background, a few thousand a second at most.
 - Ids are at most 450 characters, job names 200 and keys 400, compared case-sensitively whatever the database's collation.
@@ -64,7 +66,9 @@ await transaction.CommitAsync();
 
 - With EF Core, pass `(SqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction()` after `db.Database.BeginTransactionAsync()`.
 - The connection must be open and to the database the store or transport uses; a write through a connection to another database throws `InvalidOperationException`. Only enqueues, sends and publishes join the transaction.
-- Workers and receivers see the writes once the transaction commits, at their next poll. An error in a write rolls the whole transaction back.
+- Workers and receivers see the writes once the transaction commits, at their next poll. A duplicate (an existing job id or deduplication key, or a `DeduplicationId` already seen) leaves the transaction usable; any other error in a write rolls the whole transaction back. The writes take no key-range locks, so an open transaction never blocks other enqueues and sends.
+- The `foundatio.jobs.enqueued` count and the local worker's wake-up happen when the enqueue returns, before your commit: a rolled-back enqueue is still counted.
+- The components' own connections never join an ambient `System.Transactions.TransactionScope` (they set `Enlist=false`). To make writes part of one, open your connection inside it and pass it: `new SqlServerTransactionScope(connection)`.
 
 ## Locks
 
@@ -85,7 +89,7 @@ migrationBuilder.Sql(SqlServerMessageTransport.GetSchemaScript());
 migrationBuilder.Sql(SqlServerLockProvider.GetSchemaScript());
 ```
 
-The scripts need SQL Server 2016 or later (compatibility level 130, for `OPENJSON`). Identifier columns use the `Latin1_General_100_BIN2` collation, so ids and names compare case-sensitively in any database.
+The scripts need SQL Server 2016 or later (compatibility level 130, for `OPENJSON`). They set the options filtered indexes need, so they also run through `sqlcmd`, and running one again adds any index it is missing. Identifier columns use the `Latin1_General_100_BIN2` collation, so ids and names compare case-sensitively in any database. A schema creation that fails (no permission, database down) is logged and tried again on a later call, at most once a second, backing off to every 30 seconds; calls meanwhile fail with its error.
 
 ## Performance
 
