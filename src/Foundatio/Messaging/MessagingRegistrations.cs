@@ -7,7 +7,7 @@ namespace Foundatio.Messaging;
 internal sealed class MessagingRegistrations
 {
     public List<MessageHandlerRegistration> Handlers { get; } = [];
-    public List<(Type Type, string Name, string? Queue, string? Topic)> Maps { get; } = [];
+    public List<(Type Type, string Name, string? Queue, string? Topic, MessageKind Kind)> Maps { get; } = [];
 
     /// <summary>Set by <see cref="FoundatioMessagingBuilder.UseMessageConventions"/>; null when no call set any.</summary>
     public MessageConventions? Conventions { get; set; }

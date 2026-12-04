@@ -76,8 +76,8 @@ public static class MessagingServiceCollectionExtensions
             handler.Resolve(services, handler.Kind == MessageHandlerKind.Consumer ? FoundatioMessagingBuilder.ValidateConsumer : FoundatioMessagingBuilder.Validate, options.TestRetryDelay);
 
         var types = new MessageTypeRegistry(registrations.Conventions);
-        foreach (var (type, name, queue, topic) in registrations.Maps)
-            types.Map(type, name, queue, topic);
+        foreach (var (type, name, queue, topic, kind) in registrations.Maps)
+            types.Map(type, name, queue, topic, kind);
         foreach (var handler in registrations.Handlers)
             types.GetRoute(handler.MessageType);
 

@@ -109,6 +109,48 @@ public class MessagingRegistrationTests : TestWithLoggingBase
         Assert.Throws<ArgumentNullException>(() => services.AddFoundatioMessaging(m => m.UseMessageConventions(null!)));
     }
 
+    [Fact]
+    public async Task MessageKind_DeclaredOnTheType_RejectsTheWrongCallInAProcessThatRunsNoHandlers()
+    {
+        await using var host = await StartAsync(m => m
+            .MapMessage<CardCharged>("tests.card-charged", kind: MessageKind.Event)
+            .UseMessageConventions(c => c.Kind = type => typeof(ICommand).IsAssignableFrom(type) ? MessageKind.Command : MessageKind.Unspecified));
+        var client = host.Client;
+
+        var published = await Assert.ThrowsAsync<InvalidOperationException>(() => client.PublishAsync(new ChargeCard(1), cancellationToken: TestCancellationToken));
+        var sent = await Assert.ThrowsAsync<InvalidOperationException>(() => client.SendAsync(new CardCharged(1), cancellationToken: TestCancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.PublishAsync(new RefundCard(1), cancellationToken: TestCancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.SendAsync(new CardCharged(2), new SendOptions { Queue = "tests.elsewhere" }, TestCancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.PublishBatchAsync<object>([new PlaceOrder(1), new ChargeCard(2)], cancellationToken: TestCancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.SubscribeAsync<ChargeCard>((_, _, _) => Task.CompletedTask, cancellationToken: TestCancellationToken));
+
+        await client.SendAsync(new ChargeCard(3), cancellationToken: TestCancellationToken);
+        await client.SendAsync(new RefundCard(3), cancellationToken: TestCancellationToken);
+        await client.PublishAsync(new CardCharged(3), cancellationToken: TestCancellationToken);
+        await client.SendAsync(new PlaceOrder(3), cancellationToken: TestCancellationToken);
+        await client.PublishAsync(new PlaceOrder(3), cancellationToken: TestCancellationToken);
+
+        Assert.Contains("tests.charge-card is a command", published.Message);
+        Assert.Contains("SendAsync", published.Message);
+        Assert.Contains("tests.card-charged is an event", sent.Message);
+        Assert.Contains("PublishAsync", sent.Message);
+        Assert.Equal(0, _transport.GetMessageCount(MessageSource.Queue("tests.elsewhere")));
+    }
+
+    [Fact]
+    public async Task MessageKind_OfAHandledType_ThatDisagreesWithItsRegistration_FailsAtStartup()
+    {
+        var consumed = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync(m => m
+            .MapMessage<CardCharged>("tests.card-charged", kind: MessageKind.Event)
+            .AddConsumer<CardCharged>((_, _, _) => Task.CompletedTask)));
+        var subscribed = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync(m => m.AddSubscriber<ChargeCard>((_, _, _) => Task.CompletedTask)));
+
+        Assert.Contains("tests.card-charged is an event", consumed.Message);
+        Assert.Contains("AddSubscriber", consumed.Message);
+        Assert.Contains("tests.charge-card is a command", subscribed.Message);
+        Assert.Contains("AddConsumer", subscribed.Message);
+    }
+
     public override async ValueTask DisposeAsync()
     {
         await _transport.DisposeAsync();
@@ -136,6 +178,10 @@ public class MessagingRegistrationTests : TestWithLoggingBase
     public record OrderPlaced(int OrderId);
     public record ShipOrder(int OrderId);
     [Message("tests.attributed")] public record AttributedEvent(int OrderId);
+    [Message("tests.charge-card", Kind = MessageKind.Command)] public record ChargeCard(int OrderId);
+    public record CardCharged(int OrderId);
+    public interface ICommand;
+    public record RefundCard(int OrderId) : ICommand;
 
     public sealed class PlaceOrderHandler(HandlerCalls calls) : IMessageHandler<PlaceOrder>
     {

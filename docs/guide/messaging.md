@@ -225,7 +225,16 @@ m.AddConsumer<OrderWorkflowHandler, PlaceOrder>()
  .AddSubscriber<OrderWorkflowHandler, OrderShipped>();
 ```
 
-Mixing them up delivers nothing, and only your app's own handlers are known to it: the first time a type is sent that your app only subscribes to, or published that it only consumes, a warning is logged suggesting the other call. A mix-up between services is not detected.
+Mixing them up delivers nothing. Declare which a type is where producers see it, and the wrong call throws in every process, a web app that only sends included:
+
+```csharp
+[Message("orders.place-order", Kind = MessageKind.Command)] public record PlaceOrder(int OrderId);
+m.MapMessage<OrderPlaced>("orders.order-placed", kind: MessageKind.Event);
+m.UseMessageConventions(c => c.Kind = type => typeof(ICommand).IsAssignableFrom(type) ? MessageKind.Command
+    : typeof(IEvent).IsAssignableFrom(type) ? MessageKind.Event : MessageKind.Unspecified);
+```
+
+Publishing a command, sending an event, or subscribing to a command with `SubscribeAsync` throws `InvalidOperationException`, and a host whose consumer handles an event, or whose subscriber handles a command, fails to start. A type that declares nothing is checked only against your app's own handlers: the first time it is sent while your app only subscribes to it, or published while your app only consumes it, a warning is logged suggesting the other call.
 
 For "every running instance" (local caches, pushing to WebSocket clients) use an instance-scoped subscriber:
 
@@ -424,7 +433,7 @@ m.UseMessageConventions(c =>
 });
 ```
 
-A convention fills only what a type leaves unset: `MapMessage` wins, then `[Message]`, then the convention, then the default. Returning null leaves that type to the next rule. `Topic` works like `Queue`. A convention runs once per type, so it may use reflection; it must give the same answer in every service that shares the type, so put it in shared code. A name that isn't valid fails at startup for handled types, and on the first send of others.
+A convention fills only what a type leaves unset: `MapMessage` wins, then `[Message]`, then the convention, then the default. Returning null leaves that type to the next rule. `Topic` works like `Queue`, and `Kind` declares [commands and events](#send-or-publish). A convention runs once per type, so it may use reflection; it must give the same answer in every service that shares the type, so put it in shared code. A name that isn't valid fails at startup for handled types, and on the first send of others.
 
 ## Registering handlers found by reflection
 

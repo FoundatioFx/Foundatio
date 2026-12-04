@@ -23,12 +23,13 @@ internal sealed class MessageTypeRegistry
         _conventions = conventions;
     }
 
-    public void Map(Type type, string name, string? queue = null, string? topic = null)
+    public void Map(Type type, string name, string? queue = null, string? topic = null, MessageKind kind = MessageKind.Unspecified)
     {
         ArgumentNullException.ThrowIfNull(type);
         var route = new MessageRoute(type, ValidateName(name, nameof(name)),
             ValidateName(queue ?? ApplyConvention(_conventions?.Queue, type, nameof(MessageConventions.Queue)) ?? name, nameof(queue)),
-            ValidateName(topic ?? ApplyConvention(_conventions?.Topic, type, nameof(MessageConventions.Topic)) ?? name, nameof(topic)));
+            ValidateName(topic ?? ApplyConvention(_conventions?.Topic, type, nameof(MessageConventions.Topic)) ?? name, nameof(topic)),
+            kind == MessageKind.Unspecified ? GetConventionalKind(type) : kind);
 
         lock (_lock)
         {
@@ -153,8 +154,11 @@ internal sealed class MessageTypeRegistry
         string name = attribute?.Name is { } attributeName ? ValidateName(attributeName, nameof(MessageAttribute.Name)) : GetConventionalName(type);
         return new MessageRoute(type, name,
             attribute?.Queue is { } queue ? ValidateName(queue, nameof(MessageAttribute.Queue)) : ApplyConvention(_conventions?.Queue, type, nameof(MessageConventions.Queue)) ?? name,
-            attribute?.Topic is { } topic ? ValidateName(topic, nameof(MessageAttribute.Topic)) : ApplyConvention(_conventions?.Topic, type, nameof(MessageConventions.Topic)) ?? name);
+            attribute?.Topic is { } topic ? ValidateName(topic, nameof(MessageAttribute.Topic)) : ApplyConvention(_conventions?.Topic, type, nameof(MessageConventions.Topic)) ?? name,
+            attribute is { Kind: not MessageKind.Unspecified } ? attribute.Kind : GetConventionalKind(type));
     }
+
+    private MessageKind GetConventionalKind(Type type) => _conventions?.Kind?.Invoke(type) ?? MessageKind.Unspecified;
 
     /// <summary>The name <see cref="MessageConventions.Name"/> gives <paramref name="type"/>, or its default name.</summary>
     private string GetConventionalName(Type type) => ApplyConvention(_conventions?.Name, type, nameof(MessageConventions.Name)) ?? GetDefaultName(type);

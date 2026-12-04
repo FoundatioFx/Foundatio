@@ -22,6 +22,15 @@ internal static class HandlerRegistrationValidator
                 throw CreateMissingServiceNameException(runtime, unnamed);
         }
 
+        foreach (var handler in handlers)
+        {
+            var route = runtime.Types.GetRoute(handler.MessageType);
+            if (route.Kind == MessageKind.Event && handler.Kind == MessageHandlerKind.Consumer)
+                throw new InvalidOperationException($"{route.Name} is an event (MessageKind.Event), so it is published and never reaches a consumer. Register {handler.HandlerName} with AddSubscriber instead of AddConsumer.");
+            if (route.Kind == MessageKind.Command && handler.Kind == MessageHandlerKind.Subscriber)
+                throw new InvalidOperationException($"{route.Name} is a command (MessageKind.Command), so it is sent and never reaches a subscriber. Register {handler.HandlerName} with AddConsumer instead of AddSubscriber.");
+        }
+
         foreach (var source in handlers.GroupBy(runtime.GetSource))
         {
             var first = source.First();

@@ -25,4 +25,7 @@ public sealed class MessageAttribute : Attribute
 
     /// <summary>The topic <see cref="IMessageClient.PublishAsync{T}"/> delivers to. Defaults to the message name.</summary>
     public string? Topic { get; set; }
+
+    /// <summary>Whether the type is a command or an event, so sending an event or publishing a command throws. Defaults to <see cref="MessageKind.Unspecified"/>.</summary>
+    public MessageKind Kind { get; set; }
 }

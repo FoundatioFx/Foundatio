@@ -23,4 +23,11 @@ public sealed class MessageConventions
 
     /// <summary>The topic <see cref="IMessageClient.PublishAsync{T}"/> delivers a type to. Defaults to its name.</summary>
     public Func<Type, string?>? Topic { get; set; }
+
+    /// <summary>
+    /// Whether a type is a command or an event, for example from a marker interface:
+    /// <c>type => typeof(ICommand).IsAssignableFrom(type) ? MessageKind.Command : MessageKind.Unspecified</c>. Return
+    /// <see cref="MessageKind.Unspecified"/> to leave a type undeclared.
+    /// </summary>
+    public Func<Type, MessageKind>? Kind { get; set; }
 }

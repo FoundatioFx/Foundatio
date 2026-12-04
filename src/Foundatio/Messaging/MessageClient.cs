@@ -66,6 +66,7 @@ internal sealed class MessageClient : IMessageClient
         options.Validate();
         options = options with { Scope = options.Scope ?? SubscriptionScope.Instance };
 
+        _runtime.Types.GetRoute(typeof(T)).ThrowIfMisdirected(MessageDestinationKind.Topic);
         var registration = MessageHandlerRegistration.ForDelegate(handler, MessageHandlerKind.Subscriber, options);
         registration.Resolve(EmptyServiceProvider.Instance, o => o, _runtime.Options.TestRetryDelay);
         _runtime.RegisterDerivedTypes(typeof(T));
@@ -176,10 +177,11 @@ internal sealed class MessageClient : IMessageClient
 
     private string GetDestinationName<T>(MessageDestinationKind kind, T message, string? destinationOverride) where T : class
     {
+        var route = _runtime.Types.GetRoute(message.GetType());
+        route.ThrowIfMisdirected(kind);
         if (destinationOverride is not null)
             return MessageTypeRegistry.ValidateName(destinationOverride, "options");
 
-        var route = _runtime.Types.GetRoute(message.GetType());
         return kind == MessageDestinationKind.Queue ? route.Queue : route.Topic;
     }
 

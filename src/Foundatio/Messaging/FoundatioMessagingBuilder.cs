@@ -260,14 +260,17 @@ public sealed class FoundatioMessagingBuilder
         return this;
     }
 
-    /// <summary>Gives <typeparamref name="T"/> a stable wire name, and optionally its queue and topic. Same as <see cref="MessageAttribute"/>.</summary>
-    public FoundatioMessagingBuilder MapMessage<T>(string name, string? queue = null, string? topic = null) where T : class
-        => MapMessage(typeof(T), name, queue, topic);
+    /// <summary>
+    /// Gives <typeparamref name="T"/> a stable wire name, and optionally its queue, its topic, and whether it is a
+    /// command or an event. Same as <see cref="MessageAttribute"/>.
+    /// </summary>
+    public FoundatioMessagingBuilder MapMessage<T>(string name, string? queue = null, string? topic = null, MessageKind kind = MessageKind.Unspecified) where T : class
+        => MapMessage(typeof(T), name, queue, topic, kind);
 
     /// <summary>Like <see cref="MapMessage{T}"/>, for a message type found at runtime, for example by scanning assemblies.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="messageType"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="messageType"/> is not a closed class type, or a name is not valid.</exception>
-    public FoundatioMessagingBuilder MapMessage(Type messageType, string name, string? queue = null, string? topic = null)
+    public FoundatioMessagingBuilder MapMessage(Type messageType, string name, string? queue = null, string? topic = null, MessageKind kind = MessageKind.Unspecified)
     {
         ThrowIfForTopics();
         ArgumentNullException.ThrowIfNull(messageType);
@@ -275,7 +278,10 @@ public sealed class FoundatioMessagingBuilder
             throw new ArgumentException($"{messageType.FullName ?? messageType.Name} must be a class with no open generic parameters.", nameof(messageType));
 
         MessageTypeRegistry.ValidateName(name, nameof(name));
-        _registrations.Maps.Add((messageType, name, queue, topic));
+        if (!Enum.IsDefined(kind))
+            throw new ArgumentOutOfRangeException(nameof(kind), kind, "Pass MessageKind.Command, Event or Unspecified.");
+
+        _registrations.Maps.Add((messageType, name, queue, topic, kind));
         return this;
     }
 
