@@ -1,0 +1,158 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Foundatio.Messaging;
+using Foundatio.Testing;
+using Foundatio.Tests.Messaging;
+using Foundatio.Utility;
+using Foundatio.Xunit;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Xunit;
+
+namespace Foundatio.EntityFrameworkCore.Tests.Outbox;
+
+public class OutboxRegistrationTests(ITestOutputHelper output) : TestWithLoggingBase(output)
+{
+    [Fact]
+    public async Task StartAsync_WithAnUnsupportedProvider_FailsTheHost()
+    {
+        using var host = BuildHost(s => s.AddDbContext<TestDbContext>(o => o.UseInMemoryDatabase("outbox")), m => m.UseInMemory().UseOutbox<TestDbContext>());
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync(TestCancellationToken));
+        Assert.Contains("SQL Server, PostgreSQL (Npgsql) and SQLite", ex.Message);
+        Assert.Contains("Microsoft.EntityFrameworkCore.InMemory", ex.Message);
+    }
+
+    [Fact]
+    public async Task StartAsync_WhenTheModelDoesNotMapTheOutbox_FailsTheHost()
+    {
+        using var host = BuildHost(s => s.AddDbContext<UnmappedDbContext>(o => o.UseSqlite("Data Source=:memory:")), m => m.UseInMemory().UseOutbox<UnmappedDbContext>());
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync(TestCancellationToken));
+        Assert.Contains("modelBuilder.AddFoundatioOutbox()", ex.Message);
+    }
+
+    [Fact]
+    public void For_AContextThatDoesNotMapTheOutbox_Throws()
+    {
+        using var host = BuildHost(s => s.AddDbContext<TestDbContext>(o => o.UseSqlite("Data Source=:memory:")).AddDbContext<UnmappedDbContext>(o => o.UseSqlite("Data Source=:memory:")),
+            m => m.UseInMemory().UseOutbox<TestDbContext>());
+        using var scope = host.Services.CreateScope();
+
+        var ex = Assert.Throws<InvalidOperationException>(() => host.Services.GetRequiredService<IMessageOutbox>().For(scope.ServiceProvider.GetRequiredService<UnmappedDbContext>()));
+        Assert.Contains("UnmappedDbContext", ex.Message);
+    }
+
+    [Fact]
+    public void UseOutbox_Twice_Throws()
+    {
+        var services = new ServiceCollection();
+        Assert.Throws<InvalidOperationException>(() => services.AddFoundatioMessaging(m => m.UseInMemory().UseOutbox<TestDbContext>().UseOutbox<TestDbContext>()));
+    }
+
+    /// <summary>
+    /// The test harness waits for the outbox to send what was committed; the message then reaches its handler, and the
+    /// harness records it as sent. Mistakes such as Delay with DeliverAt throw when the message is staged.
+    /// </summary>
+    [Fact]
+    public async Task TestHarness_WaitForIdle_WaitsForTheOutbox()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"outbox_harness_{Guid.NewGuid():N}.db");
+        int handled = 0;
+        using var host = BuildHost(s => s.AddDbContext<TestDbContext>(o => o.UseSqlite($"Data Source={path}")).AddFoundatioTestHarness(),
+            m => m.UseOutbox<TestDbContext>().AddConsumer<OutboxCommand>((_, _, _) =>
+            {
+                handled++;
+                return Task.CompletedTask;
+            }));
+        try
+        {
+            await using (var scope = host.Services.CreateAsyncScope())
+                await scope.ServiceProvider.GetRequiredService<TestDbContext>().Database.EnsureCreatedAsync(TestCancellationToken);
+
+            await host.StartAsync(TestCancellationToken);
+            var harness = host.Services.GetRequiredService<FoundatioTestHarness>();
+            var status = host.Services.GetRequiredService<MessagingStatus>();
+            Assert.Contains(status.GetProcessors(), p => p.Name == "outbox");
+
+            await using (var scope = host.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+                var messages = host.Services.GetRequiredService<IMessageOutbox>().For(db);
+                await Assert.ThrowsAsync<ArgumentException>(() => messages.SendAsync(new OutboxCommand(), new SendOptions { Delay = TimeSpan.FromSeconds(1), DeliverAt = DateTimeOffset.UtcNow }, TestCancellationToken));
+                await messages.SendAsync(new OutboxCommand { Value = 7 }, cancellationToken: TestCancellationToken);
+                Assert.Empty(harness.Sent<OutboxCommand>());
+                await db.SaveChangesAsync(TestCancellationToken);
+            }
+
+            await harness.WaitForIdleAsync(cancellationToken: TestCancellationToken);
+
+            Assert.Equal(7, Assert.Single(harness.Sent<OutboxCommand>()).Value);
+            Assert.Equal(1, handled);
+            Assert.Equal(ProcessingState.Running, status.GetProcessors().Single(p => p.Name == "outbox").State);
+            await host.StopAsync(TestCancellationToken);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>Pooled contexts and context factories get the outbox's interceptor too, so a commit wakes the dispatcher at once.</summary>
+    [Theory]
+    [InlineData("pool")]
+    [InlineData("factory")]
+    public async Task UseOutbox_WithAPooledContextOrAFactory_SendsAtCommit(string registration)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"outbox_{registration}_{Guid.NewGuid():N}.db");
+        using var host = BuildHost(s =>
+        {
+            if (registration == "pool")
+                s.AddDbContextPool<TestDbContext>(o => o.UseSqlite($"Data Source={path}"));
+            else
+                s.AddDbContextFactory<TestDbContext>(o => o.UseSqlite($"Data Source={path}"));
+            s.AddFoundatioTestHarness();
+        }, m => m.UseOutbox<TestDbContext>(o => o.PollInterval = TimeSpan.FromMinutes(5)));
+        try
+        {
+            await using (var scope = host.Services.CreateAsyncScope())
+                await scope.ServiceProvider.GetRequiredService<TestDbContext>().Database.EnsureCreatedAsync(TestCancellationToken);
+
+            await host.StartAsync(TestCancellationToken);
+            var harness = host.Services.GetRequiredService<FoundatioTestHarness>();
+            await Task.Delay(300, TestCancellationToken);
+
+            await using (var scope = host.Services.CreateAsyncScope())
+            {
+                await using var created = registration == "factory" ? await host.Services.GetRequiredService<IDbContextFactory<TestDbContext>>().CreateDbContextAsync(TestCancellationToken) : null;
+                var db = created ?? scope.ServiceProvider.GetRequiredService<TestDbContext>();
+                await host.Services.GetRequiredService<IMessageOutbox>().For(db).SendAsync(new OutboxCommand { Value = 3 }, cancellationToken: TestCancellationToken);
+                await db.SaveChangesAsync(TestCancellationToken);
+            }
+
+            await harness.WaitForIdleAsync(TimeSpan.FromSeconds(5), TestCancellationToken);
+            Assert.Equal(3, Assert.Single(harness.Sent<OutboxCommand>()).Value);
+            await host.StopAsync(TestCancellationToken);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            File.Delete(path);
+        }
+    }
+
+    private IHost BuildHost(Action<IServiceCollection> configureServices, Action<FoundatioMessagingBuilder> configure)
+    {
+        var builder = Host.CreateApplicationBuilder();
+        builder.Logging.ClearProviders();
+        builder.Services.AddSingleton<ILoggerFactory>(Log);
+        configureServices(builder.Services);
+        builder.Services.AddFoundatioMessaging(m => configure(m.UseServiceName("outbox-tests")));
+        return builder.Build();
+    }
+}

@@ -33,6 +33,7 @@
     <Project Path="tests/Foundatio.AzureServiceBus.Tests/Foundatio.AzureServiceBus.Tests.csproj" />
     <Project Path="tests/Foundatio.AzureStorage.Tests/Foundatio.AzureStorage.Tests.csproj" />
     <Project Path="tests/Foundatio.Chaos/Foundatio.Chaos.csproj" />
+    <Project Path="tests/Foundatio.EntityFrameworkCore.Tests/Foundatio.EntityFrameworkCore.Tests.csproj" />
     <Project Path="tests/Foundatio.Kafka.Tests/Foundatio.Kafka.Tests.csproj" />
     <Project Path="tests/Foundatio.RabbitMQ.AppHost/Foundatio.RabbitMQ.AppHost.csproj" />
     <Project Path="tests/Foundatio.RabbitMQ.Tests/Foundatio.RabbitMQ.Tests.csproj" />
@@ -49,6 +50,7 @@
   <Project Path="src/Foundatio.AzureServiceBus/Foundatio.AzureServiceBus.csproj" />
   <Project Path="src/Foundatio.AzureStorage/Foundatio.AzureStorage.csproj" />
   <Project Path="src/Foundatio.DataProtection/Foundatio.DataProtection.csproj" />
+  <Project Path="src/Foundatio.EntityFrameworkCore/Foundatio.EntityFrameworkCore.csproj" />
   <Project Path="src/Foundatio.Extensions.Hosting/Foundatio.Extensions.Hosting.csproj" />
   <Project Path="src/Foundatio.JsonNet/Foundatio.JsonNet.csproj" />
   <Project Path="src/Foundatio.Kafka/Foundatio.Kafka.csproj" />
