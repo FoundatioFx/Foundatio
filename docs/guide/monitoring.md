@@ -277,8 +277,8 @@ builder.Services.AddFoundatioJobs(j => j
     }));
 ```
 
-- Every interval it calls the store's `CountAsync` three times per job name (one sorted-set length each on Redis). `queued` includes jobs waiting for a delay or a retry; `failed` counts the failed jobs the store keeps (`RetainFailedFor`, 7 days by default), so alert on its increase. Aggregate with `max`, as for messages.
-- With Prometheus it is `foundatio_jobs_count`; scale a reports worker with `max(foundatio_jobs_count{foundatio_job_name="MyApp.Reports.GenerateReport",foundatio_job_state=~"queued|running"})`. There is no job age gauge yet.
+- Every interval it calls the store's `CountAsync` three times per job name (one sorted-set length each on Redis). `queued` includes jobs waiting for a delay or a retry; `failed` counts the failed jobs the store keeps (`RetainFailedFor`, 7 days by default), so alert on its increase. As for messages, take `max` across processes within each state, then `sum` the states.
+- With Prometheus it is `foundatio_jobs_count`; scale a reports worker with `sum(max by (foundatio_job_state) (foundatio_jobs_count{foundatio_job_name="MyApp.Reports.GenerateReport",foundatio_job_state=~"queued|running"}))`. There is no job age gauge yet.
 
 ## Cost
 
