@@ -7,14 +7,13 @@ namespace Foundatio.Messaging.Transport;
 public sealed record SqlServerMessageTransportOptions
 {
     /// <summary>
-    /// The database schema the transport's tables (<c>messages</c>, <c>message_subscriptions</c>,
-    /// <c>message_deduplication</c>) and its <c>message_batch</c> table type live in: letters, digits and underscores.
-    /// Defaults to <c>foundatio</c>.
+    /// The database schema the transport's tables (<c>messages</c>, <c>message_subscriptions</c> and
+    /// <c>message_deduplication</c>) live in: letters, digits and underscores. Defaults to <c>foundatio</c>.
     /// </summary>
     public string Schema { get; init; } = "foundatio";
 
     /// <summary>
-    /// True, the default, to create the schema, tables and table type on first use when they don't exist. Set it to false
+    /// True, the default, to create the schema and tables on first use when they don't exist. Set it to false
     /// when your migrations create them from <see cref="SqlServerMessageTransport.GetSchemaScript"/>.
     /// </summary>
     public bool CreateSchema { get; init; } = true;

@@ -10,7 +10,6 @@ using Foundatio.Extensions;
 using Foundatio.SqlServer;
 using Foundatio.SqlServer.Utility;
 using Microsoft.Data.SqlClient;
-using Microsoft.Data.SqlClient.Server;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -39,26 +38,16 @@ public sealed class SqlServerMessageTransport : IMessageTransport
 {
     internal const int MaxNameLength = 200;
     internal const int MaxReceiveBatch = 100;
+    private const int MaxMessagesPerCommand = 100;
     private const long MaxMessageSizeLimit = 1024L * 1024 * 1024;
     private const int DeleteBatchSize = 5000;
     private static readonly TimeSpan PruneInterval = TimeSpan.FromSeconds(30);
 
-    private static readonly SqlMetaData[] BatchColumns =
-    [
-        new("ordinal", SqlDbType.Int),
-        new("message_id", SqlDbType.NVarChar, OutgoingMessage.MaxIdLength),
-        new("body", SqlDbType.VarBinary, SqlMetaData.Max),
-        new("headers", SqlDbType.NVarChar, SqlMetaData.Max),
-        new("group_key", SqlDbType.NVarChar, OutgoingMessage.MaxIdLength),
-        new("deduplication_id", SqlDbType.NVarChar, OutgoingMessage.MaxIdLength),
-        new("delay_us", SqlDbType.BigInt)
-    ];
-
     private readonly ConcurrentDictionary<SqlServerMessageReceiver, byte> _receivers = new();
     private readonly ConcurrentDictionary<string, Pulse> _pulses = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _disposing = new();
-    private readonly string _batchType;
-    private readonly string _sendSql;
+    private readonly ConcurrentDictionary<(MessageDestinationKind Kind, int Count, bool Deduplicate), string> _sendSql = new();
+    private readonly string _deduplication;
     private readonly string _createSubscriptionSql;
     private readonly string _statsSql;
     private readonly string _deleteSql;
@@ -90,8 +79,7 @@ public sealed class SqlServerMessageTransport : IMessageTransport
         Logger = (Options.LoggerFactory ?? NullLoggerFactory.Instance).CreateLogger<SqlServerMessageTransport>();
         Messages = Database.Table("messages");
         Subscriptions = Database.Table("message_subscriptions");
-        string deduplication = Database.Table("message_deduplication");
-        _batchType = Database.Table("message_batch");
+        _deduplication = Database.Table("message_deduplication");
         Capabilities = new TransportCapabilities
         {
             MaxDelay = null,
@@ -108,46 +96,10 @@ public sealed class SqlServerMessageTransport : IMessageTransport
         };
 
         const string Now = "DECLARE @now datetime2(7) = SYSUTCDATETIME();\n";
-        string insertColumns = "source, message_id, body, headers, group_key, enqueued_at, due_at, delivery_count";
-        string insertValues = $"m.message_id, m.body, m.headers, m.group_key, @now, CASE WHEN m.delay_us IS NULL THEN @now ELSE {Jobs.Store.SqlServerJobStore.AddMicroseconds("@now", "m.delay_us")} END, 0";
         _createSubscriptionSql = $"""
-            IF NOT EXISTS (SELECT 1 FROM {Subscriptions} WITH (UPDLOCK, HOLDLOCK) WHERE source = @source)
-                INSERT INTO {Subscriptions} (source, topic, name, expires_at, created_at) VALUES (@source, @topic, @name, NULL, SYSUTCDATETIME());
-            """;
-        _sendSql = $"""
-            SET NOCOUNT ON; SET XACT_ABORT ON;
-            {Now}DECLARE @accepted TABLE (ordinal int PRIMARY KEY);
-            DECLARE @remembered TABLE (deduplication_id nvarchar(128) {SqlServerDatabase.Ordinal} PRIMARY KEY);
-            BEGIN TRAN;
-            IF @kind = 2
-            BEGIN
-                {_createSubscriptionSql}
-            END
-            INSERT INTO @accepted (ordinal) SELECT ordinal FROM @messages WHERE deduplication_id IS NULL;
-            IF EXISTS (SELECT 1 FROM @messages WHERE deduplication_id IS NOT NULL)
-            BEGIN
-                DELETE d FROM {deduplication} d JOIN @messages m ON m.deduplication_id = d.deduplication_id
-                WHERE d.destination = @destination AND d.expires_at <= @now;
-                INSERT INTO {deduplication} (destination, deduplication_id, expires_at)
-                OUTPUT inserted.deduplication_id INTO @remembered
-                SELECT @destination, m.deduplication_id, {Jobs.Store.SqlServerJobStore.AddMicroseconds("@now", "@window_us")}
-                FROM (SELECT DISTINCT deduplication_id FROM @messages WHERE deduplication_id IS NOT NULL) m
-                WHERE NOT EXISTS (SELECT 1 FROM {deduplication} d WITH (UPDLOCK, HOLDLOCK) WHERE d.destination = @destination AND d.deduplication_id = m.deduplication_id);
-                INSERT INTO @accepted (ordinal)
-                SELECT MIN(m.ordinal) FROM @messages m JOIN @remembered r ON r.deduplication_id = m.deduplication_id GROUP BY m.deduplication_id;
-            END
-            IF @kind = 1
-                INSERT INTO {Messages} ({insertColumns})
-                SELECT s.source, {insertValues}
-                FROM {Subscriptions} s WITH (INDEX([IX_message_subscriptions_topic])) CROSS JOIN @messages m
-                WHERE s.topic = @topic AND (s.expires_at IS NULL OR s.expires_at > @now) AND m.ordinal IN (SELECT ordinal FROM @accepted)
-                ORDER BY m.ordinal, s.source;
-            ELSE
-                INSERT INTO {Messages} ({insertColumns})
-                SELECT @source, {insertValues}
-                FROM @messages m WHERE m.ordinal IN (SELECT ordinal FROM @accepted)
-                ORDER BY m.ordinal;
-            COMMIT;
+            INSERT INTO {Subscriptions} (source, topic, name, expires_at, created_at)
+            SELECT @source, @topic, @name, NULL, SYSUTCDATETIME()
+            WHERE NOT EXISTS (SELECT 1 FROM {Subscriptions} WITH (UPDLOCK, HOLDLOCK) WHERE source = @source);
             """;
 
         _statsSql = $"""
@@ -171,7 +123,7 @@ public sealed class SqlServerMessageTransport : IMessageTransport
         _pruneSql = $"""
             SET NOCOUNT ON;
             DECLARE @now datetime2(7) = SYSUTCDATETIME(), @source nvarchar(450);
-            DELETE TOP (1000) FROM {deduplication} WITH (READPAST, INDEX([IX_message_deduplication_expires])) WHERE expires_at <= @now;
+            DELETE TOP (1000) FROM {_deduplication} WITH (READPAST, INDEX([IX_message_deduplication_expires])) WHERE expires_at <= @now;
             WHILE 1 = 1
             BEGIN
                 SELECT TOP (1) @source = source FROM {Subscriptions} WITH (READPAST) WHERE expires_at <= @now;
@@ -201,7 +153,7 @@ public sealed class SqlServerMessageTransport : IMessageTransport
     internal string Subscriptions { get; }
 
     /// <summary>
-    /// Returns the idempotent T-SQL that creates the transport's schema, tables, indexes and table type when they don't
+    /// Returns the idempotent T-SQL that creates the transport's schema, tables and indexes when they don't
     /// exist, for an app's migrations. It is one batch, without <c>GO</c>. Needs SQL Server 2016 or later.
     /// </summary>
     /// <param name="options">The options the transport will use; only <see cref="SqlServerMessageTransportOptions.Schema"/> matters.</param>
@@ -251,16 +203,6 @@ public sealed class SqlServerMessageTransport : IMessageTransport
                 );
                 CREATE INDEX [IX_message_deduplication_expires] ON {quoted}.[message_deduplication] (expires_at);
             END
-            IF TYPE_ID(N'{schema}.message_batch') IS NULL
-                CREATE TYPE {quoted}.[message_batch] AS TABLE (
-                    ordinal int NOT NULL PRIMARY KEY,
-                    message_id nvarchar({OutgoingMessage.MaxIdLength}) NOT NULL,
-                    body varbinary(max) NOT NULL,
-                    headers nvarchar(max) NULL,
-                    group_key nvarchar({OutgoingMessage.MaxIdLength}) NULL,
-                    deduplication_id nvarchar({OutgoingMessage.MaxIdLength}) {Ordinal} NULL,
-                    delay_us bigint NULL
-                );
             """;
     }
 
@@ -300,32 +242,38 @@ public sealed class SqlServerMessageTransport : IMessageTransport
 
         StartPruning();
         var now = TimeProvider.GetUtcNow();
-        var records = messages.Select((message, ordinal) => ToRecord(message, ordinal, now)).ToList();
-        string destinationKey = destination.Kind switch
-        {
-            MessageDestinationKind.Queue => SourceKey(target!),
-            MessageDestinationKind.Subscription => SourceKey(target!),
-            _ => "t:" + destination.Name
-        };
-
+        string destinationKey = target is not null ? SourceKey(target) : "t:" + destination.Name;
         try
         {
             var lease = await Database.OpenForWriteAsync(cancellationToken).AnyContext();
             await using (lease.ConfigureAwait(false))
             {
-                await SqlServerDatabase.RetryOnDeadlockAsync(async () =>
+                for (int offset = 0; offset < messages.Count; offset += MaxMessagesPerCommand)
                 {
-                    await using var command = SqlServerDatabase.Command(lease.Connection, _sendSql, lease.Transaction);
-                    command.Parameters.Add(new SqlParameter("@messages", SqlDbType.Structured) { TypeName = _batchType, Value = records });
-                    command.Parameters.Add(new SqlParameter("@kind", SqlDbType.TinyInt) { Value = destination.Kind switch { MessageDestinationKind.Topic => 1, MessageDestinationKind.Subscription => 2, _ => 0 } });
-                    command.Parameters.Add(Text("@destination", destinationKey));
-                    command.Parameters.Add(Text("@source", target is null ? null : SourceKey(target)));
-                    command.Parameters.Add(Text("@topic", destination.Kind == MessageDestinationKind.Queue ? null : destination.Name));
-                    command.Parameters.Add(Text("@name", destination.SubscriptionName));
-                    command.Parameters.Add(new SqlParameter("@window_us", SqlDbType.BigInt) { Value = Jobs.Store.SqlServerJobStore.ToMicroseconds(Options.DeduplicationWindow) });
-                    await command.ExecuteNonQueryAsync(CancellationToken.None).AnyContext();
-                    return true;
-                }, canRetry: !lease.IsCallers).AnyContext();
+                    int count = Math.Min(MaxMessagesPerCommand, messages.Count - offset);
+                    bool deduplicate = false;
+                    for (int i = offset; i < offset + count && !deduplicate; i++)
+                        deduplicate = messages[i].DeduplicationId is not null;
+
+                    string sql = _sendSql.GetOrAdd((destination.Kind, count, deduplicate), key => CreateSendSql(key.Kind, key.Count, key.Deduplicate));
+                    await SqlServerDatabase.RetryOnDeadlockAsync(async () =>
+                    {
+                        await using var command = SqlServerDatabase.Command(lease.Connection, sql, lease.Transaction);
+                        var parameters = command.Parameters;
+                        parameters.Add(Text("@source", target is null ? null : destinationKey));
+                        parameters.Add(Text("@destination", destinationKey));
+                        parameters.Add(Text("@topic", destination.Kind == MessageDestinationKind.Queue ? null : destination.Name));
+                        parameters.Add(Text("@name", destination.SubscriptionName));
+                        if (deduplicate)
+                            parameters.Add(new SqlParameter("@window_us", SqlDbType.BigInt) { Value = Jobs.Store.SqlServerJobStore.ToMicroseconds(Options.DeduplicationWindow) });
+
+                        for (int i = 0; i < count; i++)
+                            AddMessage(parameters, i, messages[offset + i], now);
+
+                        await command.ExecuteNonQueryAsync(CancellationToken.None).AnyContext();
+                        return true;
+                    }, canRetry: !lease.IsCallers).AnyContext();
+                }
             }
         }
         catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
@@ -574,29 +522,84 @@ public sealed class SqlServerMessageTransport : IMessageTransport
         }
     }
 
-    private SqlDataRecord ToRecord(OutgoingMessage message, int ordinal, DateTimeOffset now)
+    private static void AddMessage(SqlParameterCollection parameters, int row, OutgoingMessage message, DateTimeOffset now)
     {
-        var record = new SqlDataRecord(BatchColumns);
-        record.SetInt32(0, ordinal);
-        record.SetString(1, message.MessageId);
-        record.SetBytes(2, 0, ToArray(message.Body), 0, message.Body.Length);
-        SetString(record, 3, HeaderJson.Write(message.Headers));
-        SetString(record, 4, message.GroupKey);
-        SetString(record, 5, message.DeduplicationId);
-        if (message.DeliverAt is { } deliverAt && deliverAt > now)
-            record.SetInt64(6, Jobs.Store.SqlServerJobStore.ToMicroseconds(deliverAt - now));
-        else
-            record.SetDBNull(6);
-
-        return record;
+        string suffix = row.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        parameters.Add(new SqlParameter("@i" + suffix, SqlDbType.NVarChar, OutgoingMessage.MaxIdLength) { Value = message.MessageId });
+        parameters.Add(new SqlParameter("@b" + suffix, SqlDbType.VarBinary, -1) { Value = ToArray(message.Body) });
+        parameters.Add(new SqlParameter("@h" + suffix, SqlDbType.NVarChar, -1) { Value = (object?)HeaderJson.Write(message.Headers) ?? DBNull.Value });
+        parameters.Add(new SqlParameter("@g" + suffix, SqlDbType.NVarChar, OutgoingMessage.MaxIdLength) { Value = (object?)message.GroupKey ?? DBNull.Value });
+        parameters.Add(new SqlParameter("@u" + suffix, SqlDbType.NVarChar, OutgoingMessage.MaxIdLength) { Value = (object?)message.DeduplicationId ?? DBNull.Value });
+        parameters.Add(new SqlParameter("@d" + suffix, SqlDbType.BigInt)
+        {
+            Value = message.DeliverAt is { } deliverAt && deliverAt > now ? Jobs.Store.SqlServerJobStore.ToMicroseconds(deliverAt - now) : DBNull.Value
+        });
     }
 
-    private static void SetString(SqlDataRecord record, int ordinal, string? value)
+    /// <summary>
+    /// The statement that sends <paramref name="count"/> messages, each as parameters @iN, @bN, @hN, @gN, @uN and @dN (id,
+    /// body, headers, group key, deduplication id, delay): one INSERT without deduplication ids, and otherwise a
+    /// transaction that remembers the ids first and sends only the messages whose id is new.
+    /// </summary>
+    private string CreateSendSql(MessageDestinationKind kind, int count, bool deduplicate)
     {
-        if (value is null)
-            record.SetDBNull(ordinal);
-        else
-            record.SetString(ordinal, value);
+        var rows = new System.Text.StringBuilder(count * 48);
+        for (int i = 0; i < count; i++)
+            rows.Append(i == 0 ? "" : ", ").Append(System.Globalization.CultureInfo.InvariantCulture, $"({i}, @i{i}, @b{i}, @h{i}, @g{i}, @u{i}, @d{i})");
+
+        string due = $"CASE WHEN m.delay_us IS NULL THEN @now ELSE {Jobs.Store.SqlServerJobStore.AddMicroseconds("@now", "m.delay_us")} END";
+        const string Columns = "source, message_id, body, headers, group_key, enqueued_at, due_at, delivery_count";
+        string values = $"m.message_id, m.body, m.headers, m.group_key, @now, {due}, 0";
+        string messages = deduplicate ? "@messages m" : $"(VALUES {rows}) m (ordinal, message_id, body, headers, group_key, deduplication_id, delay_us)";
+        string accepted = deduplicate ? "m.ordinal IN (SELECT ordinal FROM @accepted)" : "1 = 1";
+        string insert = kind == MessageDestinationKind.Topic
+            ? $"""
+                INSERT INTO {Messages} ({Columns})
+                SELECT s.source, {values}
+                FROM {Subscriptions} s WITH (INDEX([IX_message_subscriptions_topic])) CROSS JOIN {messages}
+                WHERE s.topic = @topic AND (s.expires_at IS NULL OR s.expires_at > @now) AND {accepted}
+                ORDER BY m.ordinal, s.source;
+                """
+            : $"""
+                INSERT INTO {Messages} ({Columns})
+                SELECT @source, {values} FROM {messages} WHERE {accepted}
+                ORDER BY m.ordinal;
+                """;
+        string subscribe = kind == MessageDestinationKind.Subscription ? _createSubscriptionSql : "";
+
+        if (!deduplicate)
+        {
+            return $"""
+                SET NOCOUNT ON; SET XACT_ABORT ON;
+                DECLARE @now datetime2(7) = SYSUTCDATETIME();
+                {subscribe}
+                {insert}
+                """;
+        }
+
+        return $"""
+            SET NOCOUNT ON; SET XACT_ABORT ON;
+            DECLARE @now datetime2(7) = SYSUTCDATETIME();
+            DECLARE @messages TABLE (ordinal int PRIMARY KEY, message_id nvarchar({OutgoingMessage.MaxIdLength}), body varbinary(max), headers nvarchar(max),
+                group_key nvarchar({OutgoingMessage.MaxIdLength}), deduplication_id nvarchar({OutgoingMessage.MaxIdLength}) {SqlServerDatabase.Ordinal}, delay_us bigint);
+            DECLARE @accepted TABLE (ordinal int PRIMARY KEY);
+            DECLARE @remembered TABLE (deduplication_id nvarchar({OutgoingMessage.MaxIdLength}) {SqlServerDatabase.Ordinal} PRIMARY KEY);
+            INSERT INTO @messages VALUES {rows};
+            BEGIN TRAN;
+            {subscribe}
+            INSERT INTO @accepted (ordinal) SELECT ordinal FROM @messages WHERE deduplication_id IS NULL;
+            DELETE d FROM {_deduplication} d JOIN @messages m ON m.deduplication_id = d.deduplication_id
+            WHERE d.destination = @destination AND d.expires_at <= @now;
+            INSERT INTO {_deduplication} (destination, deduplication_id, expires_at)
+            OUTPUT inserted.deduplication_id INTO @remembered
+            SELECT @destination, m.deduplication_id, {Jobs.Store.SqlServerJobStore.AddMicroseconds("@now", "@window_us")}
+            FROM (SELECT DISTINCT deduplication_id FROM @messages WHERE deduplication_id IS NOT NULL) m
+            WHERE NOT EXISTS (SELECT 1 FROM {_deduplication} d WITH (UPDLOCK, HOLDLOCK) WHERE d.destination = @destination AND d.deduplication_id = m.deduplication_id);
+            INSERT INTO @accepted (ordinal)
+            SELECT MIN(m.ordinal) FROM @messages m JOIN @remembered r ON r.deduplication_id = m.deduplication_id GROUP BY m.deduplication_id;
+            {insert}
+            COMMIT;
+            """;
     }
 
     private static byte[] ToArray(ReadOnlyMemory<byte> body)

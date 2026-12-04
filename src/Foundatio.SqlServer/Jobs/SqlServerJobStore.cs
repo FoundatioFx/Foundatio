@@ -117,9 +117,40 @@ public sealed class SqlServerJobStore : IJobStore
 
         _getSql = $"SELECT {Columns} FROM {_jobs} WHERE id = @id AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME());";
 
+        string claimRequest = "OPENJSON(@request) WITH (name nvarchar(200) '$.n', most int '$.m') n";
+        string claimUpdate = $"""
+            state = 1, attempt = j.attempt + 1, claim_token = LOWER(REPLACE(CONVERT(nvarchar(36), NEWID()), N'-', N'')),
+                worker_id = @worker_id, lease_expires_at = @lease_expires, due_at = @lease_expires,
+                started_at = ISNULL(j.started_at, @now), updated_at = @now, deduplication_active = 0
+            """;
+        string claimOutput = String.Join(", ", Columns.Split(", ").Select(c => "inserted." + c));
         _claimSql = $"""
             SET NOCOUNT ON; SET XACT_ABORT ON; SET DEADLOCK_PRIORITY LOW;
             {Now}DECLARE @lease_expires datetime2(7) = {AddMicroseconds("@now", "@lease_us")};
+
+            -- When no job due among the candidates has a concurrency key, as for most jobs, one statement claims them.
+            IF NOT EXISTS (
+                SELECT 1 FROM {claimRequest} CROSS APPLY (
+                    SELECT TOP (CASE WHEN n.most <= 0 THEN 0 ELSE n.most + {ClaimSlack} END) j.concurrency_key
+                    FROM {_jobs} j WITH (READPAST, INDEX([IX_jobs_due]))
+                    WHERE j.name = n.name COLLATE Latin1_General_100_BIN2 AND j.due_at IS NOT NULL AND j.due_at <= @now
+                    ORDER BY j.due_at, j.seq) j
+                WHERE j.concurrency_key IS NOT NULL)
+            BEGIN
+                WITH candidates AS (
+                    SELECT j.id, j.due_at, j.seq, n.most, ROW_NUMBER() OVER (PARTITION BY j.name ORDER BY j.due_at, j.seq) AS name_rank
+                    FROM {claimRequest} CROSS APPLY (
+                        SELECT TOP (CASE WHEN n.most <= 0 THEN 0 ELSE n.most END) j.id, j.name, j.due_at, j.seq
+                        FROM {_jobs} j WITH (UPDLOCK, ROWLOCK, READPAST, INDEX([IX_jobs_due]))
+                        WHERE j.name = n.name COLLATE Latin1_General_100_BIN2 AND j.due_at IS NOT NULL AND j.due_at <= @now AND j.concurrency_key IS NULL
+                        ORDER BY j.due_at, j.seq) j),
+                picked AS (SELECT TOP (@max) id, due_at, seq FROM candidates WHERE name_rank <= most ORDER BY due_at, seq)
+                UPDATE j SET {claimUpdate}
+                OUTPUT {claimOutput}, p.due_at, p.seq
+                FROM picked p JOIN {_jobs} j WITH (FORCESEEK) ON j.id = p.id;
+                RETURN;
+            END
+
             DECLARE @names TABLE (name nvarchar(200) {SqlServerDatabase.Ordinal} PRIMARY KEY, most int NOT NULL);
             DECLARE @c TABLE (
                 id nvarchar(450) {SqlServerDatabase.Ordinal} PRIMARY KEY,
@@ -134,7 +165,7 @@ public sealed class SqlServerJobStore : IJobStore
                 park bit NOT NULL DEFAULT 0,
                 pick bit NOT NULL DEFAULT 0);
             DECLARE @round int = 0, @parked int = 1;
-            INSERT INTO @names (name, most) SELECT name, most FROM OPENJSON(@request) WITH (name nvarchar(200) '$.n', most int '$.m');
+            INSERT INTO @names (name, most) SELECT name, most FROM {claimRequest};
 
             BEGIN TRAN;
             -- Take the jobs due longest of each name, skipping those other claims hold, and set aside the queued ones whose
@@ -188,10 +219,8 @@ public sealed class SqlServerJobStore : IJobStore
             INSERT INTO {_keys} (name, concurrency_key, job_id)
             SELECT name, concurrency_key, id FROM @c WHERE pick = 1 AND concurrency_key IS NOT NULL AND holder IS NULL;
 
-            UPDATE j SET state = 1, attempt = j.attempt + 1, claim_token = LOWER(REPLACE(CONVERT(nvarchar(36), NEWID()), N'-', N'')),
-                worker_id = @worker_id, lease_expires_at = @lease_expires, due_at = @lease_expires,
-                started_at = ISNULL(j.started_at, @now), updated_at = @now, deduplication_active = 0
-            OUTPUT {String.Join(", ", Columns.Split(", ").Select(c => "inserted." + c))}, c.due_at, c.seq
+            UPDATE j SET {claimUpdate}
+            OUTPUT {claimOutput}, c.due_at, c.seq
             FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id
             WHERE c.pick = 1;
             COMMIT;
@@ -217,9 +246,20 @@ public sealed class SqlServerJobStore : IJobStore
         _completeSql = $"""
             SET NOCOUNT ON; SET XACT_ABORT ON;
             {Now}DECLARE @available datetime2(7) = {AddMicroseconds("@now", "@retry_us")};
-            DECLARE @done TABLE (name nvarchar(200) {SqlServerDatabase.Ordinal}, concurrency_key nvarchar(400) {SqlServerDatabase.Ordinal});
-            DECLARE @name nvarchar(200), @key nvarchar(400);
+            DECLARE @name nvarchar(200), @key nvarchar(400), @retain_until datetime2(7);
             BEGIN TRAN;
+            SELECT @name = name, @key = concurrency_key, @retain_until = retain_until FROM {_jobs} WITH (UPDLOCK, ROWLOCK)
+            WHERE id = @id AND claim_token = @claim_token AND state = 1;
+            IF @@ROWCOUNT = 0
+            BEGIN
+                COMMIT;
+                SELECT 0;
+                RETURN;
+            END
+            -- A run that finishes with no retention left is deleted at once rather than left for the sweep.
+            IF @state <> 0 AND @retain_us = 0 AND (@retain_until IS NULL OR @retain_until <= @now)
+                DELETE FROM {_jobs} WHERE id = @id;
+            ELSE
             UPDATE {_jobs} SET state = @state, claim_token = NULL, worker_id = NULL, lease_expires_at = NULL, updated_at = @now,
                 available_at = CASE WHEN @state = 0 THEN @available ELSE available_at END,
                 due_at = CASE WHEN @state = 0 THEN @available ELSE NULL END,
@@ -229,15 +269,7 @@ public sealed class SqlServerJobStore : IJobStore
                 message = CASE WHEN @state <> 0 AND @has_message = 1 THEN @message ELSE message END,
                 error = CASE WHEN @has_error = 1 THEN @error WHEN @state = 2 THEN NULL ELSE error END,
                 payload = CASE WHEN @state = 2 THEN NULL ELSE payload END
-            OUTPUT inserted.name, inserted.concurrency_key INTO @done
-            WHERE id = @id AND claim_token = @claim_token AND state = 1;
-            SELECT @name = name, @key = concurrency_key FROM @done;
-            IF @@ROWCOUNT = 0
-            BEGIN
-                COMMIT;
-                SELECT 0;
-                RETURN;
-            END
+            WHERE id = @id;
             IF @key IS NOT NULL
             BEGIN
                 DELETE FROM {_keys} WHERE name = @name AND concurrency_key = @key AND job_id = @id;
