@@ -37,7 +37,13 @@ public static class OutboxModelBuilderExtensions
         entity.Property(m => m.GroupKey).HasMaxLength(128);
         entity.Property(m => m.DeduplicationId).HasMaxLength(128);
         entity.Property(m => m.LastError).HasMaxLength(2000);
-        entity.HasIndex(m => new { m.ParkedAt, m.AvailableAt });
+        // The claim reads due messages in (ParkedAt, CreatedAt) order, so it stops after the batch it takes instead of
+        // sorting every due row. AvailableAt is included on SQL Server and PostgreSQL, so due rows are told from claimed
+        // ones without reading the table; the annotations are theirs, and other providers ignore them.
+        string[] included = [nameof(OutboxMessage.AvailableAt)];
+        entity.HasIndex(m => new { m.ParkedAt, m.CreatedAt })
+            .HasAnnotation("SqlServer:Include", included)
+            .HasAnnotation("Npgsql:IndexInclude", included);
         return entity;
     }
 }

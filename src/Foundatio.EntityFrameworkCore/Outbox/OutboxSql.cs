@@ -48,25 +48,27 @@ internal sealed class OutboxSql
 
         Claim = dialect switch
         {
+            // Ordering by ParkedAt, which is null for every due row, too lets the claim read the (ParkedAt, CreatedAt) index
+            // in order and stop after @max rows; PostgreSQL sorts every due row without it.
             // UPDLOCK, READPAST: concurrent claims skip each other's rows, and rows an uncommitted transaction inserted,
             // instead of waiting. The hints take locks under READ_COMMITTED_SNAPSHOT too. READPAST needs READ COMMITTED,
             // which a pooled connection may not be in: the pool keeps the isolation level a TransactionScope (Serializable
             // by default) left on it.
             OutboxDialect.SqlServer => $"""
                 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
-                WITH due AS (SELECT TOP (@max) * FROM {table} WITH (ROWLOCK, UPDLOCK, READPAST) WHERE {due} ORDER BY {createdAt})
+                WITH due AS (SELECT TOP (@max) * FROM {table} WITH (ROWLOCK, UPDLOCK, READPAST) WHERE {due} ORDER BY {parkedAt}, {createdAt})
                 UPDATE due SET {availableAt} = {After("@lease")}, {attempts} = {attempts} + 1
                 OUTPUT {String.Join(", ", ClaimedProperties.Select(p => "inserted." + column(p)))};
                 """,
             OutboxDialect.PostgreSql => $"""
                 UPDATE {table} SET {availableAt} = {After("@lease")}, {attempts} = {attempts} + 1
-                WHERE {id} IN (SELECT {id} FROM {table} WHERE {due} ORDER BY {createdAt} LIMIT @max FOR UPDATE SKIP LOCKED)
+                WHERE {id} IN (SELECT {id} FROM {table} WHERE {due} ORDER BY {parkedAt}, {createdAt} LIMIT @max FOR UPDATE SKIP LOCKED)
                 RETURNING {claimed};
                 """,
             // SQLite has one writer at a time, so the statement claims atomically without row locks.
             _ => $"""
                 UPDATE {table} SET {availableAt} = {After("@lease")}, {attempts} = {attempts} + 1
-                WHERE {id} IN (SELECT {id} FROM {table} WHERE {due} ORDER BY {createdAt} LIMIT @max)
+                WHERE {id} IN (SELECT {id} FROM {table} WHERE {due} ORDER BY {parkedAt}, {createdAt} LIMIT @max)
                 RETURNING {claimed};
                 """
         };

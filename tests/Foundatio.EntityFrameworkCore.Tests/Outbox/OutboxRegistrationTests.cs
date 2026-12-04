@@ -50,6 +50,19 @@ public class OutboxRegistrationTests(ITestOutputHelper output) : TestWithLogging
         Assert.Contains("UnmappedDbContext", ex.Message);
     }
 
+    /// <summary>The claim's order is indexed, with AvailableAt included where the database can, so a claim reads only the batch it takes.</summary>
+    [Fact]
+    public void AddFoundatioOutbox_IndexesTheClaimOrder()
+    {
+        using var db = new TestDbContext(new DbContextOptionsBuilder<TestDbContext>().UseSqlite("Data Source=:memory:").Options);
+
+        var index = Assert.Single(db.Model.FindEntityType(typeof(OutboxMessage))!.GetIndexes());
+
+        Assert.Equal([nameof(OutboxMessage.ParkedAt), nameof(OutboxMessage.CreatedAt)], index.Properties.Select(p => p.Name));
+        Assert.Equal([nameof(OutboxMessage.AvailableAt)], (string[])index["SqlServer:Include"]!);
+        Assert.Equal([nameof(OutboxMessage.AvailableAt)], (string[])index["Npgsql:IndexInclude"]!);
+    }
+
     [Fact]
     public void UseOutbox_Twice_Throws()
     {
