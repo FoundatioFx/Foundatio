@@ -19,7 +19,9 @@ namespace Foundatio.Messaging.Transport;
 /// <remarks>
 /// RabbitMQ counts every unacknowledged delivery against its consumer's prefetch, the ones being handled as well as
 /// the ones buffered. So the consumer's prefetch starts at twice <see cref="ReceiverOptions.PrefetchCount"/>, which
-/// Foundatio sets to the number of messages it handles at once: room for those, and as many again buffered ahead. A
+/// Foundatio sets to the number of messages it handles at once: room for those, and as many again buffered ahead.
+/// With <see cref="RabbitMQMessageTransportOptions.ConsumerTimeout"/> set it starts at the handler slots alone, since
+/// the broker times each buffered delivery too. A
 /// quorum queue grants more deliveries only as acknowledgements reach it, so a small prefetch caps fast handlers at what
 /// it covers per round trip. Once settlements show how long a delivery is held, the prefetch adds what the handlers get
 /// through in <see cref="PrefetchHorizon"/>, at most <see cref="MaxPrefetchAhead"/> and the bodies that fit in
@@ -72,7 +74,10 @@ internal sealed class RabbitMQMessageReceiver : IMessageReceiver
         _queue = queue;
         _topicExchange = topicExchange;
         _slots = Math.Max(1, options.PrefetchCount);
-        _minPrefetch = (ushort)Math.Clamp(2L * options.PrefetchCount, 1, UInt16.MaxValue);
+        // RabbitMQ times a delivery against ConsumerTimeout from when it is sent to the consumer, so with one set, no
+        // delivery is buffered behind a full set of handler runs: only fast handlers' deliveries are read ahead.
+        long buffered = transport.Options.ConsumerTimeout is null ? options.PrefetchCount : 0;
+        _minPrefetch = (ushort)Math.Clamp(options.PrefetchCount + buffered, 1, UInt16.MaxValue);
     }
 
     public MessageSource Source { get; }

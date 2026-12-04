@@ -51,6 +51,21 @@ public class RabbitMQMessageTransportOptionsTests(ITestOutputHelper output) : Te
     }
 
     [Theory]
+    [InlineData(null, 8)]
+    [InlineData(45 * 60, 4)]
+    public async Task ConsumerTimeout_WhenSet_StartsThePrefetchAtTheHandlerSlots(int? timeoutSeconds, int expectedPrefetch)
+    {
+        await using var transport = new RabbitMQMessageTransport(new RabbitMQMessageTransportOptions
+        {
+            ConnectionString = ConnectionString,
+            ConsumerTimeout = timeoutSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null
+        });
+        var receiver = new RabbitMQMessageReceiver(transport, Foundatio.Messaging.MessageSource.Queue("exports"), "foundatio.queue.exports", null, new ReceiverOptions { PrefetchCount = 4 });
+
+        Assert.Equal(expectedPrefetch, receiver.GetWantedPrefetch());
+    }
+
+    [Theory]
     [InlineData(1024)]
     [InlineData(512L * 1024 * 1024 + 1)]
     public void Constructor_WithAMaxMessageSizeOutOfRange_Throws(long maxMessageSize)
