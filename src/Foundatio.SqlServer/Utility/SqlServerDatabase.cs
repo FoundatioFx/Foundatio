@@ -97,8 +97,11 @@ internal sealed class SqlServerDatabase
         return command;
     }
 
-    /// <summary>Runs <paramref name="operation"/> again, up to a few times, when SQL Server chose it as a deadlock victim (which rolled it back).</summary>
-    public static async Task<T> RetryOnDeadlockAsync<T>(Func<Task<T>> operation, bool canRetry = true)
+    /// <summary>
+    /// Runs <paramref name="operation"/> again, up to a few times, when SQL Server chose it as a deadlock victim (which
+    /// rolled it back), or, with <paramref name="retryOnDuplicateKey"/>, when it lost a race to insert a key.
+    /// </summary>
+    public static async Task<T> RetryOnDeadlockAsync<T>(Func<Task<T>> operation, bool canRetry = true, bool retryOnDuplicateKey = false)
     {
         for (int attempt = 1; ; attempt++)
         {
@@ -106,7 +109,7 @@ internal sealed class SqlServerDatabase
             {
                 return await operation().AnyContext();
             }
-            catch (SqlException ex) when (canRetry && IsDeadlock(ex) && attempt < MaxDeadlockRetries)
+            catch (SqlException ex) when (canRetry && (IsDeadlock(ex) || (retryOnDuplicateKey && ex.Number is 2601 or 2627)) && attempt < MaxDeadlockRetries)
             {
                 await Task.Delay(Random.Shared.Next(1, 10 * attempt)).AnyContext();
             }

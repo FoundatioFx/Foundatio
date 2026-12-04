@@ -60,19 +60,19 @@ internal sealed class SqlServerMessageReceiver : IMessageReceiver
                 WHERE source = @source AND due_at <= @now ORDER BY due_at, seq)
             UPDATE m SET lease_token = NEWID(), due_at = {leaseExpires}, delivery_count = m.delivery_count + 1
             OUTPUT inserted.seq, inserted.lease_token, inserted.message_id, inserted.body, inserted.headers, inserted.group_key, inserted.enqueued_at, inserted.delivery_count
-            FROM next n JOIN {messages} m WITH (FORCESEEK) ON m.seq = n.seq;
+            FROM next n JOIN {messages} m WITH (FORCESEEK) ON m.seq = n.seq OPTION (KEEPFIXED PLAN);
             IF @@ROWCOUNT = 0 AND @check = 1 AND NOT EXISTS (SELECT 1 FROM {transport.Subscriptions} WHERE source = @source AND (expires_at IS NULL OR expires_at > @now))
                 SELECT CAST(1 AS bit);
             """;
         _completeSql = $"""
             SET NOCOUNT ON;
             DELETE m OUTPUT deleted.seq FROM {messages} m WITH (FORCESEEK)
-            JOIN OPENJSON(@deliveries) WITH (seq bigint '$.s', token uniqueidentifier '$.t') d ON m.seq = d.seq AND m.lease_token = d.token;
+            JOIN OPENJSON(@deliveries) WITH (seq bigint '$.s', token uniqueidentifier '$.t') d ON m.seq = d.seq AND m.lease_token = d.token OPTION (KEEPFIXED PLAN);
             """;
         _abandonSql = $"""
             SET NOCOUNT ON;
             DECLARE @now datetime2(7) = SYSUTCDATETIME();
-            UPDATE {messages} SET lease_token = NULL, due_at = {Jobs.Store.SqlServerJobStore.AddMicroseconds("@now", "@delay_us")} WHERE seq = @seq AND lease_token = @token;
+            UPDATE {messages} SET lease_token = NULL, due_at = {Jobs.Store.SqlServerJobStore.AddMicroseconds("@now", "@delay_us")} WHERE seq = @seq AND lease_token = @token OPTION (KEEPFIXED PLAN);
             SELECT @@ROWCOUNT;
             """;
         _deadLetterSql = $"""
@@ -91,7 +91,7 @@ internal sealed class SqlServerMessageReceiver : IMessageReceiver
         _renewSql = $"""
             SET NOCOUNT ON;
             DECLARE @now datetime2(7) = SYSUTCDATETIME();
-            UPDATE {messages} SET due_at = {leaseExpires} WHERE seq = @seq AND lease_token = @token;
+            UPDATE {messages} SET due_at = {leaseExpires} WHERE seq = @seq AND lease_token = @token OPTION (KEEPFIXED PLAN);
             SELECT @@ROWCOUNT;
             """;
         _releaseSql = $"""

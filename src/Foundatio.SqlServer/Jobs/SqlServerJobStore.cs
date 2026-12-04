@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Extensions;
+using Foundatio.Messaging.Transport;
 using Foundatio.SqlServer;
 using Foundatio.SqlServer.Utility;
 using Microsoft.Data.SqlClient;
@@ -62,6 +63,8 @@ public sealed class SqlServerJobStore : IJobStore
     private readonly string _cancelSql;
     private readonly string _deleteSql;
     private readonly string _sweepSql;
+    private readonly string _completeBatchSql;
+    private readonly SettlementBatcher<Completion> _completions;
     private readonly object _sweepLock = new();
     private Task _sweep = Task.CompletedTask;
     private long _nextSweep;
@@ -128,26 +131,26 @@ public sealed class SqlServerJobStore : IJobStore
             SET NOCOUNT ON; SET XACT_ABORT ON; SET DEADLOCK_PRIORITY LOW;
             {Now}DECLARE @lease_expires datetime2(7) = {AddMicroseconds("@now", "@lease_us")};
 
-            -- When no job due among the candidates has a concurrency key, as for most jobs, one statement claims them.
-            IF NOT EXISTS (
+            -- When none of the names has a due job with a concurrency key, as for most jobs, one statement claims them. The
+            -- keyed index holds only due jobs that have a key, so the check is a seek that finds nothing.
+            DECLARE @keyed bit = 0;
+            SELECT @keyed = 1 WHERE EXISTS (
                 SELECT 1 FROM {claimRequest} CROSS APPLY (
-                    SELECT TOP (CASE WHEN n.most <= 0 THEN 0 ELSE n.most + {ClaimSlack} END) j.concurrency_key
-                    FROM {_jobs} j WITH (READPAST, INDEX([IX_jobs_due]))
-                    WHERE j.name = n.name COLLATE Latin1_General_100_BIN2 AND j.due_at IS NOT NULL AND j.due_at <= @now
-                    ORDER BY j.due_at, j.seq) j
-                WHERE j.concurrency_key IS NOT NULL)
+                    SELECT TOP (1) j.seq FROM {_jobs} j WITH (READPAST, INDEX([IX_jobs_key_due]))
+                    WHERE j.name = n.name COLLATE Latin1_General_100_BIN2 AND j.concurrency_key IS NOT NULL AND j.due_at IS NOT NULL AND j.due_at <= @now) j
+                WHERE n.most > 0) OPTION (KEEPFIXED PLAN);
+            IF @keyed = 0
             BEGIN
-                WITH candidates AS (
-                    SELECT j.id, j.due_at, j.seq, n.most, ROW_NUMBER() OVER (PARTITION BY j.name ORDER BY j.due_at, j.seq) AS name_rank
-                    FROM {claimRequest} CROSS APPLY (
-                        SELECT TOP (CASE WHEN n.most <= 0 THEN 0 ELSE n.most END) j.id, j.name, j.due_at, j.seq
+                WITH picked AS (
+                    SELECT TOP (@max) j.* FROM {claimRequest} CROSS APPLY (
+                        SELECT TOP (CASE WHEN n.most <= 0 THEN 0 ELSE n.most END) j.*
                         FROM {_jobs} j WITH (UPDLOCK, ROWLOCK, READPAST, INDEX([IX_jobs_due]))
                         WHERE j.name = n.name COLLATE Latin1_General_100_BIN2 AND j.due_at IS NOT NULL AND j.due_at <= @now AND j.concurrency_key IS NULL
-                        ORDER BY j.due_at, j.seq) j),
-                picked AS (SELECT TOP (@max) id, due_at, seq FROM candidates WHERE name_rank <= most ORDER BY due_at, seq)
-                UPDATE j SET {claimUpdate}
-                OUTPUT {claimOutput}, p.due_at, p.seq
-                FROM picked p JOIN {_jobs} j WITH (FORCESEEK) ON j.id = p.id;
+                        ORDER BY j.due_at, j.seq) j
+                    ORDER BY j.due_at, j.seq)
+                UPDATE picked SET {claimUpdate.Replace("j.", "", StringComparison.Ordinal)}
+                OUTPUT {claimOutput}, deleted.due_at, inserted.seq
+                OPTION (KEEPFIXED PLAN);
                 RETURN;
             END
 
@@ -181,13 +184,13 @@ public sealed class SqlServerJobStore : IJobStore
                         j.id, j.name, j.concurrency_key, j.due_at, j.seq, j.state
                     FROM {_jobs} j WITH (UPDLOCK, ROWLOCK, READPAST, INDEX([IX_jobs_due]))
                     WHERE j.name = n.name AND j.due_at IS NOT NULL AND j.due_at <= @now
-                    ORDER BY j.due_at, j.seq) j;
+                    ORDER BY j.due_at, j.seq) j OPTION (KEEPFIXED PLAN);
 
                 UPDATE c SET holder = k.job_id
-                FROM @c c JOIN {_keys} k WITH (UPDLOCK, ROWLOCK, FORCESEEK) ON k.name = c.name AND k.concurrency_key = c.concurrency_key;
+                FROM @c c JOIN {_keys} k WITH (UPDLOCK, ROWLOCK, FORCESEEK) ON k.name = c.name AND k.concurrency_key = c.concurrency_key OPTION (KEEPFIXED PLAN);
 
                 UPDATE @c SET park = 1 WHERE queued = 1 AND holder IS NOT NULL AND holder <> id;
-                UPDATE j SET due_at = NULL, waiting = 1 FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id WHERE c.park = 1;
+                UPDATE j SET due_at = NULL, waiting = 1 FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id WHERE c.park = 1 OPTION (KEEPFIXED PLAN);
                 SET @parked = @@ROWCOUNT;
             END
 
@@ -202,7 +205,7 @@ public sealed class SqlServerJobStore : IJobStore
             WHERE c.first_of_key = 1 AND c.queued = 1 AND c.holder IS NULL AND EXISTS (
                 SELECT 1 FROM {_jobs} e WITH (INDEX([IX_jobs_key_due]))
                 WHERE e.name = c.name AND e.concurrency_key IS NOT NULL AND e.concurrency_key = c.concurrency_key AND e.due_at IS NOT NULL
-                    AND (e.due_at < c.due_at OR (e.due_at = c.due_at AND e.seq < c.seq)) AND e.state = 0);
+                    AND (e.due_at < c.due_at OR (e.due_at = c.due_at AND e.seq < c.seq)) AND e.state = 0) OPTION (KEEPFIXED PLAN);
 
             WITH eligible AS (
                 SELECT c.id, c.due_at, c.seq, n.most, ROW_NUMBER() OVER (PARTITION BY c.name ORDER BY c.due_at, c.seq) AS name_rank
@@ -214,7 +217,7 @@ public sealed class SqlServerJobStore : IJobStore
             -- The other candidates of a key a picked job takes wait for it.
             UPDATE j SET due_at = NULL, waiting = 1 FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id
             WHERE c.pick = 0 AND c.park = 0 AND c.queued = 1 AND c.concurrency_key IS NOT NULL
-                AND EXISTS (SELECT 1 FROM @c p WHERE p.pick = 1 AND p.name = c.name AND p.concurrency_key = c.concurrency_key);
+                AND EXISTS (SELECT 1 FROM @c p WHERE p.pick = 1 AND p.name = c.name AND p.concurrency_key = c.concurrency_key) OPTION (KEEPFIXED PLAN);
 
             INSERT INTO {_keys} (name, concurrency_key, job_id)
             SELECT name, concurrency_key, id FROM @c WHERE pick = 1 AND concurrency_key IS NOT NULL AND holder IS NULL;
@@ -222,7 +225,7 @@ public sealed class SqlServerJobStore : IJobStore
             UPDATE j SET {claimUpdate}
             OUTPUT {claimOutput}, c.due_at, c.seq
             FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id
-            WHERE c.pick = 1;
+            WHERE c.pick = 1 OPTION (KEEPFIXED PLAN);
             COMMIT;
             """;
 
@@ -231,7 +234,7 @@ public sealed class SqlServerJobStore : IJobStore
             {Now}DECLARE @lease_expires datetime2(7) = {AddMicroseconds("@now", "@lease_us")};
             UPDATE {_jobs} SET lease_expires_at = @lease_expires, due_at = @lease_expires, updated_at = @now
             OUTPUT inserted.cancellation_requested
-            WHERE id = @id AND claim_token = @claim_token AND state = 1;
+            WHERE id = @id AND claim_token = @claim_token AND state = 1 OPTION (KEEPFIXED PLAN);
             """;
 
         _progressSql = $"""
@@ -249,7 +252,7 @@ public sealed class SqlServerJobStore : IJobStore
             DECLARE @name nvarchar(200), @key nvarchar(400), @retain_until datetime2(7);
             BEGIN TRAN;
             SELECT @name = name, @key = concurrency_key, @retain_until = retain_until FROM {_jobs} WITH (UPDLOCK, ROWLOCK)
-            WHERE id = @id AND claim_token = @claim_token AND state = 1;
+            WHERE id = @id AND claim_token = @claim_token AND state = 1 OPTION (KEEPFIXED PLAN);
             IF @@ROWCOUNT = 0
             BEGIN
                 COMMIT;
@@ -258,7 +261,7 @@ public sealed class SqlServerJobStore : IJobStore
             END
             -- A run that finishes with no retention left is deleted at once rather than left for the sweep.
             IF @state <> 0 AND @retain_us = 0 AND (@retain_until IS NULL OR @retain_until <= @now)
-                DELETE FROM {_jobs} WHERE id = @id;
+                DELETE FROM {_jobs} WHERE id = @id OPTION (KEEPFIXED PLAN);
             ELSE
             UPDATE {_jobs} SET state = @state, claim_token = NULL, worker_id = NULL, lease_expires_at = NULL, updated_at = @now,
                 available_at = CASE WHEN @state = 0 THEN @available ELSE available_at END,
@@ -269,7 +272,7 @@ public sealed class SqlServerJobStore : IJobStore
                 message = CASE WHEN @state <> 0 AND @has_message = 1 THEN @message ELSE message END,
                 error = CASE WHEN @has_error = 1 THEN @error WHEN @state = 2 THEN NULL ELSE error END,
                 payload = CASE WHEN @state = 2 THEN NULL ELSE payload END
-            WHERE id = @id;
+            WHERE id = @id OPTION (KEEPFIXED PLAN);
             IF @key IS NOT NULL
             BEGIN
                 DELETE FROM {_keys} WHERE name = @name AND concurrency_key = @key AND job_id = @id;
@@ -281,6 +284,54 @@ public sealed class SqlServerJobStore : IJobStore
             COMMIT;
             SELECT 1;
             """;
+
+        string batchRetry = AddMicroseconds("@now", "c.retry_us");
+        string batchRetain = AddMicroseconds("@now", "c.retain_us");
+        const string Ordinal = SqlServerDatabase.Ordinal;
+        _completeBatchSql = $"""
+            SET NOCOUNT ON; SET XACT_ABORT ON;
+            {Now}DECLARE @c TABLE (
+                id nvarchar(450) {Ordinal} PRIMARY KEY, claim_token nvarchar(64) {Ordinal} NOT NULL, state tinyint NOT NULL, retry_us bigint NOT NULL,
+                retain_us bigint NOT NULL, refund bit NOT NULL, has_message bit NOT NULL, message nvarchar(max) NULL, has_error bit NOT NULL, error nvarchar(max) NULL,
+                done bit NOT NULL DEFAULT 0, remove bit NOT NULL DEFAULT 0, name nvarchar(200) {Ordinal} NULL, concurrency_key nvarchar(400) {Ordinal} NULL);
+            DECLARE @released TABLE (name nvarchar(200) {Ordinal}, concurrency_key nvarchar(400) {Ordinal});
+            INSERT INTO @c (id, claim_token, state, retry_us, retain_us, refund, has_message, message, has_error, error)
+            SELECT id, claim_token, state, retry_us, retain_us, refund, has_message, message, has_error, error
+            FROM OPENJSON(@completions) WITH (id nvarchar(450) '$.i', claim_token nvarchar(64) '$.t', state tinyint '$.s', retry_us bigint '$.r',
+                retain_us bigint '$.k', refund bit '$.f', has_message bit '$.hm', message nvarchar(max) '$.m', has_error bit '$.he', error nvarchar(max) '$.e');
+            BEGIN TRAN;
+            UPDATE c SET done = 1, name = j.name, concurrency_key = j.concurrency_key,
+                remove = CASE WHEN c.state <> 0 AND c.retain_us = 0 AND (j.retain_until IS NULL OR j.retain_until <= @now) THEN 1 ELSE 0 END
+            FROM @c c JOIN {_jobs} j WITH (UPDLOCK, ROWLOCK, FORCESEEK) ON j.id = c.id
+            WHERE j.claim_token = c.claim_token AND j.state = 1 OPTION (KEEPFIXED PLAN);
+            DELETE j FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id WHERE c.done = 1 AND c.remove = 1 OPTION (KEEPFIXED PLAN);
+            UPDATE j SET state = c.state, claim_token = NULL, worker_id = NULL, lease_expires_at = NULL, updated_at = @now,
+                available_at = CASE WHEN c.state = 0 THEN {batchRetry} ELSE j.available_at END,
+                due_at = CASE WHEN c.state = 0 THEN {batchRetry} ELSE NULL END,
+                attempt = CASE WHEN c.state = 0 AND c.refund = 1 AND j.attempt > 0 THEN j.attempt - 1 ELSE j.attempt END,
+                completed_at = CASE WHEN c.state = 0 THEN j.completed_at ELSE @now END,
+                expires_at = CASE WHEN c.state = 0 THEN NULL WHEN j.retain_until > {batchRetain} THEN j.retain_until ELSE {batchRetain} END,
+                message = CASE WHEN c.state <> 0 AND c.has_message = 1 THEN c.message ELSE j.message END,
+                error = CASE WHEN c.has_error = 1 THEN c.error WHEN c.state = 2 THEN NULL ELSE j.error END,
+                payload = CASE WHEN c.state = 2 THEN NULL ELSE j.payload END
+            FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id
+            WHERE c.done = 1 AND c.remove = 0 OPTION (KEEPFIXED PLAN);
+            IF EXISTS (SELECT 1 FROM @c WHERE done = 1 AND concurrency_key IS NOT NULL)
+            BEGIN
+                DELETE k OUTPUT deleted.name, deleted.concurrency_key INTO @released
+                FROM @c c JOIN {_keys} k WITH (FORCESEEK) ON k.name = c.name AND k.concurrency_key = c.concurrency_key AND k.job_id = c.id
+                WHERE c.done = 1;
+                UPDATE j SET waiting = 0, due_at = j.available_at
+                FROM @released r CROSS APPLY (
+                    SELECT TOP (1) w.id FROM {_jobs} w WITH (UPDLOCK, ROWLOCK, INDEX([IX_jobs_waiting]))
+                    WHERE w.name = r.name AND w.concurrency_key = r.concurrency_key AND w.waiting = 1
+                    ORDER BY w.available_at, w.seq) n
+                JOIN {_jobs} j WITH (FORCESEEK) ON j.id = n.id;
+            END
+            COMMIT;
+            SELECT id FROM @c WHERE done = 1;
+            """;
+        _completions = new SettlementBatcher<Completion>(MaxClaimBatch, CompleteBatchAsync);
 
         // A queued job leaving, which may be the one a released key made due, makes the next waiting job of its key due
         // when nothing holds the key; a running one releases its key.
@@ -624,7 +675,7 @@ public sealed class SqlServerJobStore : IJobStore
                 }
 
                 return (IReadOnlyList<JobInfo>)claimed.OrderBy(c => c.Due).ThenBy(c => c.Sequence).Select(c => c.Job).ToList();
-            }).AnyContext();
+            }, retryOnDuplicateKey: true).AnyContext();
         }
         catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
         {
@@ -702,8 +753,30 @@ public sealed class SqlServerJobStore : IJobStore
 
         try
         {
-            await using var connection = await _database.OpenAsync(cancellationToken).AnyContext();
-            return await SqlServerDatabase.RetryOnDeadlockAsync(async () =>
+            await _completions.SendAsync(new Completion(jobId, claimToken, completion), cancellationToken).AnyContext();
+            return true;
+        }
+        catch (FencedException)
+        {
+            return false;
+        }
+        catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
+        {
+            throw Failure($"complete job {jobId}", ex);
+        }
+    }
+
+    /// <summary>
+    /// Completes the runs workers finish at the same time in one transaction, so they share one commit: a completion is
+    /// sent at once when none is in flight, and otherwise with the others waiting when the one in flight returns.
+    /// </summary>
+    private async Task<IReadOnlyList<Exception?>?> CompleteBatchAsync(IReadOnlyList<Completion> completions, CancellationToken cancellationToken)
+    {
+        await using var connection = await _database.OpenAsync(CancellationToken.None).AnyContext();
+        if (completions.Count == 1)
+        {
+            var (jobId, claimToken, completion) = completions[0];
+            bool completed = await SqlServerDatabase.RetryOnDeadlockAsync(async () =>
             {
                 await using var command = SqlServerDatabase.Command(connection, _completeSql);
                 var parameters = command.Parameters;
@@ -719,12 +792,57 @@ public sealed class SqlServerJobStore : IJobStore
                 parameters.Add(Text("@error", completion.Error));
                 return Convert.ToInt32(await command.ExecuteScalarAsync(CancellationToken.None).AnyContext(), CultureInfo.InvariantCulture) == 1;
             }).AnyContext();
+
+            return completed ? null : [new FencedException()];
         }
-        catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
+
+        var done = await SqlServerDatabase.RetryOnDeadlockAsync(async () =>
         {
-            throw Failure($"complete job {jobId}", ex);
-        }
+            await using var command = SqlServerDatabase.Command(connection, _completeBatchSql);
+            command.Parameters.Add(Text("@completions", WriteCompletions(completions)));
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            await using var reader = await command.ExecuteReaderAsync(CancellationToken.None).AnyContext();
+            while (await reader.ReadAsync(CancellationToken.None).AnyContext())
+                ids.Add(reader.GetString(0));
+
+            return ids;
+        }).AnyContext();
+
+        return done.Count == completions.Count ? null : completions.Select(c => done.Contains(c.JobId) ? null : (Exception?)new FencedException()).ToList();
     }
+
+    private static string WriteCompletions(IReadOnlyList<Completion> completions)
+    {
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>(256 * completions.Count);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartArray();
+            foreach (var (jobId, claimToken, completion) in completions)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("i", jobId);
+                writer.WriteString("t", claimToken);
+                writer.WriteNumber("s", (int)completion.State);
+                writer.WriteNumber("r", ToMicroseconds(completion.RetryDelay));
+                writer.WriteNumber("k", ToMicroseconds(completion.RetainFor));
+                writer.WriteBoolean("f", completion.RefundAttempt);
+                writer.WriteString("m", completion.Message);
+                writer.WriteBoolean("hm", completion.Message is not null);
+                writer.WriteString("e", completion.Error);
+                writer.WriteBoolean("he", completion.Error is not null);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private readonly record struct Completion(string JobId, string ClaimToken, JobCompletion Run);
+
+    /// <summary>A completion whose claim token no longer holds the job.</summary>
+    private sealed class FencedException : Exception;
 
     /// <inheritdoc />
     async Task<bool> IJobStore.RequestCancellationAsync(string jobId, TimeSpan retainFor, CancellationToken cancellationToken)

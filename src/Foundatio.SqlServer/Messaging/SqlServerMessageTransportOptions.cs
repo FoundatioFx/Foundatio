@@ -39,7 +39,7 @@ public sealed record SqlServerMessageTransportOptions
     /// The first wait between polls of an empty source. Waits double up to <see cref="MaxPollInterval"/>, and a received
     /// message resets them. Sends, publishes and releases through this transport wake its own waiting receivers at once.
     /// </summary>
-    public TimeSpan MinPollInterval { get; init; } = TimeSpan.FromMilliseconds(50);
+    public TimeSpan MinPollInterval { get; init; } = TimeSpan.FromMilliseconds(20);
 
     /// <summary>
     /// The longest wait between polls of an empty source, and so about the longest a message sent from another process
