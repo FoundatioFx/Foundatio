@@ -213,6 +213,8 @@ Handlers' and jobs' progress reports add `progress` events to their span.
 | `foundatio.messaging.source.messages` | gauge | `{message}` | `messaging.system`, `messaging.destination.name`, `messaging.destination.subscription.name`, `foundatio.source.kind`, `foundatio.message.state` (`queued`, `delayed`, `in_flight`, `dead_lettered`); only with `AddBacklogMetrics`, see [Scaling on the backlog](#scaling-on-the-backlog) |
 | `foundatio.messaging.source.oldest_age` | gauge | `s` | as `source.messages`, without `foundatio.message.state`; only on in-memory and Redis, which date their queued messages, where it is 0 when nothing is queued. Never reported on the other transports, rather than 0 |
 | `foundatio.jobs.count` | gauge | `{job}` | `foundatio.job.name`, `foundatio.job.state` (`queued`, `running`, `failed`); only with the jobs builder's `AddBacklogMetrics`, see [Scaling on the backlog](#scaling-on-the-backlog) |
+| `foundatio.messaging.outbox.messages` | gauge | `{message}` | `foundatio.message.state` (`pending`, `parked`); with `AddBacklogMetrics` and a [transactional outbox](./outbox) |
+| `foundatio.messaging.outbox.oldest_age` | gauge | `s` | how long the oldest pending outbox message has waited; 0 when none is pending |
 | `foundatio.jobs.enqueued` | counter | `{job}` | `foundatio.job.name` |
 | `foundatio.jobs.completed` | counter | `{run}` | `foundatio.job.name`, `foundatio.outcome` |
 | `foundatio.jobs.duration` | histogram | `s` | as `foundatio.jobs.completed` |

@@ -44,6 +44,7 @@ export default defineConfig({
           items: [
             { text: 'Messaging', link: '/guide/messaging' },
             { text: 'Durable Jobs', link: '/guide/durable-jobs' },
+            { text: 'Transactional Outbox', link: '/guide/outbox' },
             { text: 'Monitoring', link: '/guide/monitoring' },
             { text: 'Migrating from Queues, Message Bus and Jobs', link: '/guide/migrating-to-messaging' },
             { text: 'Building a Transport or Job Store', link: '/guide/implementing-providers' }

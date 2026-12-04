@@ -153,6 +153,18 @@ Use the database's clock for "now" so workers with skewed clocks agree. Throw da
 
 To wrap a store (logging, metrics, fault injection in tests), derive from `JobStoreDecorator` and override only the calls you change. It forwards every member, including `ClaimBatchAsync` and `CreateAsync(job, availableAfter)`; a wrapper that implements `IJobStore` itself and forwards only the required members silently falls back to their defaults, claiming one job per call and timing delayed jobs by the caller's clock.
 
+## Outbox store
+
+A [transactional outbox](./outbox) for another ORM or data layer implements `IOutboxStore` (5 methods) and stages messages through `IOutboxStaging`, in `Foundatio.Messaging.Outbox`. Foundatio runs the dispatcher; Foundatio.EntityFrameworkCore is the example. [View source](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.EntityFrameworkCore/Outbox)
+
+- **Staging.** Register with `m.UseOutbox(sp => store)`, then give the app a client per unit of work with `IOutboxStaging.CreateClient(writer)`. Your `IOutboxWriter.WriteAsync` receives each send's `StagedMessage`s, already validated, routed and serialized with their headers, and must add them to the app's transaction (a change tracker, or an `INSERT` on its open transaction). Call `IOutboxStaging.NotifyCommitted()` after a commit that stored some, so this process sends them at once; the dispatcher polls for the rest.
+- `ClaimAsync(maxCount, lease)`: atomically take committed, due messages (never claimed, lease ended, or retry delay over; never parked), oldest first, hide them for `lease` and increment `Attempts`. Skip rows other claims hold instead of waiting on them (`FOR UPDATE SKIP LOCKED`, `UPDLOCK, READPAST`), and judge "due" on the database's clock.
+- `CompleteAsync(ids)` deletes sent messages; `RetryAsync(id, delay, error)` makes one due again after `delay`; `ParkAsync(id, error)` keeps one that can never be sent out of every claim. Ignore ids that are gone: a dispatcher whose lease ended may settle a message another one already sent.
+- `GetStatsAsync`: pending and parked counts and the oldest pending `CreatedAt`; metrics, health and the test harness call it every few seconds.
+- Persist every field of `StagedMessage`, including all `Headers` exactly as given, and read `Destination` back as the same queue or topic.
+
+Prove it with `OutboxTestsBase`: implement `AddOutbox`, `BeginAsync` (a unit of work, with or without a transaction) and `ResetAsync`. Its tests cover commit and rollback, claims and leases, concurrent claims, retries, parking, a crash between send and completion, and several dispatchers sharing the database.
+
 ## Registration helpers
 
 Give apps a `Use*` extension on `FoundatioMessagingBuilder` or `FoundatioJobsBuilder` that calls `UseTransport(factory)` or `UseStore(factory)`, so the service provider creates and disposes your transport or store. In the factory:
@@ -164,7 +176,7 @@ Give apps a `Use*` extension on `FoundatioMessagingBuilder` or `FoundatioJobsBui
 
 ## Experimental API {#experimental-api}
 
-The contracts on this page are marked `[Experimental("FOUNDATIO0001")]`: `IMessageTransport`, `IMessageReceiver`, `IJobStore`, the types only they use (`IncomingMessage`, `OutgoingMessage`, `MessageDestination`, `ReceiverOptions`, `MessageSize`, the lease and receiver exceptions, `JobInfo`, `JobClaimRequest`, `JobCompletion`, `JobLeaseStatus` and `JobStoreDecorator`) and the conformance suites. They have been tried against Azure Service Bus only on its emulator, so they may change in a minor release, and a provider may need updating when you upgrade Foundatio. The app-facing API (`IMessageClient`, `IJobClient`, handlers, jobs, the builders and `Use*` helpers, `IMessageAdmin` with `MessageSourceStats`, `IWorkMonitor`, `FoundatioTestHarness`) is not affected and never reports the diagnostic.
+The contracts on this page are marked `[Experimental("FOUNDATIO0001")]`: `IMessageTransport`, `IMessageReceiver`, `IJobStore`, `IOutboxStore`, `IOutboxStaging` and `IOutboxWriter`, the types only they use (`StagedMessage`, `IncomingMessage`, `OutgoingMessage`, `MessageDestination`, `ReceiverOptions`, `MessageSize`, the lease and receiver exceptions, `JobInfo`, `JobClaimRequest`, `JobCompletion`, `JobLeaseStatus` and `JobStoreDecorator`) and the conformance suites. They have been tried against Azure Service Bus only on its emulator, so they may change in a minor release, and a provider may need updating when you upgrade Foundatio. The app-facing API (`IMessageClient`, `IJobClient`, handlers, jobs, the builders and `Use*` helpers, `IMessageAdmin` with `MessageSourceStats`, `IWorkMonitor`, `FoundatioTestHarness`) is not affected and never reports the diagnostic.
 
 Implement the contracts explicitly (`Task IMessageTransport.SendAsync(...)`), as the in-repo transports and stores do, so your public class shows only its constructors, options and `Capabilities`. A public `SendAsync` or `ClaimAsync` on a class that isn't experimental would let app code call the SPI through `var` without the diagnostic, and make its signature part of your stable API. Tests call the members through the interface.
 

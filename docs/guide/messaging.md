@@ -327,7 +327,7 @@ Stopping the host doesn't cancel handlers at once. As soon as the host begins st
 
 Delivery is at least once: a crash or lost lease delivers a message again, so make handlers idempotent. A message is completed only after its handler returns, so a crash after a side effect and before the completion repeats the side effect too.
 
-There is no transactional outbox: a send or publish is not part of your database transaction. Send after the transaction commits, and make handlers tolerate a message whose data was rolled back or not yet visible.
+A send or publish through `IMessageClient` is not part of your database transaction. To commit messages with your changes, so a crash or rollback can't lose or orphan them, send through the [transactional outbox](./outbox) (Foundatio.EntityFrameworkCore). Otherwise send after the transaction commits, and make handlers tolerate a message whose data was rolled back or not yet visible.
 
 When the broker can't be reached to renew a lease (SQS, Redis, Service Bus), Foundatio cancels the handler's `CancellationToken` shortly before the lease ends (a quarter of the lease before, at most 5 seconds) and leaves the message unsettled, as the job worker does with a job's lease, so it doesn't keep running while the broker gives the message to another consumer. Pass the token on to whatever the handler awaits. Kafka and RabbitMQ leases don't expire, so failed renewals there never cancel a handler.
 
