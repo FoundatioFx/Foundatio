@@ -80,7 +80,10 @@ public static class MessagingServiceCollectionExtensions
             ? registrations.Handlers.ToList()
             : registrations.Handlers.Where(h => registrations.HandlerFilters.All(runs => runs(services, h.Info))).ToList();
         foreach (var handler in handlers)
+        {
             handler.Resolve(services, handler.Kind == MessageHandlerKind.Consumer ? FoundatioMessagingBuilder.ValidateConsumer : FoundatioMessagingBuilder.Validate, options.TestRetryDelay);
+            handler.UseMiddleware(registrations.Middleware);
+        }
 
         var types = new MessageTypeRegistry(registrations.Conventions);
         foreach (var (type, name, queue, topic, kind) in registrations.Maps)

@@ -308,6 +308,37 @@ There is no transactional outbox: a send or publish is not part of your database
 
 When the broker can't be reached to renew a lease (SQS, Redis, Service Bus), Foundatio cancels the handler's `CancellationToken` shortly before the lease ends (a quarter of the lease before, at most 5 seconds) and leaves the message unsettled, as the job worker does with a job's lease, so it doesn't keep running while the broker gives the message to another consumer. Pass the token on to whatever the handler awaits. Kafka and RabbitMQ leases don't expire, so failed renewals there never cancel a handler.
 
+## Middleware
+
+To run code around every handler, such as restoring a tenant, a tracking id or a log scope from a header, register middleware instead of giving each handler a base class. The sending side is a [client decorator](#testing) (`DecorateClient`), which can stamp the header on every send and publish.
+
+```csharp
+public sealed class TenantMiddleware(TenantContext tenant) : IMessageMiddleware
+{
+    public Task InvokeAsync(object message, IMessageContext context, Func<Task> next, CancellationToken ct)
+    {
+        tenant.TenantId = context.Headers.GetValueOrDefault("tenant-id");
+        return next();
+    }
+}
+
+services.AddScoped<TenantContext>();
+services.AddFoundatioMessaging(m => m
+    .UseMiddleware<TenantMiddleware>()
+    .UseMiddleware(async (message, context, next, ct) =>
+    {
+        using var scope = logger.BeginScope(new Dictionary<string, object?> { ["tracking.id"] = context.Headers.GetValueOrDefault("tracking-id") });
+        await next();
+    })
+    .AddConsumer<SendReceiptHandler>());
+```
+
+- It runs for every handler registered with `AddConsumer` or `AddSubscriber`, once per handler and delivery, inside the handler's DI scope: a middleware class is resolved from it (registered as scoped unless you registered it), so the `TenantContext` it sets is the one the handler's constructor gets. Delegate handlers get the same scope through `context.Services`.
+- Middleware added first runs outermost, and `next` runs the rest and then the handler.
+- It decides the outcome as handler code would: throwing is a failed attempt and is retried, returning without calling `next` skips the handler and completes the message, and `context.DeadLetter(...)` or `context.Retry(...)` settle it that way.
+- The legacy `IMessageBus` subscribers of `AddLegacyMessageBus()` don't go through it. Jobs have their own, `j.UseMiddleware<T>()` with `IJobMiddleware` (see [durable jobs](./durable-jobs#middleware)); a class may implement both.
+- Without middleware a delivery costs nothing extra. Each middleware adds two small allocations per handler call.
+
 ## Reporting progress
 
 A long-running handler can report how far it has got, so it shows in the [monitor](./monitoring) with its progress:

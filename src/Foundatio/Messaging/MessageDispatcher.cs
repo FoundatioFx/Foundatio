@@ -151,7 +151,7 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
                 {
                     await using var scope = _runtime.ScopeFactory.CreateAsyncScope();
                     context.Services = scope.ServiceProvider;
-                    await match.Handler.Invoke(scope.ServiceProvider, payload, context, handlerCancellation.Token).AnyContext();
+                    await match.Handler.Pipeline(scope.ServiceProvider, payload, context, handlerCancellation.Token).AnyContext();
                     _runtime.Observer?.OnHandlerCompleted(context, match.Handler);
                     continue;
                 }
@@ -160,7 +160,7 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
                 context.UseScopeOnDemand(_runtime.ScopeFactory);
                 try
                 {
-                    await match.Handler.Invoke(Testing.EmptyServiceProvider.Instance, payload, context, handlerCancellation.Token).AnyContext();
+                    await match.Handler.Pipeline(Testing.EmptyServiceProvider.Instance, payload, context, handlerCancellation.Token).AnyContext();
                 }
                 finally
                 {

@@ -193,6 +193,26 @@ When an activity is current at enqueue, for example an ASP.NET Core request, a m
 
 `CorrelationId` defaults to the correlation id of the message or job being handled, then to `Activity.Current.Id`, as the original queues do.
 
+## Middleware
+
+To run code around every job, such as restoring a tenant or a log scope from the headers it was enqueued with, register middleware instead of giving each job a base class:
+
+```csharp
+public sealed class TenantMiddleware(TenantContext tenant) : IJobMiddleware
+{
+    public Task InvokeAsync(object? arguments, IJobContext context, Func<Task> next, CancellationToken ct)
+    {
+        tenant.TenantId = context.Headers.GetValueOrDefault("tenant-id");
+        return next();
+    }
+}
+
+services.AddFoundatioJobs(j => j.UseMiddleware<TenantMiddleware>().AddJob<GenerateReportJob>());
+// or j.UseMiddleware(async (arguments, context, next, ct) => { ...; await next(); })
+```
+
+It runs for every job this process runs, CRON and legacy jobs included, once per attempt, inside the run's DI scope (a middleware class is resolved from it, registered as scoped unless you registered it). Middleware added first runs outermost. Throwing fails the attempt, which is retried by the retry policy; returning without calling `next` skips the job, which then succeeds. `arguments` is null for a job without arguments. Message handlers have their own, `m.UseMiddleware<T>()` with `IMessageMiddleware` ([messaging](./messaging#middleware)), and one class may implement both.
+
 ## CRON jobs
 
 ```csharp

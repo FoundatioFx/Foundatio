@@ -60,7 +60,10 @@ public static class JobsServiceCollectionExtensions
             ?? throw new InvalidOperationException("No job store is configured. Inside AddFoundatioJobs, call UseInMemory(), UseRedis() from Foundatio.Redis, or UseStore().");
 
         foreach (var job in registrations.Jobs.Values)
+        {
             job.Resolve(services, options.TestRetryDelay);
+            job.UseMiddleware(registrations.Middleware);
+        }
 
         var loggerFactory = services.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance;
         if (registrations.Jobs.Count > 0)

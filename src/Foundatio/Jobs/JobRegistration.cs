@@ -57,6 +57,38 @@ internal sealed class JobRegistration
     /// <summary>Runs the job with its deserialized arguments (null for a job without arguments). Throws when the run fails.</summary>
     public required Func<IServiceProvider, object?, IJobContext, CancellationToken, Task> Invoke { get; init; }
 
+    /// <summary>
+    /// <see cref="Invoke"/> inside the app's <see cref="IJobMiddleware"/>, first registered outermost, as
+    /// <see cref="UseMiddleware"/> composed it when the runtime was built; <see cref="Invoke"/> itself without middleware.
+    /// </summary>
+    public Func<IServiceProvider, object?, IJobContext, CancellationToken, Task> Pipeline => _pipeline ?? Invoke;
+
+    private Func<IServiceProvider, object?, IJobContext, CancellationToken, Task>? _pipeline;
+
+    /// <summary>
+    /// Composes <see cref="Pipeline"/> from <see cref="Invoke"/> and <paramref name="middleware"/>, each resolved from
+    /// the run's scope. Runs when the runtime is built.
+    /// </summary>
+    public void UseMiddleware(IReadOnlyList<Func<IServiceProvider, IJobMiddleware>> middleware)
+    {
+        if (middleware.Count == 0)
+        {
+            _pipeline = null;
+            return;
+        }
+
+        var pipeline = Invoke;
+        for (int i = middleware.Count - 1; i >= 0; i--)
+        {
+            var resolve = middleware[i];
+            var next = pipeline;
+            pipeline = (services, arguments, context, cancellationToken) =>
+                resolve(services).InvokeAsync(arguments, context, () => next(services, arguments, context, cancellationToken), cancellationToken);
+        }
+
+        _pipeline = pipeline;
+    }
+
     public static IReadOnlyList<JobRegistration> For(Type jobType, JobTypeOptions options, bool hasOptions = false, Func<IServiceProvider, JobTypeOptions>? optionsFactory = null)
     {
         if (jobType.IsAbstract || jobType.IsInterface)

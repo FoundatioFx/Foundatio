@@ -156,6 +156,56 @@ public sealed class FoundatioMessagingBuilder
     }
 
     /// <summary>
+    /// Runs <typeparamref name="TMiddleware"/> around every message handler, for each delivery, resolved from the
+    /// handler's DI scope; see <see cref="IMessageMiddleware"/>. Middleware added first runs outermost. The sending side
+    /// is <see cref="DecorateClient{TDecorator}"/>.
+    /// </summary>
+    /// <remarks>
+    /// <typeparamref name="TMiddleware"/> is registered as a scoped service unless the app registered it, so
+    /// <c>ValidateOnBuild</c> reports a missing dependency when the host is built.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// services.AddFoundatioMessaging(m => m.UseMiddleware&lt;TenantMiddleware&gt;().AddConsumer&lt;SendReceiptHandler&gt;());
+    /// </code>
+    /// </example>
+    public FoundatioMessagingBuilder UseMiddleware<TMiddleware>() where TMiddleware : class, IMessageMiddleware
+    {
+        ThrowIfForTopics();
+        Services.TryAddScoped<TMiddleware>();
+        _registrations.Middleware.Add(static services => ActivatorUtilities.GetServiceOrCreateInstance<TMiddleware>(services));
+        return this;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="middleware"/> around every message handler, for each delivery; see
+    /// <see cref="IMessageMiddleware.InvokeAsync"/> for its arguments. Middleware added first runs outermost.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// services.AddFoundatioMessaging(m => m.UseMiddleware(async (message, context, next, cancellationToken) =>
+    /// {
+    ///     using var scope = logger.BeginScope(new Dictionary&lt;string, object?&gt; { ["tracking.id"] = context.Headers.GetValueOrDefault("tracking-id") });
+    ///     await next();
+    /// }));
+    /// </code>
+    /// </example>
+    public FoundatioMessagingBuilder UseMiddleware(Func<object, IMessageContext, Func<Task>, CancellationToken, Task> middleware)
+    {
+        ThrowIfForTopics();
+        ArgumentNullException.ThrowIfNull(middleware);
+        var instance = new DelegateMessageMiddleware(middleware);
+        _registrations.Middleware.Add(_ => instance);
+        return this;
+    }
+
+    private sealed class DelegateMessageMiddleware(Func<object, IMessageContext, Func<Task>, CancellationToken, Task> middleware) : IMessageMiddleware
+    {
+        public Task InvokeAsync(object message, IMessageContext context, Func<Task> next, CancellationToken cancellationToken)
+            => middleware(message, context, next, cancellationToken);
+    }
+
+    /// <summary>
     /// Changes <see cref="MessagingOptions"/>. The same as <c>services.Configure&lt;MessagingOptions&gt;(configure)</c>:
     /// callbacks from both, and options bound from configuration, run in the order they were added when messaging is
     /// first resolved.

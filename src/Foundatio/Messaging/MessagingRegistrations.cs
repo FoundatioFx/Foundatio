@@ -17,4 +17,7 @@ internal sealed class MessagingRegistrations
 
     /// <summary>Wrap the <see cref="IMessageClient"/> the service provider gives out, in the order added.</summary>
     public List<Func<IServiceProvider, IMessageClient, IMessageClient>> ClientDecorators { get; } = [];
+
+    /// <summary>Resolve each <see cref="IMessageMiddleware"/> from a handler's scope, outermost first.</summary>
+    public List<Func<IServiceProvider, IMessageMiddleware>> Middleware { get; } = [];
 }

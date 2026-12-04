@@ -50,18 +50,27 @@ public class MessagingEndToEndBenchmarks
     }
 
     [GlobalSetup(Targets = [nameof(V2Latency), nameof(V2Throughput)])]
-    public async Task SetupV2Async()
+    public Task SetupV2Async() => StartV2Async(withMiddleware: false);
+
+    [GlobalSetup(Target = nameof(V2ThroughputWithMiddleware))]
+    public Task SetupV2WithMiddlewareAsync() => StartV2Async(withMiddleware: true);
+
+    private async Task StartV2Async(bool withMiddleware)
     {
         CreatePayloads();
         _transport = new InMemoryMessageTransport();
-        _host = await BenchHost.StartAsync(s => s.AddFoundatioMessaging(m => m
-            .UseTransport(_transport)
-            .MapMessage<BenchPayload>("bench.payload")
-            .AddConsumer<BenchPayload>((_, _, _) =>
-            {
-                _countdown.Signal();
-                return Task.CompletedTask;
-            }, new HandlerOptions { MaxConcurrency = Concurrency })));
+        _host = await BenchHost.StartAsync(s => s.AddFoundatioMessaging(m =>
+        {
+            m.UseTransport(_transport)
+                .MapMessage<BenchPayload>("bench.payload")
+                .AddConsumer<BenchPayload>((_, _, _) =>
+                {
+                    _countdown.Signal();
+                    return Task.CompletedTask;
+                }, new HandlerOptions { MaxConcurrency = Concurrency });
+            if (withMiddleware)
+                m.UseMiddleware((_, _, next, _) => next());
+        }));
         _client = _host.Services.GetRequiredService<IMessageClient>();
     }
 
@@ -150,6 +159,16 @@ public class MessagingEndToEndBenchmarks
         var done = _countdown.Reset(Batch);
         await _client.SendBatchAsync(_batch);
         await done.WaitOrThrowAsync(nameof(V2Throughput));
+    }
+
+    /// <summary><see cref="V2Throughput"/> with one pass-through middleware, for its cost.</summary>
+    [Benchmark(OperationsPerInvoke = Batch)]
+    [BenchmarkCategory("Throughput")]
+    public async Task V2ThroughputWithMiddleware()
+    {
+        var done = _countdown.Reset(Batch);
+        await _client.SendBatchAsync(_batch);
+        await done.WaitOrThrowAsync(nameof(V2ThroughputWithMiddleware));
     }
 
     [Benchmark(OperationsPerInvoke = Batch)]

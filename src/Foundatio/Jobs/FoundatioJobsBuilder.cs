@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Foundatio.Extensions;
 using Foundatio.Jobs.Cronos;
 using Foundatio.Jobs.Store;
@@ -64,6 +66,39 @@ public sealed class FoundatioJobsBuilder
         ArgumentNullException.ThrowIfNull(configure);
         Services.Configure(configure);
         return this;
+    }
+
+    /// <summary>
+    /// Runs <typeparamref name="TMiddleware"/> around every job this process runs, for each attempt, resolved from the
+    /// run's DI scope; see <see cref="IJobMiddleware"/>. Middleware added first runs outermost.
+    /// </summary>
+    /// <remarks>
+    /// <typeparamref name="TMiddleware"/> is registered as a scoped service unless the app registered it, so
+    /// <c>ValidateOnBuild</c> reports a missing dependency when the host is built.
+    /// </remarks>
+    public FoundatioJobsBuilder UseMiddleware<TMiddleware>() where TMiddleware : class, IJobMiddleware
+    {
+        Services.TryAddScoped<TMiddleware>();
+        _registrations.Middleware.Add(static services => ActivatorUtilities.GetServiceOrCreateInstance<TMiddleware>(services));
+        return this;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="middleware"/> around every job this process runs, for each attempt; see
+    /// <see cref="IJobMiddleware.InvokeAsync"/> for its arguments. Middleware added first runs outermost.
+    /// </summary>
+    public FoundatioJobsBuilder UseMiddleware(Func<object?, IJobContext, Func<Task>, CancellationToken, Task> middleware)
+    {
+        ArgumentNullException.ThrowIfNull(middleware);
+        var instance = new DelegateJobMiddleware(middleware);
+        _registrations.Middleware.Add(_ => instance);
+        return this;
+    }
+
+    private sealed class DelegateJobMiddleware(Func<object?, IJobContext, Func<Task>, CancellationToken, Task> middleware) : IJobMiddleware
+    {
+        public Task InvokeAsync(object? arguments, IJobContext context, Func<Task> next, CancellationToken cancellationToken)
+            => middleware(arguments, context, next, cancellationToken);
     }
 
     /// <summary>

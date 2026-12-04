@@ -28,6 +28,14 @@ internal sealed class MessageHandlerRegistration
     private MessageHandlerInfo? _info;
     public required Func<IServiceProvider, object, IMessageContext, CancellationToken, Task> Invoke { get; init; }
 
+    /// <summary>
+    /// <see cref="Invoke"/> inside the app's <see cref="IMessageMiddleware"/>, first registered outermost, as
+    /// <see cref="UseMiddleware"/> composed it when the runtime was built; <see cref="Invoke"/> itself without middleware.
+    /// </summary>
+    public Func<IServiceProvider, object, IMessageContext, CancellationToken, Task> Pipeline => _pipeline ?? Invoke;
+
+    private Func<IServiceProvider, object, IMessageContext, CancellationToken, Task>? _pipeline;
+
     /// <summary>The options deliveries use: <see cref="ConfiguredOptions"/>, with the test harness's retry delay if it sets one.</summary>
     public HandlerOptions Options { get; private set; } = new();
 
@@ -55,6 +63,30 @@ internal sealed class MessageHandlerRegistration
         Options = retryDelay is { } delay && ConfiguredOptions.RetryPolicy is { } policy
             ? ConfiguredOptions with { RetryPolicy = policy with { Delay = Resilience.RetryPolicy.Fixed(delay) } }
             : ConfiguredOptions;
+    }
+
+    /// <summary>
+    /// Composes <see cref="Pipeline"/> from <see cref="Invoke"/> and <paramref name="middleware"/>, each resolved from
+    /// the handler's scope (<see cref="IMessageContext.Services"/>) for every delivery. Runs when the runtime is built.
+    /// </summary>
+    public void UseMiddleware(IReadOnlyList<Func<IServiceProvider, IMessageMiddleware>> middleware)
+    {
+        if (middleware.Count == 0)
+        {
+            _pipeline = null;
+            return;
+        }
+
+        var pipeline = Invoke;
+        for (int i = middleware.Count - 1; i >= 0; i--)
+        {
+            var resolve = middleware[i];
+            var next = pipeline;
+            pipeline = (services, message, context, cancellationToken) =>
+                resolve(context.Services).InvokeAsync(message, context, () => next(services, message, context, cancellationToken), cancellationToken);
+        }
+
+        _pipeline = pipeline;
     }
 
     private void SetOptions(HandlerOptions options)
