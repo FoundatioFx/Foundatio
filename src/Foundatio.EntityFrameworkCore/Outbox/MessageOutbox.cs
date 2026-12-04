@@ -27,13 +27,22 @@ internal sealed class MessageOutbox : IMessageOutbox
         _staging = staging;
     }
 
-    public IMessageClient For(DbContext db)
+    public IMessageClient For(DbContext db) => For(db, null);
+
+    /// <summary>A client staging in <paramref name="db"/>, whose outgoing middleware runs in the scope of <paramref name="services"/>.</summary>
+    public IMessageClient For(DbContext db, IServiceProvider? services)
     {
         ArgumentNullException.ThrowIfNull(db);
         if (db.Model.FindEntityType(typeof(OutboxMessage)) is null)
             throw new InvalidOperationException($"{db.GetType().Name} doesn't map the outbox table. Call modelBuilder.AddFoundatioOutbox() in its OnModelCreating, then add a migration.");
 
-        return _staging.CreateClient(new Writer(this, db));
+        return _staging.CreateClient(new Writer(this, db), services);
+    }
+
+    /// <summary>The outbox as resolved from <paramref name="services"/>, so outgoing middleware runs in that scope.</summary>
+    internal sealed class Scoped(MessageOutbox outbox, IServiceProvider services) : IMessageOutbox
+    {
+        public IMessageClient For(DbContext db) => outbox.For(db, services);
     }
 
     /// <summary>After a save: wakes the dispatcher now, or at the commit of the transaction the save ran in.</summary>

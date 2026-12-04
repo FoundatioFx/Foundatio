@@ -29,7 +29,13 @@ public interface IOutboxStaging
     /// to <paramref name="writer"/> instead of the transport. Its <see cref="IMessageClient.SubscribeAsync{T}"/> throws
     /// <see cref="System.NotSupportedException"/>. The client is cheap; create one per unit of work.
     /// </summary>
-    IMessageClient CreateClient(IOutboxWriter writer);
+    /// <param name="writer">Stores what the client's sends and publishes produce.</param>
+    /// <param name="services">
+    /// The service provider the outbox was resolved from: the app's <see cref="IOutgoingMiddleware"/> runs in its scope,
+    /// as it does for an <see cref="IMessageClient"/> resolved from it. Null, or the root provider, runs it in the scope
+    /// of the message handler or job making the call, or in a new one.
+    /// </param>
+    IMessageClient CreateClient(IOutboxWriter writer, System.IServiceProvider? services = null);
 
     /// <summary>
     /// Wakes this process's dispatcher after a transaction that stored messages committed, so it sends them now instead

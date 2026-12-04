@@ -362,7 +362,7 @@ When the broker can't be reached to renew a lease (SQS, Redis, Service Bus), Fou
 
 ## Middleware
 
-To run code around every handler, such as restoring a tenant, a tracking id or a log scope from a header, register middleware instead of giving each handler a base class. The sending side is a [client decorator](#testing) (`DecorateClient`), which can stamp the header on every send and publish.
+To run code around every handler, such as restoring a tenant, a tracking id or a log scope from a header, register middleware instead of giving each handler a base class. The sending side is [outgoing middleware](#outgoing-middleware), which stamps the header on every send, publish and job enqueue.
 
 ```csharp
 public sealed class TenantMiddleware(TenantContext tenant) : IMessageMiddleware
@@ -409,6 +409,57 @@ services.AddFoundatioMessaging(m => m
 
 - The legacy `IMessageBus` subscribers of `AddLegacyMessageBus()` don't go through it. Jobs have their own, `j.UseMiddleware<T>()` with `IJobMiddleware` (see [durable jobs](./durable-jobs#middleware)); a class may implement both.
 - Without middleware a delivery costs nothing extra. Each middleware adds two small allocations per handler call.
+
+### Outgoing middleware
+
+`IOutgoingMiddleware` is the sending side: it runs around every send, publish and job enqueue the app makes, including messages an [outbox](./outbox) stages, and can add headers that the middleware above restores. One registration covers messages and jobs, so the tenant flows from a request into its messages, from a handler into the messages and jobs it starts, and from a job into what it sends:
+
+```csharp
+public sealed class TenantContext
+{
+    public string? TenantId { get; set; }
+}
+
+// Restores the tenant on every message and job.
+public sealed class TenantMiddleware(TenantContext tenant) : IMessageMiddleware, IJobMiddleware
+{
+    public Task InvokeAsync(object message, IMessageContext context, Func<Task> next, CancellationToken ct)
+    {
+        tenant.TenantId = context.Headers.GetValueOrDefault("tenant-id");
+        return next();
+    }
+
+    public Task InvokeAsync(object? arguments, IJobContext context, Func<Task> next, CancellationToken ct)
+    {
+        tenant.TenantId = context.Headers.GetValueOrDefault("tenant-id");
+        return next();
+    }
+}
+
+// Stamps it on every send, publish and enqueue.
+public sealed class TenantHeaderMiddleware(TenantContext tenant) : IOutgoingMiddleware
+{
+    public Task InvokeAsync(OutgoingContext context, Func<Task> next, CancellationToken ct)
+    {
+        if (tenant.TenantId is { } tenantId)
+            context.Headers.TryAdd("tenant-id", tenantId);
+
+        return next();
+    }
+}
+
+services.AddScoped<TenantContext>();
+services.AddFoundatioMessaging(m => m
+    .UseOutgoingMiddleware<TenantHeaderMiddleware>()   // covers job enqueues too
+    .UseMiddleware<TenantMiddleware>()
+    .AddConsumer<PlaceOrderHandler>());
+services.AddFoundatioJobs(j => j.UseMiddleware<TenantMiddleware>().AddJob<ShipOrderJob>());
+```
+
+- It runs in the caller's DI scope, and a middleware class is resolved from it (registered as scoped unless you registered it), so the `TenantContext` it reads is the caller's: the request's when the `IMessageClient` or `IJobClient` was resolved in the request (an injected controller or endpoint parameter), the handler's or job's when a handler or job makes the call, even through a singleton that holds a client, and a new scope otherwise. A delegate, `m.UseOutgoingMiddleware((context, next, ct) => ...)`, reads it from `context.Services`.
+- `context.Kind` says whether the call sends, publishes or enqueues; `context.Messages` has the messages (a batch is one call), and `context.JobName` and `context.Arguments` the job. Changes to `context.Headers` apply to every message of the call, or to the job. Names Foundatio sets are rejected, as they are from the caller.
+- Middleware added first runs outermost. Throwing fails the call and sends nothing; returning without calling `next` fails it too, with `InvalidOperationException`. Register a type once, on either builder: registering it again, on either, is ignored.
+- CRON occurrences, which no caller enqueues, the dispatch of messages an outbox staged (their headers were set when they were staged) and the legacy `IMessageBus` don't go through it. Without outgoing middleware the clients are the singletons and a send costs nothing extra; with it, a client resolved from a scope is a small wrapper made for that scope.
 
 ## Reporting progress
 
@@ -645,7 +696,7 @@ sealed class FailFirstPublish(IMessageClient inner) : MessageClientDecorator(inn
 builder.Services.AddFoundatioMessaging(m => m.DecorateClient<FailFirstPublish>());   // or m.DecorateClient(inner => new FailFirstPublish(inner))
 ```
 
-`DecorateClient<T>()` creates the decorator with the client it wraps and any other constructor arguments from the service provider; each call wraps the client the calls before it made. The harness records what reaches the inner client, so the failed publish isn't recorded. The legacy `IMessageBus` doesn't go through the decorator.
+`DecorateClient<T>()` creates the decorator once, with the client it wraps and any other constructor arguments from the root service provider, so it can't take scoped services; each call wraps the client the calls before it made. The harness records what reaches the inner client, so the failed publish isn't recorded. The legacy `IMessageBus` doesn't go through the decorator. To change what every send carries, such as a header, use [outgoing middleware](#outgoing-middleware) instead: it runs in the caller's scope and covers job enqueues too.
 
 ### Clocks and retries
 

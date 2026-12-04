@@ -96,6 +96,34 @@ public sealed class FoundatioJobsBuilder
         return this;
     }
 
+    /// <summary>
+    /// Runs <typeparamref name="TMiddleware"/> around every job this app enqueues and every message it sends or
+    /// publishes, resolved from the caller's DI scope; see <see cref="IOutgoingMiddleware"/>. It is the sending side of
+    /// <see cref="UseMiddleware{TMiddleware}"/>, for example to stamp a tenant id that a job middleware restores.
+    /// Register it once, here or on the messaging builder; middleware added first runs outermost.
+    /// </summary>
+    /// <remarks>
+    /// <typeparamref name="TMiddleware"/> is registered as a scoped service unless the app registered it. A type added
+    /// again, through either builder, is ignored. CRON occurrences, which no caller enqueues, don't go through it.
+    /// </remarks>
+    public FoundatioJobsBuilder UseOutgoingMiddleware<TMiddleware>() where TMiddleware : class, IOutgoingMiddleware
+    {
+        OutgoingMiddlewareRegistrations.GetOrAdd(Services).Add<TMiddleware>(Services);
+        return this;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="middleware"/> around every job this app enqueues and every message it sends or publishes;
+    /// see <see cref="IOutgoingMiddleware"/>. It reads the caller's scoped services from <see cref="OutgoingContext.Services"/>.
+    /// Middleware added first runs outermost.
+    /// </summary>
+    public FoundatioJobsBuilder UseOutgoingMiddleware(Func<OutgoingContext, Func<Task>, CancellationToken, Task> middleware)
+    {
+        ArgumentNullException.ThrowIfNull(middleware);
+        OutgoingMiddlewareRegistrations.GetOrAdd(Services).Add(middleware);
+        return this;
+    }
+
     private sealed class DelegateJobMiddleware(Func<object?, IJobContext, Func<Task>, CancellationToken, Task> middleware) : IJobMiddleware
     {
         public Task InvokeAsync(object? arguments, IJobContext context, Func<Task> next, CancellationToken cancellationToken)

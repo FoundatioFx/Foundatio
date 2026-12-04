@@ -130,7 +130,9 @@ public sealed class FoundatioMessagingBuilder
     /// resolve it get <paramref name="decorate"/>'s client, for example a <see cref="MessageClientDecorator"/> that
     /// fails a publish in a test. Each call wraps the client the calls before it made. The test harness records what
     /// reaches the inner client, so a send the decorator fails is not recorded. The legacy <see cref="IMessageBus"/> of
-    /// <see cref="AddLegacyMessageBus"/> does not go through it.
+    /// <see cref="AddLegacyMessageBus"/> does not go through it. A decorator is created once, from the root service
+    /// provider; to change what every send carries from the caller's scoped services, such as a tenant header, use
+    /// <see cref="UseOutgoingMiddleware{TMiddleware}"/>.
     /// </summary>
     /// <example>
     /// <code>
@@ -160,8 +162,7 @@ public sealed class FoundatioMessagingBuilder
     /// <summary>
     /// Runs <typeparamref name="TMiddleware"/> around every message handler, for each delivery, and around each
     /// <see cref="IDeadLetterHandler{T}"/> call, resolved from the handler's DI scope; see <see cref="IMessageMiddleware"/>.
-    /// Middleware added first runs outermost. The sending side
-    /// is <see cref="DecorateClient{TDecorator}"/>.
+    /// Middleware added first runs outermost. The sending side is <see cref="UseOutgoingMiddleware{TMiddleware}"/>.
     /// </summary>
     /// <remarks>
     /// <typeparamref name="TMiddleware"/> is registered as a scoped service unless the app registered it, so
@@ -206,6 +207,52 @@ public sealed class FoundatioMessagingBuilder
     {
         public Task InvokeAsync(object message, IMessageContext context, Func<Task> next, CancellationToken cancellationToken)
             => middleware(message, context, next, cancellationToken);
+    }
+
+    /// <summary>
+    /// Runs <typeparamref name="TMiddleware"/> around every send and publish this app makes, outbox staging included,
+    /// and every job it enqueues, resolved from the caller's DI scope; see <see cref="IOutgoingMiddleware"/>. It is the
+    /// sending side of <see cref="UseMiddleware{TMiddleware}"/>, for example to stamp a tenant id that a message or job
+    /// middleware restores. Register it once, here or on the jobs builder; middleware added first runs outermost.
+    /// </summary>
+    /// <remarks>
+    /// <typeparamref name="TMiddleware"/> is registered as a scoped service unless the app registered it. A type added
+    /// again, through either builder, is ignored.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// services.AddFoundatioMessaging(m => m.UseOutgoingMiddleware&lt;TenantHeaderMiddleware&gt;().UseMiddleware&lt;TenantMiddleware&gt;());
+    /// </code>
+    /// </example>
+    public FoundatioMessagingBuilder UseOutgoingMiddleware<TMiddleware>() where TMiddleware : class, IOutgoingMiddleware
+    {
+        ThrowIfForTopics();
+        OutgoingMiddlewareRegistrations.GetOrAdd(Services).Add<TMiddleware>(Services);
+        return this;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="middleware"/> around every send and publish this app makes, outbox staging included, and
+    /// every job it enqueues; see <see cref="IOutgoingMiddleware"/>. It reads the caller's scoped services from
+    /// <see cref="OutgoingContext.Services"/>. Middleware added first runs outermost.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// services.AddFoundatioMessaging(m => m.UseOutgoingMiddleware((context, next, cancellationToken) =>
+    /// {
+    ///     if (context.Services.GetRequiredService&lt;TenantContext&gt;().TenantId is { } tenantId)
+    ///         context.Headers.TryAdd("tenant-id", tenantId);
+    ///
+    ///     return next();
+    /// }));
+    /// </code>
+    /// </example>
+    public FoundatioMessagingBuilder UseOutgoingMiddleware(Func<OutgoingContext, Func<Task>, CancellationToken, Task> middleware)
+    {
+        ThrowIfForTopics();
+        ArgumentNullException.ThrowIfNull(middleware);
+        OutgoingMiddlewareRegistrations.GetOrAdd(Services).Add(middleware);
+        return this;
     }
 
     /// <summary>

@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Reflection;
+using Foundatio;
 using Foundatio.Messaging;
 using Foundatio.Messaging.Transport;
 using Foundatio.Monitoring;
@@ -41,7 +42,16 @@ public static class MessagingServiceCollectionExtensions
             services.AddOptions();
             services.TryAddSingleton(WorkTracker.Create);
             services.TryAddSingleton(sp => CreateRuntime(sp, registrations));
-            services.TryAddSingleton(sp => CreateClient(sp, registrations));
+            OutgoingMiddlewareRegistrations.GetOrAdd(services);
+            services.TryAddSingleton(sp => new DecoratedClient(CreateClient(sp, registrations)));
+
+            // Created for each resolution when there is outgoing middleware, so it runs in the scope the client was resolved from.
+            services.TryAddTransient<IMessageClient>(sp =>
+            {
+                var client = sp.GetRequiredService<DecoratedClient>().Client;
+                var outgoing = sp.GetRequiredService<OutgoingPipeline>();
+                return outgoing.IsEmpty ? client : new OutgoingMessageClient(client, outgoing, outgoing.ScopeOf(sp));
+            });
             services.TryAddSingleton<IMessageAdmin>(sp =>
             {
                 var runtime = sp.GetRequiredService<MessagingRuntime>();
@@ -54,6 +64,9 @@ public static class MessagingServiceCollectionExtensions
         configure?.Invoke(new FoundatioMessagingBuilder(services, registrations));
         return services;
     }
+
+    /// <summary>The app's client with its <see cref="FoundatioMessagingBuilder.DecorateClient"/> decorators, created once.</summary>
+    private sealed record DecoratedClient(IMessageClient Client);
 
     private static IMessageClient CreateClient(IServiceProvider services, MessagingRegistrations registrations)
     {

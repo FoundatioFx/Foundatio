@@ -253,7 +253,7 @@ services.AddFoundatioJobs(j => j.UseMiddleware<TenantMiddleware>().AddJob<Genera
 // or j.UseMiddleware(async (arguments, context, next, ct) => { ...; await next(); })
 ```
 
-It runs for every job this process runs, CRON and legacy jobs included, once per attempt, inside the run's DI scope (a middleware class is resolved from it, registered as scoped unless you registered it; a delegate reads it from `context.Services`). Middleware added first runs outermost. Throwing fails the attempt, which is retried by the retry policy; returning without calling `next` skips the job, which then succeeds. `arguments` is null for a job without arguments. Message handlers have their own, `m.UseMiddleware<T>()` with `IMessageMiddleware` ([messaging](./messaging#middleware)), and one class may implement both.
+It runs for every job this process runs, CRON and legacy jobs included, once per attempt, inside the run's DI scope (a middleware class is resolved from it, registered as scoped unless you registered it; a delegate reads it from `context.Services`). Middleware added first runs outermost. Throwing fails the attempt, which is retried by the retry policy; returning without calling `next` skips the job, which then succeeds. `arguments` is null for a job without arguments. Message handlers have their own, `m.UseMiddleware<T>()` with `IMessageMiddleware` ([messaging](./messaging#middleware)), and one class may implement both. The enqueuing side is [outgoing middleware](./messaging#outgoing-middleware) (`j.UseOutgoingMiddleware<T>()` or `m.UseOutgoingMiddleware<T>()`, one registration for both), which can stamp the tenant header on every enqueue from the caller's scope, so a job enqueued in a request or by a message handler gets the same tenant.
 
 ## CRON jobs
 

@@ -59,6 +59,36 @@ public class OutboxStagingTests(ITestOutputHelper output) : TestWithLoggingBase(
         Assert.InRange(staged.DeliverAt.Value, DateTimeOffset.UtcNow.AddMinutes(59), DateTimeOffset.UtcNow.AddMinutes(61));
     }
 
+    /// <summary>The app's outgoing middleware runs when a message is staged, in the scope the outbox client was created for.</summary>
+    [Fact]
+    public async Task CreateClient_RunsTheOutgoingMiddlewareInTheCallersScope()
+    {
+        var store = new InMemoryOutboxStore();
+        await using var transport = new InMemoryMessageTransport();
+        await using var host = await MessagingTestHost.StartAsync(transport, Log, "outbox", m => m
+            .UseOutgoingMiddleware((context, next, _) =>
+            {
+                context.Headers["tenant"] = context.Services.GetRequiredService<ScopedTenant>().Value ?? "none";
+                return next();
+            })
+            .UseOutbox(_ => store), services => services.AddScoped<ScopedTenant>());
+
+        await using (var request = host.Services.CreateAsyncScope())
+        {
+            request.ServiceProvider.GetRequiredService<ScopedTenant>().Value = "acme";
+            await using var work = new InMemoryUnitOfWork(host.Services.GetRequiredService<IOutboxStaging>(), store, transaction: false, request.ServiceProvider);
+            await work.Messages.SendAsync(new OutboxCommand { Value = 1 }, new SendOptions { Delay = TimeSpan.FromHours(1) }, TestCancellationToken);
+            await work.SaveAsync();
+        }
+
+        Assert.Equal("acme", Assert.Single(store.Committed).Headers["tenant"]);
+    }
+
+    private sealed class ScopedTenant
+    {
+        public string? Value { get; set; }
+    }
+
     /// <summary>On a transport that deduplicates, a staged message's deduplication id defaults to its id, so a resend after a crash is dropped.</summary>
     [Fact]
     public async Task CreateClient_OnADeduplicatingTransport_DeduplicatesByMessageId()
@@ -311,12 +341,12 @@ internal sealed class InMemoryUnitOfWork : OutboxUnitOfWork, IOutboxWriter
     private readonly List<StagedMessage> _unsaved = [];
     private readonly List<StagedMessage> _uncommitted = [];
 
-    public InMemoryUnitOfWork(IOutboxStaging staging, InMemoryOutboxStore store, bool transaction)
+    public InMemoryUnitOfWork(IOutboxStaging staging, InMemoryOutboxStore store, bool transaction, IServiceProvider? services = null)
     {
         _staging = staging;
         _store = store;
         _transaction = transaction;
-        Messages = staging.CreateClient(this);
+        Messages = staging.CreateClient(this, services);
     }
 
     public override IMessageClient Messages { get; }

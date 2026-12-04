@@ -52,7 +52,8 @@ public static class OutboxMessagingBuilderExtensions
         builder.UseOutbox(sp => sp.GetRequiredService<EntityFrameworkOutboxStore<TContext>>(), configure);
 
         services.TryAddSingleton<MessageOutbox>();
-        services.TryAddSingleton<IMessageOutbox>(sp => sp.GetRequiredService<MessageOutbox>());
+        // Created for each resolution, so the app's outgoing middleware runs in the scope it was resolved from.
+        services.TryAddTransient<IMessageOutbox>(sp => new MessageOutbox.Scoped(sp.GetRequiredService<MessageOutbox>(), sp));
         services.TryAddSingleton<OutboxInterceptor>();
         services.ConfigureDbContext<TContext>((sp, options) => options.AddInterceptors(sp.GetRequiredService<OutboxInterceptor>()), ServiceLifetime.Singleton);
         return builder;

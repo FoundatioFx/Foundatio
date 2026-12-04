@@ -57,7 +57,7 @@ public sealed class SubmitOrderHandler(AppDbContext db, IMessageOutbox outbox) :
 ```
 
 - `For(db)` returns an `IMessageClient`. Sends, publishes and batches work as on the usual client; `SubscribeAsync` throws.
-- The message is validated, routed and serialized when you send it, so mistakes (an unknown type, `Delay` with `DeliverAt`, a reserved header) throw at the call. It keeps the correlation id and trace context of that moment, and your `DecorateClient` decorators run then too, so headers they stamp from ambient state, such as a tenant id, are kept. A `Delay` becomes an absolute delivery time and a time to live an absolute expiry.
+- The message is validated, routed and serialized when you send it, so mistakes (an unknown type, `Delay` with `DeliverAt`, a reserved header) throw at the call. It keeps the correlation id and trace context of that moment, and your [outgoing middleware](./messaging#outgoing-middleware) and `DecorateClient` decorators run then too, so headers they stamp, such as a tenant id, are kept. Resolve `IMessageOutbox` where you use it (inject it), so outgoing middleware runs in that request's or handler's scope. A `Delay` becomes an absolute delivery time and a time to live an absolute expiry.
 - The message is added to the context's change tracker. `SaveChanges` stores it with your changes; if you never save, nothing is sent.
 - In a transaction (`db.Database.BeginTransactionAsync()` or a `TransactionScope`), messages are sent only once it commits. A rollback sends nothing.
 - The returned id is the message id the message is delivered with.

@@ -19,10 +19,12 @@ internal sealed class OutboxStaging : IOutboxStaging
     private readonly Lazy<IMessageClient> _chain;
 
     private readonly OutboxDispatcher _dispatcher;
+    private readonly OutgoingPipeline? _outgoing;
 
     public OutboxStaging(IServiceProvider services, MessagingRegistrations registrations, OutboxDispatcher dispatcher)
     {
         _dispatcher = dispatcher;
+        _outgoing = services.GetService(typeof(OutgoingPipeline)) as OutgoingPipeline is { IsEmpty: false } outgoing ? outgoing : null;
         _chain = new Lazy<IMessageClient>(() =>
         {
             var runtime = (MessagingRuntime)services.GetService(typeof(MessagingRuntime))!;
@@ -37,10 +39,11 @@ internal sealed class OutboxStaging : IOutboxStaging
     /// <summary>The writer of the outbox call running in this async flow, or null outside one.</summary>
     public static IOutboxWriter? CurrentWriter => Writer.Value;
 
-    public IMessageClient CreateClient(IOutboxWriter writer)
+    public IMessageClient CreateClient(IOutboxWriter writer, IServiceProvider? services = null)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        return new OutboxClient(_chain.Value, writer);
+        var client = new OutboxClient(_chain.Value, writer);
+        return _outgoing is null ? client : new OutgoingMessageClient(client, _outgoing, services is null ? null : _outgoing.ScopeOf(services));
     }
 
     public void NotifyCommitted() => _dispatcher.Signal();

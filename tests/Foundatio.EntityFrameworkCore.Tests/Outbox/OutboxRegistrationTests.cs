@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -101,6 +102,57 @@ public class OutboxRegistrationTests(ITestOutputHelper output) : TestWithLogging
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             File.Delete(path);
         }
+    }
+
+    /// <summary>An outbox resolved in a request scope runs the app's outgoing middleware in that scope, so it stamps the request's tenant.</summary>
+    [Fact]
+    public async Task For_FromARequestScope_RunsTheOutgoingMiddlewareInThatScope()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"outbox_outgoing_{Guid.NewGuid():N}.db");
+        string? received = null;
+        using var host = BuildHost(s => s.AddDbContext<TestDbContext>(o => o.UseSqlite($"Data Source={path}")).AddScoped<RequestTenant>().AddFoundatioTestHarness(),
+            m => m
+                .UseOutgoingMiddleware((context, next, _) =>
+                {
+                    if (context.Services.GetRequiredService<RequestTenant>().Id is { } tenant)
+                        context.Headers["tenant-id"] = tenant;
+
+                    return next();
+                })
+                .UseOutbox<TestDbContext>()
+                .AddConsumer<OutboxCommand>((_, context, _) =>
+                {
+                    received = context.Headers.GetValueOrDefault("tenant-id");
+                    return Task.CompletedTask;
+                }));
+        try
+        {
+            await using (var scope = host.Services.CreateAsyncScope())
+                await scope.ServiceProvider.GetRequiredService<TestDbContext>().Database.EnsureCreatedAsync(TestCancellationToken);
+
+            await host.StartAsync(TestCancellationToken);
+            await using (var request = host.Services.CreateAsyncScope())
+            {
+                request.ServiceProvider.GetRequiredService<RequestTenant>().Id = "acme";
+                var db = request.ServiceProvider.GetRequiredService<TestDbContext>();
+                await request.ServiceProvider.GetRequiredService<IMessageOutbox>().For(db).SendAsync(new OutboxCommand { Value = 1 }, cancellationToken: TestCancellationToken);
+                await db.SaveChangesAsync(TestCancellationToken);
+            }
+
+            await host.Services.GetRequiredService<FoundatioTestHarness>().WaitForIdleAsync(TimeSpan.FromSeconds(5), TestCancellationToken);
+            Assert.Equal("acme", received);
+            await host.StopAsync(TestCancellationToken);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            File.Delete(path);
+        }
+    }
+
+    private sealed class RequestTenant
+    {
+        public string? Id { get; set; }
     }
 
     /// <summary>Pooled contexts and context factories get the outbox's interceptor too, so a commit wakes the dispatcher at once.</summary>

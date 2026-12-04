@@ -45,7 +45,7 @@ internal sealed class JobClient : IJobClient, IDisposable
     }
 
     /// <summary>The job name of <paramref name="arguments"/>' runtime type, once it is known not to be a job.</summary>
-    private EnqueuedJobName GetArgumentsName(object arguments)
+    internal EnqueuedJobName GetArgumentsName(object arguments)
     {
         var type = arguments.GetType();
         if (_argumentNames.TryGetValue(type, out var name))
@@ -57,13 +57,20 @@ internal sealed class JobClient : IJobClient, IDisposable
 
     public Task<JobHandle> EnqueueAsync<TJob>(EnqueueOptions? options = null, CancellationToken cancellationToken = default) where TJob : class, IJobHandler
     {
-        if (!_jobNames.TryGetValue(typeof(TJob), out var name))
+        var name = GetJobName(typeof(TJob));
+        return CreateAsync(name.Name, ReadOnlyMemory<byte>.Empty, options, cancellationToken, enqueuedName: name);
+    }
+
+    /// <summary>The job name of a job type without arguments, once it is known to take no keys.</summary>
+    internal EnqueuedJobName GetJobName(Type jobType)
+    {
+        if (!_jobNames.TryGetValue(jobType, out var name))
         {
-            JobRegistration.ThrowIfJobHasKeys(typeof(TJob));
-            name = AddName(_jobNames, typeof(TJob));
+            JobRegistration.ThrowIfJobHasKeys(jobType);
+            name = AddName(_jobNames, jobType);
         }
 
-        return CreateAsync(name.Name, ReadOnlyMemory<byte>.Empty, options, cancellationToken, enqueuedName: name);
+        return name;
     }
 
     public Task<JobHandle> EnqueueByNameAsync(string jobName, EnqueueOptions? options = null, CancellationToken cancellationToken = default)

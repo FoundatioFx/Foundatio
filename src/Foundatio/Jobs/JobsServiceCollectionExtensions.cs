@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Foundatio;
 using Foundatio.Jobs;
 using Foundatio.Jobs.Store;
 using Foundatio.Monitoring;
@@ -42,7 +43,15 @@ public static class JobsServiceCollectionExtensions
             services.TryAddSingleton(WorkTracker.Create);
             services.TryAddSingleton(sp => CreateRuntime(sp, registrations));
             services.TryAddSingleton(sp => new JobClient(sp.GetRequiredService<JobsRuntime>()));
-            services.TryAddSingleton<IJobClient>(sp => sp.GetRequiredService<JobClient>());
+            OutgoingMiddlewareRegistrations.GetOrAdd(services);
+
+            // Created for each resolution when there is outgoing middleware, so it runs in the scope the client was resolved from.
+            services.TryAddTransient<IJobClient>(sp =>
+            {
+                var client = sp.GetRequiredService<JobClient>();
+                var outgoing = sp.GetRequiredService<OutgoingPipeline>();
+                return outgoing.IsEmpty ? client : new OutgoingJobClient(client, outgoing, outgoing.ScopeOf(sp));
+            });
             services.TryAddSingleton(sp => new JobsStatus(sp.GetRequiredService<JobsRuntime>()));
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, JobsHostedService>());
         }
