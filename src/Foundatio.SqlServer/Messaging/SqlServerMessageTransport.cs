@@ -74,9 +74,9 @@ public sealed class SqlServerMessageTransport : IMessageTransport
         if (Options.MaxPollInterval < Options.MinPollInterval)
             throw new ArgumentOutOfRangeException(nameof(options), Options.MaxPollInterval, "MaxPollInterval cannot be shorter than MinPollInterval.");
 
-        Database = new SqlServerDatabase(connectionString, Options.Schema, "message transport", Options.CreateSchema ? GetSchemaScript(Options) : null);
-        TimeProvider = Options.TimeProvider ?? TimeProvider.System;
         Logger = (Options.LoggerFactory ?? NullLoggerFactory.Instance).CreateLogger<SqlServerMessageTransport>();
+        Database = new SqlServerDatabase(connectionString, Options.Schema, "message transport", Options.CreateSchema ? GetSchemaScript(Options) : null, Logger);
+        TimeProvider = Options.TimeProvider ?? TimeProvider.System;
         Messages = Database.Table("messages");
         Subscriptions = Database.Table("message_subscriptions");
         _deduplication = Database.Table("message_deduplication");

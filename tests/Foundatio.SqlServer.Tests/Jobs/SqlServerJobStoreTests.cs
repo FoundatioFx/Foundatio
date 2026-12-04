@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Foundatio.Jobs;
 using Foundatio.Jobs.Store;
@@ -30,7 +31,7 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
     [Fact]
     public async Task Operations_WhenTheServerIsUnreachable_ThrowJobStoreException()
     {
-        IJobStore store = new SqlServerJobStore("Server=127.0.0.1,1;Database=none;User Id=sa;Password=x;Connect Timeout=1;TrustServerCertificate=true");
+        IJobStore store = new SqlServerJobStore("Server=127.0.0.1,1;Database=none;User Id=sa;Password=x;Connect Timeout=1;TrustServerCertificate=true", new SqlServerJobStoreOptions { LoggerFactory = Log });
         var job = new JobInfo { Id = "unreachable-1", Name = "reports", CreatedAt = DateTimeOffset.UtcNow, AvailableAt = DateTimeOffset.UtcNow };
         var claim = new JobClaimRequest { Names = ["reports"], WorkerId = "w", LeaseDuration = TimeSpan.FromSeconds(30) };
 
@@ -45,6 +46,11 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
         await Assert.ThrowsAsync<JobStoreException>(() => store.CompleteAsync("unreachable-1", "token", JobCompletion.Succeeded(TimeSpan.FromMinutes(1)), TestCancellationToken));
         await Assert.ThrowsAsync<JobStoreException>(() => store.RequestCancellationAsync("unreachable-1", TimeSpan.FromMinutes(1), TestCancellationToken));
         await Assert.ThrowsAsync<JobStoreException>(() => store.DeleteAsync("unreachable-1", TestCancellationToken));
+
+        // The failed schema creation is logged, and the calls right after it fail with its error rather than trying again.
+        var warnings = Log.LogEntries.Where(e => e.LogLevel == Microsoft.Extensions.Logging.LogLevel.Warning && e.Message.Contains("job store")).ToList();
+        Assert.Single(warnings);
+        Assert.IsType<SqlException>(warnings[0].Exception);
     }
 
     [Fact]

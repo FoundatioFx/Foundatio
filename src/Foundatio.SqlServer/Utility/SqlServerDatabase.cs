@@ -5,13 +5,16 @@ using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Extensions;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Foundatio.SqlServer.Utility;
 
 /// <summary>
 /// The connection, schema and DDL a store, lock provider or transport shares: it opens connections, creates its tables
 /// once (under an application lock, so processes starting together don't race), and retries a statement chosen as a
-/// deadlock victim.
+/// deadlock victim. A failed schema creation is tried again on a later call, waiting from a second up to 30 seconds
+/// between tries, and calls meanwhile fail with its error.
 /// </summary>
 internal sealed class SqlServerDatabase
 {
@@ -19,17 +22,23 @@ internal sealed class SqlServerDatabase
     public const string Ordinal = "COLLATE Latin1_General_100_BIN2";
 
     private const int MaxDeadlockRetries = 5;
+    private const long MinSchemaRetryMilliseconds = 1000;
+    private const long MaxSchemaRetryMilliseconds = 30_000;
     private readonly string _connectionString;
     private readonly string _component;
     private readonly string? _schemaScript;
+    private readonly ILogger _logger;
     private readonly object _lock = new();
     private Task? _ready;
+    private long _schemaRetryAt;
+    private long _schemaRetryMilliseconds = MinSchemaRetryMilliseconds;
 
     /// <param name="connectionString">The connection string.</param>
     /// <param name="schema">The database schema the tables live in.</param>
     /// <param name="component">Names the component in errors, for example "job store".</param>
     /// <param name="schemaScript">The idempotent DDL to run before first use, or null when the app creates the tables itself.</param>
-    public SqlServerDatabase(string connectionString, string schema, string component, string? schemaScript)
+    /// <param name="logger">Logs failed schema creations.</param>
+    public SqlServerDatabase(string connectionString, string schema, string component, string? schemaScript, ILogger? logger = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         ValidateSchema(schema);
@@ -47,6 +56,7 @@ internal sealed class SqlServerDatabase
         _connectionString = ConnectionString.ConnectionString;
         _component = component;
         _schemaScript = schemaScript;
+        _logger = logger ?? NullLogger.Instance;
         Schema = schema;
     }
 
@@ -132,7 +142,7 @@ internal sealed class SqlServerDatabase
 
         lock (_lock)
         {
-            if (_ready is null || _ready.IsFaulted || _ready.IsCanceled)
+            if (_ready is null || ((_ready.IsFaulted || _ready.IsCanceled) && Environment.TickCount64 >= _schemaRetryAt))
                 _ready = RunDetached(CreateSchemaAsync);
 
             return _ready.IsCompletedSuccessfully ? Task.CompletedTask : _ready.WaitAsync(cancellationToken);
@@ -141,22 +151,44 @@ internal sealed class SqlServerDatabase
 
     private async Task CreateSchemaAsync()
     {
-        await using var connection = new SqlConnection(_connectionString);
-        await connection.OpenAsync().AnyContext();
-        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync().AnyContext();
-        await using (var lockCommand = Command(connection, "EXEC sp_getapplock @Resource = @resource, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 60000;", transaction))
+        try
         {
-            lockCommand.Parameters.Add(new SqlParameter("@resource", SqlDbType.NVarChar, 255) { Value = $"foundatio:schema:{Schema}" });
-            await lockCommand.ExecuteNonQueryAsync().AnyContext();
-        }
+            await using var connection = new SqlConnection(_connectionString);
+            await connection.OpenAsync().AnyContext();
+            await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync().AnyContext();
+            await using (var lockCommand = Command(connection, """
+                DECLARE @result int;
+                EXEC @result = sp_getapplock @Resource = @resource, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 60000;
+                IF @result < 0 THROW 50000, N'Timed out waiting for another process to create the schema.', 1;
+                """, transaction))
+            {
+                lockCommand.Parameters.Add(new SqlParameter("@resource", SqlDbType.NVarChar, 255) { Value = $"foundatio:schema:{Schema}" });
+                await lockCommand.ExecuteNonQueryAsync().AnyContext();
+            }
 
-        await using (var command = Command(connection, _schemaScript!, transaction))
+            await using (var command = Command(connection, _schemaScript!, transaction))
+            {
+                command.CommandTimeout = 120;
+                await command.ExecuteNonQueryAsync().AnyContext();
+            }
+
+            await transaction.CommitAsync().AnyContext();
+            lock (_lock)
+                _schemaRetryMilliseconds = MinSchemaRetryMilliseconds;
+        }
+        catch (Exception ex)
         {
-            command.CommandTimeout = 120;
-            await command.ExecuteNonQueryAsync().AnyContext();
-        }
+            long retryIn;
+            lock (_lock)
+            {
+                retryIn = _schemaRetryMilliseconds;
+                _schemaRetryAt = Environment.TickCount64 + retryIn;
+                _schemaRetryMilliseconds = Math.Min(retryIn * 2, MaxSchemaRetryMilliseconds);
+            }
 
-        await transaction.CommitAsync().AnyContext();
+            _logger.LogWarning(ex, "Could not create the {Component}'s tables in schema {Schema}; trying again in {RetryIn} ms: {Message}", _component, Schema, retryIn, ex.Message);
+            throw;
+        }
     }
 
     /// <summary>

@@ -14,6 +14,8 @@ using Foundatio.Messaging.Transport;
 using Foundatio.SqlServer;
 using Foundatio.SqlServer.Utility;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Foundatio.Jobs.Store;
 
@@ -50,8 +52,10 @@ public sealed class SqlServerJobStore : IJobStore
     private const string Columns = "id, name, state, payload, correlation_id, schedule_name, concurrency_key, deduplication_key, headers, attempt, created_at, available_at, scheduled_for, retain_until, updated_at, started_at, completed_at, progress, message, error, cancellation_requested, worker_id, claim_token, lease_expires_at";
     private static readonly long SweepIntervalMilliseconds = (long)TimeSpan.FromSeconds(1).TotalMilliseconds;
     private static readonly TimeSpan SweepTimeBudget = TimeSpan.FromMilliseconds(500);
+    private static readonly long SweepWarningIntervalMilliseconds = (long)TimeSpan.FromMinutes(1).TotalMilliseconds;
 
     private readonly SqlServerDatabase _database;
+    private readonly ILogger _logger;
     private readonly string _jobs;
     private readonly string _keys;
     private readonly string _createSql;
@@ -68,6 +72,7 @@ public sealed class SqlServerJobStore : IJobStore
     private readonly object _sweepLock = new();
     private Task _sweep = Task.CompletedTask;
     private long _nextSweep;
+    private long _nextSweepWarning;
 
     /// <summary>Creates a store on the database <paramref name="connectionString"/> names.</summary>
     /// <exception cref="ArgumentException">The connection string or <see cref="SqlServerJobStoreOptions.Schema"/> is not valid.</exception>
@@ -75,7 +80,8 @@ public sealed class SqlServerJobStore : IJobStore
     {
         options ??= new SqlServerJobStoreOptions();
         SqlServerDatabase.ValidateSchema(options.Schema);
-        _database = new SqlServerDatabase(connectionString, options.Schema, "job store", options.CreateSchema ? GetSchemaScript(options) : null);
+        _logger = (options.LoggerFactory ?? NullLoggerFactory.Instance).CreateLogger<SqlServerJobStore>();
+        _database = new SqlServerDatabase(connectionString, options.Schema, "job store", options.CreateSchema ? GetSchemaScript(options) : null, _logger);
         _jobs = _database.Table("jobs");
         _keys = _database.Table("job_keys");
 
@@ -890,7 +896,8 @@ public sealed class SqlServerJobStore : IJobStore
 
     /// <summary>
     /// Starts deleting finished jobs whose retention has run out, at most once a second, and returns without waiting for
-    /// it. Reads already leave such jobs out, so this only keeps the table small; a failed sweep is tried again next time.
+    /// it. Reads already leave such jobs out, so this only keeps the table small; a failed sweep is logged, at most once
+    /// a minute, and tried again next time.
     /// </summary>
     private void SweepIfDue()
     {
@@ -902,19 +909,29 @@ public sealed class SqlServerJobStore : IJobStore
             _nextSweep = Environment.TickCount64 + SweepIntervalMilliseconds;
             _sweep = SqlServerDatabase.RunDetached(SweepAsync);
         }
-
-        _sweep.ContinueWith(static sweep => _ = sweep.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     private async Task SweepAsync()
     {
-        long started = Stopwatch.GetTimestamp();
-        await using var connection = await _database.OpenAsync(CancellationToken.None).AnyContext();
-        for (int batch = 0; batch < MaxSweepBatches && Stopwatch.GetElapsedTime(started) < SweepTimeBudget; batch++)
+        try
         {
-            await using var command = SqlServerDatabase.Command(connection, _sweepSql);
-            if (await command.ExecuteNonQueryAsync().AnyContext() < SweepBatchSize)
+            long started = Stopwatch.GetTimestamp();
+            await using var connection = await _database.OpenAsync(CancellationToken.None).AnyContext();
+            for (int batch = 0; batch < MaxSweepBatches && Stopwatch.GetElapsedTime(started) < SweepTimeBudget; batch++)
+            {
+                await using var command = SqlServerDatabase.Command(connection, _sweepSql);
+                if (await command.ExecuteNonQueryAsync().AnyContext() < SweepBatchSize)
+                    return;
+            }
+        }
+        catch (Exception ex)
+        {
+            long now = Environment.TickCount64;
+            if (now < Interlocked.Read(ref _nextSweepWarning))
                 return;
+
+            Interlocked.Exchange(ref _nextSweepWarning, now + SweepWarningIntervalMilliseconds);
+            _logger.LogWarning(ex, "Could not delete the jobs whose retention ran out; finished jobs stay in the table until a sweep succeeds: {Message}", ex.Message);
         }
     }
 

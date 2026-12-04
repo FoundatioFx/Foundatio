@@ -47,9 +47,9 @@ public sealed class SqlServerLockProvider : ILockProvider, IHaveLogger, IHaveLog
     {
         options ??= new SqlServerLockProviderOptions();
         SqlServerDatabase.ValidateSchema(options.Schema);
-        _database = new SqlServerDatabase(connectionString, options.Schema, "lock provider", options.CreateSchema ? GetSchemaScript(options) : null);
         _loggerFactory = options.LoggerFactory ?? NullLoggerFactory.Instance;
         _logger = _loggerFactory.CreateLogger<SqlServerLockProvider>();
+        _database = new SqlServerDatabase(connectionString, options.Schema, "lock provider", options.CreateSchema ? GetSchemaScript(options) : null, _logger);
         _timeProvider = options.TimeProvider ?? TimeProvider.System;
 
         string locks = _database.Table("locks");

@@ -1,6 +1,7 @@
 using System;
 using Foundatio.Jobs;
 using Foundatio.Jobs.Store;
+using Microsoft.Extensions.Logging;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
@@ -13,12 +14,12 @@ public static class SqlServerJobsBuilderExtensions
     /// </summary>
     /// <param name="builder">The jobs builder.</param>
     /// <param name="connectionString">The SqlClient connection string, for example "Server=.;Database=app;Integrated Security=true;TrustServerCertificate=true".</param>
-    /// <param name="options">The store's options; <paramref name="connectionString"/> replaces their connection string.</param>
+    /// <param name="options">The store's options; <paramref name="connectionString"/> replaces their connection string. A <see cref="SqlServerJobStoreOptions.LoggerFactory"/> left unset is taken from the service provider.</param>
     public static FoundatioJobsBuilder UseSqlServer(this FoundatioJobsBuilder builder, string connectionString, SqlServerJobStoreOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        return builder.UseStore(_ => new SqlServerJobStore(connectionString, options));
+        return builder.UseStore(sp => Create(sp, connectionString, options));
     }
 
     /// <summary>
@@ -35,7 +36,7 @@ public static class SqlServerJobsBuilderExtensions
         if (String.IsNullOrWhiteSpace(options.ConnectionString))
             throw new ArgumentException("Set ConnectionString in the options, or pass the connection string to UseSqlServer(connectionString, options).", nameof(options));
 
-        return builder.UseStore(_ => new SqlServerJobStore(options.ConnectionString, options));
+        return builder.UseStore(sp => Create(sp, options.ConnectionString, options));
     }
 
     /// <summary>
@@ -52,8 +53,14 @@ public static class SqlServerJobsBuilderExtensions
         return builder.UseStore(sp =>
         {
             var created = options(sp) ?? throw new InvalidOperationException("The options factory passed to UseSqlServer returned null.");
-            return new SqlServerJobStore(RequireConnectionString(created.ConnectionString), created);
+            return Create(sp, RequireConnectionString(created.ConnectionString), created);
         });
+    }
+
+    private static SqlServerJobStore Create(IServiceProvider services, string connectionString, SqlServerJobStoreOptions? options)
+    {
+        options ??= new SqlServerJobStoreOptions();
+        return new SqlServerJobStore(connectionString, options with { LoggerFactory = options.LoggerFactory ?? services.GetService<ILoggerFactory>() });
     }
 
     internal static string RequireConnectionString(string? connectionString)

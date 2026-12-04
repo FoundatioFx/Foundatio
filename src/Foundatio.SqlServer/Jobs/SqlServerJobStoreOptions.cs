@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace Foundatio.Jobs.Store;
 
 /// <summary>Settings for <see cref="SqlServerJobStore"/>.</summary>
@@ -20,4 +22,10 @@ public sealed record SqlServerJobStoreOptions
     /// create them. Set it to false when your migrations create them from <see cref="SqlServerJobStore.GetSchemaScript"/>.
     /// </summary>
     public bool CreateSchema { get; init; } = true;
+
+    /// <summary>
+    /// Receives the store's logs: failed schema creations and retention sweeps. Null for no logging; <c>UseSqlServer</c>
+    /// takes it from the service provider when unset.
+    /// </summary>
+    public ILoggerFactory? LoggerFactory { get; init; }
 }
