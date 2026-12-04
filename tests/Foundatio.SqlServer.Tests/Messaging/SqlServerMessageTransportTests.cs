@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Foundatio.Messaging;
@@ -104,6 +105,38 @@ public class SqlServerMessageTransportTests(ITestOutputHelper output) : MessageT
         // Assert: only the transport's own connections stay out of the ambient transaction.
         await using var receiver = await sender.CreateReceiverAsync(queue, new ReceiverOptions(), TestCancellationToken);
         Assert.Equal(["committed", "not-enlisted", "canary"], await ReceiveIdsAsync(receiver, "canary"));
+    }
+
+    [Fact]
+    public async Task Send_WithADeduplicationIdInsideAnOpenTransaction_DoesNotBlockOtherSendsAndSurvivesDuplicates()
+    {
+        // Arrange: a transport of its own, so the deduplication table is nearly empty and a key-range lock would cover most of it.
+        var options = CreateOptions() with { Schema = "dedup_" + Guid.NewGuid().ToString("N")[..8] };
+        await using var transport = new SqlServerMessageTransport(ConnectionString, options);
+        IMessageTransport sender = transport;
+        var queue = MessageSource.Queue("dedup-" + Guid.NewGuid().ToString("N")[..8]);
+        await sender.SendAsync(MessageDestination.Queue(queue.Name), [Outgoing("warm-up")], TestCancellationToken);
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(TestCancellationToken);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(TestCancellationToken);
+        using (new SqlServerTransactionScope(transaction))
+        {
+            await sender.SendAsync(MessageDestination.Queue(queue.Name), [Outgoing("in-tx") with { DeduplicationId = "m-dedup" }], TestCancellationToken);
+            await sender.SendAsync(MessageDestination.Queue(queue.Name), [Outgoing("in-tx-again") with { DeduplicationId = "m-dedup" }], TestCancellationToken);
+        }
+
+        // Act: sends with other deduplication ids, from another connection, while the transaction is open.
+        await Task.WhenAll(new[] { "a-dedup", "n-dedup", "z-dedup" }.Select(id =>
+            sender.SendAsync(MessageDestination.Queue(queue.Name), [Outgoing(id) with { DeduplicationId = id }], TestCancellationToken)))
+            .WaitAsync(TimeSpan.FromSeconds(5), TestCancellationToken);
+        using (new SqlServerTransactionScope(transaction))
+            await sender.SendAsync(MessageDestination.Queue(queue.Name), [Outgoing("last")], TestCancellationToken);
+        await transaction.CommitAsync(TestCancellationToken);
+
+        // Assert
+        await using var receiver = await sender.CreateReceiverAsync(queue, new ReceiverOptions(), TestCancellationToken);
+        var ids = await ReceiveIdsAsync(receiver, "last");
+        Assert.Equal(new[] { "warm-up", "in-tx", "a-dedup", "n-dedup", "z-dedup", "last" }.Order(), ids.Order());
     }
 
     [Fact]

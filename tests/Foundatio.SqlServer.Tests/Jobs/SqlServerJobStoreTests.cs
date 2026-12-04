@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Jobs;
 using Foundatio.Jobs.Store;
@@ -107,6 +108,125 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
 
         Assert.Equal(committed.Id, (await Store.GetAsync(committed.Id, TestCancellationToken))?.Id);
         Assert.Null(await Store.GetAsync(rolledBack.Id, TestCancellationToken));
+    }
+
+    [Fact]
+    public async Task Create_InsideAnOpenTransaction_DoesNotBlockOtherCreatesOrClaims()
+    {
+        // Arrange: an empty table, where a key-range lock would cover most of the key space.
+        IJobStore store = new SqlServerJobStore(ConnectionString, new SqlServerJobStoreOptions { Schema = "nc2_" + Guid.NewGuid().ToString("N")[..8] });
+        await store.GetAsync("warm-up", TestCancellationToken);
+        string suffix = Guid.NewGuid().ToString("N")[..8];
+        var due = NewJob("due-" + suffix) with { Id = "m-" + suffix };
+        Assert.Equal(due.Id, await store.CreateAsync(due, TestCancellationToken));
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(TestCancellationToken);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(TestCancellationToken);
+        using (new SqlServerTransactionScope(transaction))
+        {
+            Assert.NotNull(await store.CreateAsync(NewJob("in-tx") with { Id = "l-" + suffix }, TestCancellationToken));
+            Assert.NotNull(await store.CreateAsync(NewJob("in-tx") with { DeduplicationKey = "key-m-" + suffix }, TestCancellationToken));
+        }
+
+        // Act and assert: while the transaction is open, other creates and the claim of a job next to its row go ahead.
+        var others = Enumerable.Range(0, 5).Select(_ => store.CreateAsync(NewJob("other"), TestCancellationToken))
+            .Append(store.CreateAsync(NewJob("in-tx") with { DeduplicationKey = "key-z-" + suffix }, TestCancellationToken));
+        var created = await Task.WhenAll(others).WaitAsync(TimeSpan.FromSeconds(5), TestCancellationToken);
+        Assert.All(created, Assert.NotNull);
+        var claimed = await store.ClaimAsync(Claim(due.Name), TestCancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestCancellationToken);
+        Assert.Equal(due.Id, claimed?.Id);
+        await transaction.CommitAsync(TestCancellationToken);
+    }
+
+    [Fact]
+    public async Task Create_OfADuplicateInsideATransactionScope_LeavesTheTransactionUsable()
+    {
+        var job = NewJob();
+        var deduplicated = NewJob(job.Name) with { DeduplicationKey = "dup-" + Guid.NewGuid().ToString("N") };
+        var after = NewJob(job.Name);
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(TestCancellationToken);
+        await using (var transaction = (SqlTransaction)await connection.BeginTransactionAsync(TestCancellationToken))
+        {
+            using (new SqlServerTransactionScope(transaction))
+            {
+                Assert.Equal(job.Id, await Store.CreateAsync(job, TestCancellationToken));
+                Assert.Null(await Store.CreateAsync(job, TestCancellationToken));
+                Assert.Equal(deduplicated.Id, await Store.CreateAsync(deduplicated, TestCancellationToken));
+                Assert.Equal(deduplicated.Id, await Store.CreateAsync(NewJob(job.Name) with { DeduplicationKey = deduplicated.DeduplicationKey }, TestCancellationToken));
+                Assert.Equal(after.Id, await Store.CreateAsync(after, TestCancellationToken));
+            }
+
+            await transaction.CommitAsync(TestCancellationToken);
+        }
+
+        Assert.Equal(3, await Store.CountAsync(JobState.Queued, job.Name, TestCancellationToken));
+    }
+
+    [Fact]
+    public async Task Reads_WhileAnAppTransactionHoldsANewJob_DoNotWaitForIt()
+    {
+        // Arrange: a keyed job in an open transaction, and committed jobs of the same key and of another name.
+        string keyed = NewName(), plain = NewName();
+        var uncommitted = NewJob(keyed) with { ConcurrencyKey = "customer-1" };
+        var next = NewJob(keyed) with { ConcurrencyKey = "customer-1", AvailableAt = uncommitted.AvailableAt.AddSeconds(1) };
+        var other = NewJob(plain);
+        await Store.GetAsync("warm-up", TestCancellationToken);
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(TestCancellationToken);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(TestCancellationToken);
+        using (new SqlServerTransactionScope(transaction))
+            await Store.CreateAsync(uncommitted, TestCancellationToken);
+        await Store.CreateAsync(next, TestCancellationToken);
+        await Store.CreateAsync(other, TestCancellationToken);
+        var timeout = TimeSpan.FromSeconds(3);
+
+        // Act and assert: the uncommitted job isn't there yet, and nothing waits for its transaction.
+        var claimed = await Store.ClaimBatchAsync(Claim(keyed, plain), 10, TestCancellationToken).WaitAsync(timeout, TestCancellationToken);
+        Assert.Equal(new[] { next.Id, other.Id }.Order(StringComparer.Ordinal), claimed.Select(j => j.Id).Order(StringComparer.Ordinal));
+        Assert.Equal(1, await Store.CountAsync(JobState.Running, keyed, TestCancellationToken).WaitAsync(timeout, TestCancellationToken));
+        Assert.Equal(0, await Store.CountAsync(JobState.Queued, keyed, TestCancellationToken).WaitAsync(timeout, TestCancellationToken));
+        Assert.Null(await Store.GetAsync(uncommitted.Id, TestCancellationToken).WaitAsync(timeout, TestCancellationToken));
+        Assert.Equal(next.Id, (await Store.GetAsync(next.Id, TestCancellationToken).WaitAsync(timeout, TestCancellationToken))?.Id);
+        Assert.Equal([next.Id], (await Store.QueryAsync(new JobQuery { Name = keyed }, TestCancellationToken).WaitAsync(timeout, TestCancellationToken)).Jobs.Select(j => j.Id));
+
+        await transaction.CommitAsync(TestCancellationToken);
+        Assert.Equal(uncommitted.Id, (await Store.GetAsync(uncommitted.Id, TestCancellationToken))?.Id);
+    }
+
+    [Fact]
+    public async Task ClaimBatch_OfKeyedJobsFromManyWorkers_NeverDeadlocks()
+    {
+        // Arrange: many keys, so concurrent claims meet the same key rows in different orders.
+        string name = NewName();
+        const int Keys = 40, PerKey = 5;
+        var start = DateTimeOffset.UtcNow.AddMinutes(-5);
+        int index = 0;
+        foreach (int round in Enumerable.Range(0, PerKey))
+        {
+            foreach (int key in Enumerable.Range(0, Keys).OrderBy(_ => Random.Shared.Next()))
+                await Store.CreateAsync(NewJob(name) with { ConcurrencyKey = $"key-{key}", AvailableAt = start.AddMilliseconds(index++) }, TestCancellationToken);
+        }
+
+        // Act
+        int completed = 0;
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(worker => Task.Run(async () =>
+        {
+            var claim = Claim(name) with { WorkerId = $"worker-{worker}" };
+            while (Volatile.Read(ref completed) < Keys * PerKey && DateTime.UtcNow < deadline)
+            {
+                var jobs = await Store.ClaimBatchAsync(claim, 10, TestCancellationToken);
+                foreach (var job in jobs)
+                {
+                    Assert.True(await Store.CompleteAsync(job.Id, job.ClaimToken!, JobCompletion.Succeeded(TimeSpan.Zero), TestCancellationToken));
+                    Interlocked.Increment(ref completed);
+                }
+            }
+        }, TestCancellationToken)));
+
+        // Assert
+        Assert.Equal(Keys * PerKey, completed);
     }
 
     [Fact]

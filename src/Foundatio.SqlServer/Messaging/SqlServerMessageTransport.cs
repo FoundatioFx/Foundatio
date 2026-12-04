@@ -97,10 +97,17 @@ public sealed class SqlServerMessageTransport : IMessageTransport
         };
 
         const string Now = "DECLARE @now datetime2(7) = SYSUTCDATETIME();\n";
+        // Inserts that may meet an existing key catch the duplicate rather than checking first WITH (HOLDLOCK), whose
+        // key-range lock would block other writers for as long as a caller's transaction stays open.
         _createSubscriptionSql = $"""
-            INSERT INTO {Subscriptions} (source, topic, name, expires_at, created_at)
-            SELECT @source, @topic, @name, NULL, SYSUTCDATETIME()
-            WHERE NOT EXISTS (SELECT 1 FROM {Subscriptions} WITH (UPDLOCK, HOLDLOCK) WHERE source = @source);
+            BEGIN TRY
+                INSERT INTO {Subscriptions} (source, topic, name, expires_at, created_at)
+                SELECT @source, @topic, @name, NULL, SYSUTCDATETIME()
+                WHERE NOT EXISTS (SELECT 1 FROM {Subscriptions} WITH (FORCESEEK) WHERE source = @source);
+            END TRY
+            BEGIN CATCH
+                IF ERROR_NUMBER() NOT IN (2601, 2627) OR XACT_STATE() = -1 THROW;
+            END CATCH
             """;
 
         _statsSql = $"""
@@ -571,40 +578,67 @@ public sealed class SqlServerMessageTransport : IMessageTransport
                 SELECT @source, {values} FROM {messages} WHERE {accepted}
                 ORDER BY m.ordinal;
                 """;
-        string subscribe = kind == MessageDestinationKind.Subscription ? _createSubscriptionSql : "";
-
-        if (!deduplicate)
+        if (!deduplicate && kind != MessageDestinationKind.Subscription)
         {
             return $"""
                 SET NOCOUNT ON; SET XACT_ABORT ON;
                 DECLARE @now datetime2(7) = SYSUTCDATETIME();
-                {subscribe}
                 {insert}
                 """;
         }
 
-        return $"""
-            SET NOCOUNT ON; SET XACT_ABORT ON;
-            DECLARE @now datetime2(7) = SYSUTCDATETIME();
+        string subscribe = kind == MessageDestinationKind.Subscription ? _createSubscriptionSql : "";
+        string dedupe = deduplicate ? $"""
+            INSERT INTO @accepted (ordinal) SELECT ordinal FROM @messages WHERE deduplication_id IS NULL;
+            DELETE d FROM @messages m JOIN {_deduplication} d WITH (FORCESEEK ([PK_message_deduplication] (destination, deduplication_id))) ON d.destination = @destination AND d.deduplication_id = m.deduplication_id
+            WHERE d.expires_at <= @now;
+            WHILE 1 = 1
+            BEGIN
+                BEGIN TRY
+                    INSERT INTO {_deduplication} (destination, deduplication_id, expires_at)
+                    OUTPUT inserted.deduplication_id INTO @remembered
+                    SELECT @destination, m.deduplication_id, {Jobs.Store.SqlServerJobStore.AddMicroseconds("@now", "@window_us")}
+                    FROM (SELECT DISTINCT deduplication_id FROM @messages WHERE deduplication_id IS NOT NULL) m
+                    WHERE NOT EXISTS (SELECT 1 FROM {_deduplication} d WITH (FORCESEEK ([PK_message_deduplication] (destination, deduplication_id))) WHERE d.destination = @destination AND d.deduplication_id = m.deduplication_id);
+                    BREAK;
+                END TRY
+                BEGIN CATCH
+                    -- Another send remembered one of the ids since the check: look again.
+                    SET @attempt += 1;
+                    IF ERROR_NUMBER() NOT IN (2601, 2627) OR XACT_STATE() = -1 OR @attempt >= 5 THROW;
+                    DELETE FROM @remembered;
+                END CATCH
+            END
+            INSERT INTO @accepted (ordinal)
+            SELECT MIN(m.ordinal) FROM @messages m JOIN @remembered r ON r.deduplication_id = m.deduplication_id GROUP BY m.deduplication_id;
+            """ : "";
+        string variables = deduplicate ? $"""
             DECLARE @messages TABLE (ordinal int PRIMARY KEY, message_id nvarchar({OutgoingMessage.MaxIdLength}), body varbinary(max), headers nvarchar(max),
                 group_key nvarchar({OutgoingMessage.MaxIdLength}), deduplication_id nvarchar({OutgoingMessage.MaxIdLength}) {SqlServerDatabase.Ordinal}, delay_us bigint);
             DECLARE @accepted TABLE (ordinal int PRIMARY KEY);
             DECLARE @remembered TABLE (deduplication_id nvarchar({OutgoingMessage.MaxIdLength}) {SqlServerDatabase.Ordinal} PRIMARY KEY);
+            DECLARE @attempt int = 0;
             INSERT INTO @messages VALUES {rows};
-            BEGIN TRAN;
-            {subscribe}
-            INSERT INTO @accepted (ordinal) SELECT ordinal FROM @messages WHERE deduplication_id IS NULL;
-            DELETE d FROM {_deduplication} d JOIN @messages m ON m.deduplication_id = d.deduplication_id
-            WHERE d.destination = @destination AND d.expires_at <= @now;
-            INSERT INTO {_deduplication} (destination, deduplication_id, expires_at)
-            OUTPUT inserted.deduplication_id INTO @remembered
-            SELECT @destination, m.deduplication_id, {Jobs.Store.SqlServerJobStore.AddMicroseconds("@now", "@window_us")}
-            FROM (SELECT DISTINCT deduplication_id FROM @messages WHERE deduplication_id IS NOT NULL) m
-            WHERE NOT EXISTS (SELECT 1 FROM {_deduplication} d WITH (UPDLOCK, HOLDLOCK) WHERE d.destination = @destination AND d.deduplication_id = m.deduplication_id);
-            INSERT INTO @accepted (ordinal)
-            SELECT MIN(m.ordinal) FROM @messages m JOIN @remembered r ON r.deduplication_id = m.deduplication_id GROUP BY m.deduplication_id;
-            {insert}
-            COMMIT;
+            """ : "";
+
+        // XACT_ABORT off, so a duplicate key caught above leaves a caller's transaction usable; any other error rolls back
+        // the send's own transaction, or the caller's, which it joined.
+        return $"""
+            SET NOCOUNT ON; SET XACT_ABORT OFF;
+            DECLARE @now datetime2(7) = SYSUTCDATETIME();
+            DECLARE @own bit = CASE WHEN @@TRANCOUNT = 0 THEN 1 ELSE 0 END;
+            {variables}
+            BEGIN TRY
+                IF @own = 1 BEGIN TRAN;
+                {subscribe}
+                {dedupe}
+                {insert}
+                IF @own = 1 COMMIT;
+            END TRY
+            BEGIN CATCH
+                IF XACT_STATE() <> 0 ROLLBACK;
+                THROW;
+            END CATCH
             """;
     }
 

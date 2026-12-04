@@ -91,36 +91,45 @@ public sealed class SqlServerJobStore : IJobStore
             UPDATE next SET waiting = 0, due_at = available_at;
             """;
 
+        // No existence checks before the insert: a check with HOLDLOCK would keep a key-range lock, beyond the row, for as
+        // long as a caller's transaction stays open, blocking other creates and hiding the next job from claims. The
+        // primary key and the deduplication index decide instead; with XACT_ABORT off, a duplicate key ends only its
+        // statement, so the caller's transaction stays usable. Any other error rolls the caller's transaction back.
         _createSql = $"""
-            SET NOCOUNT ON; SET XACT_ABORT ON;
+            SET NOCOUNT ON; SET XACT_ABORT OFF;
             {Now}DECLARE @available datetime2(7) = CASE WHEN @after_us IS NULL THEN @available_at ELSE {AddMicroseconds("@now", "@after_us")} END;
-            DECLARE @existing nvarchar(450);
-            BEGIN TRAN;
-            DELETE FROM {_jobs} WHERE id = @id AND expires_at <= @now;
-            IF EXISTS (SELECT 1 FROM {_jobs} WITH (UPDLOCK, HOLDLOCK) WHERE id = @id)
-            BEGIN
-                COMMIT;
-                SELECT CAST(NULL AS nvarchar(450));
-                RETURN;
-            END
-            IF @deduplication_key IS NOT NULL
-            BEGIN
-                SELECT @existing = id FROM {_jobs} WITH (UPDLOCK, HOLDLOCK, INDEX([UX_jobs_deduplication])) WHERE name = @name AND deduplication_key = @deduplication_key AND deduplication_active = 1;
-                IF @existing IS NOT NULL
+            DECLARE @result nvarchar(450), @done bit = 0, @attempt int = 0;
+            BEGIN TRY
+                DELETE FROM {_jobs} WHERE id = @id AND expires_at <= @now;
+                WHILE @done = 0
                 BEGIN
-                    COMMIT;
-                    SELECT @existing;
-                    RETURN;
+                    SET @attempt += 1;
+                    BEGIN TRY
+                        INSERT INTO {_jobs} (id, name, state, payload, correlation_id, schedule_name, concurrency_key, deduplication_key, deduplication_active,
+                            headers, attempt, created_at, available_at, scheduled_for, retain_until, updated_at, started_at, completed_at, progress, message, error,
+                            cancellation_requested, due_at, waiting)
+                        VALUES (@id, @name, 0, @payload, @correlation_id, @schedule_name, @concurrency_key, @deduplication_key, CASE WHEN @deduplication_key IS NULL THEN 0 ELSE 1 END,
+                            @headers, 0, @created_at, @available, ISNULL(@scheduled_for, @available), @retain_until, @now, @started_at, @completed_at, @progress, @message, @error,
+                            @cancellation_requested, @available, 0);
+                        SELECT @result = @id, @done = 1;
+                    END TRY
+                    BEGIN CATCH
+                        IF ERROR_NUMBER() NOT IN (2601, 2627) OR XACT_STATE() = -1 OR @attempt >= 5 THROW;
+                        -- The id exists (null), or another job holds the deduplication key (its id). Neither may be gone
+                        -- again by now, in which case the insert is tried once more.
+                        IF EXISTS (SELECT 1 FROM {_jobs} WHERE id = @id)
+                            SET @done = 1;
+                        ELSE IF @deduplication_key IS NOT NULL
+                            SELECT @result = id, @done = 1 FROM {_jobs} WITH (INDEX([UX_jobs_deduplication]))
+                            WHERE name = @name AND deduplication_key = @deduplication_key AND deduplication_active = 1;
+                    END CATCH
                 END
-            END
-            INSERT INTO {_jobs} (id, name, state, payload, correlation_id, schedule_name, concurrency_key, deduplication_key, deduplication_active,
-                headers, attempt, created_at, available_at, scheduled_for, retain_until, updated_at, started_at, completed_at, progress, message, error,
-                cancellation_requested, due_at, waiting)
-            VALUES (@id, @name, 0, @payload, @correlation_id, @schedule_name, @concurrency_key, @deduplication_key, CASE WHEN @deduplication_key IS NULL THEN 0 ELSE 1 END,
-                @headers, 0, @created_at, @available, ISNULL(@scheduled_for, @available), @retain_until, @now, @started_at, @completed_at, @progress, @message, @error,
-                @cancellation_requested, @available, 0);
-            COMMIT;
-            SELECT @id;
+            END TRY
+            BEGIN CATCH
+                IF XACT_STATE() <> 0 ROLLBACK;
+                THROW;
+            END CATCH
+            SELECT @result;
             """;
 
         string claimRequest = "OPENJSON(@request) WITH (name nvarchar(200) '$.n', most int '$.m') n";
