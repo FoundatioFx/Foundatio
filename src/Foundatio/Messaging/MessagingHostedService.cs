@@ -24,6 +24,7 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
     private readonly CancellationTokenSource _stopping = new();
     private readonly object _stopLock = new();
     private Task _gatedStart = Task.CompletedTask;
+    private Task _gatedProvisioning = Task.CompletedTask;
     private Task? _stop;
     private Task? _legacyBusStop;
     private bool _hostRaisesLifecycleEvents;
@@ -42,18 +43,22 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
             MessagingInstruments.GetSystemName(_runtime.QueueTransport), MessagingInstruments.GetSystemName(_runtime.TopicTransport));
 
         LogLeftOutHandlers();
-        await ProvisionSubscriptionsAsync(cancellationToken).AnyContext();
-        if (_runtime.Handlers.Count == 0)
-            return;
-
         if (_startupGate is null)
         {
+            await ProvisionSubscriptionsAsync(cancellationToken).AnyContext();
+            if (_runtime.Handlers.Count == 0)
+                return;
+
             _runtime.HostState = ProcessingState.Running;
             await StartProcessorsAsync(cancellationToken).AnyContext();
             return;
         }
 
-        _gatedStart = Task.Run(StartWhenTheGateOpensAsync, CancellationToken.None);
+        // A gated host returns at once, as the processors start after the gate: an unreachable broker must not hold up
+        // the other hosted services. Provisioning runs no handlers, so it doesn't wait for the gate.
+        _gatedProvisioning = Task.Run(() => ProvisionSubscriptionsAsync(_stopping.Token), CancellationToken.None);
+        if (_runtime.Handlers.Count > 0)
+            _gatedStart = Task.Run(StartWhenTheGateOpensAsync, CancellationToken.None);
     }
 
     public Task StartingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -119,6 +124,19 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
             _logger.LogError(ex, "Error starting message handlers");
         }
 
+        try
+        {
+            await _gatedProvisioning.AnyContext();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A failure that isn't shutdown's is logged and retried by ProvisionSubscriptionsAsync itself.
+            _logger.LogWarning(ex, "Creating subscriptions was interrupted by shutdown");
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
         if (_runtime.HostState != ProcessingState.Faulted)
             _runtime.HostState = ProcessingState.Stopped;
 
@@ -177,8 +195,9 @@ internal sealed class MessagingHostedService : IHostedLifecycleService, IDisposa
 
     /// <summary>
     /// Creates the subscriptions of <see cref="FoundatioMessagingBuilder.ProvisionSubscription{T}"/> with a send of no
-    /// messages, before the processors start and without waiting for the startup gate, since they run no handlers. One
-    /// that fails is logged and retried in the background until it succeeds or the host stops.
+    /// messages, before the processors start and without waiting for the startup gate, since they run no handlers;
+    /// with a gate, in the background, so start doesn't wait for the broker. One that fails is logged and retried in the
+    /// background until it succeeds or the host stops.
     /// </summary>
     private async Task ProvisionSubscriptionsAsync(CancellationToken cancellationToken)
     {

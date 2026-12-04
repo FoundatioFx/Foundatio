@@ -61,6 +61,39 @@ public class MessagingTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task ProvisionSubscription_BehindAStartupGate_DoesNotHoldUpTheHostsStartOnTheBroker()
+    {
+        using var brokerResponds = new ManualResetEventSlim();
+        var transport = new InterceptingMessageTransport(_transport)
+        {
+            OnSend = (_, messages) =>
+            {
+                if (messages.Count == 0)
+                    brokerResponds.Wait(TimeSpan.FromSeconds(30));
+            }
+        };
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var start = Stopwatch.StartNew();
+        await using var web = await MessagingTestHost.StartAsync(transport, Log, "web", m => m.ProvisionSubscription<OrderShipped>("billing"),
+            s => s.AddSingleton<Foundatio.Utility.IStartupGate>(new WaitingGate(gate.Task)));
+        var started = start.Elapsed;
+        brokerResponds.Set();
+
+        Assert.True(started < TimeSpan.FromSeconds(5), $"Start took {started}");
+        // The subscription exists once a publish reaches it.
+        var source = MessageSource.Subscription(QueueName<OrderShipped>(), "billing");
+        var deadline = Stopwatch.StartNew();
+        while (_transport.GetMessageCount(source) == 0 && deadline.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            await web.Client.PublishAsync(new OrderShipped(1), cancellationToken: TestCancellationToken);
+            await Task.Delay(20, TestCancellationToken);
+        }
+
+        Assert.Equal(1, _transport.GetMessageCount(source));
+    }
+
+    [Fact]
     public async Task ProvisionSubscription_OfACommand_FailsAtStartup()
     {
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => MessagingTestHost.StartAsync(_transport, Log, "web", m => m
@@ -1537,6 +1570,11 @@ public class MessagingTests : TestWithLoggingBase
         while (value > (current = Volatile.Read(ref target)) && Interlocked.CompareExchange(ref target, value, current) != current)
         {
         }
+    }
+
+    private sealed class WaitingGate(Task<bool> opens) : Foundatio.Utility.IStartupGate
+    {
+        public Task<bool> WaitAsync(CancellationToken cancellationToken) => opens.WaitAsync(cancellationToken);
     }
 
     public record PlaceOrder(int OrderId);
