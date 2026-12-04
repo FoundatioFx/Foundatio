@@ -102,6 +102,38 @@ public sealed class FoundatioJobsBuilder
     }
 
     /// <summary>
+    /// Publishes how many jobs of each name wait, run and have failed as an OpenTelemetry gauge on the <c>Foundatio</c>
+    /// meter, for dashboards, alerts and autoscalers such as KEDA: <c>foundatio.jobs.count</c> by <c>foundatio.job.name</c>
+    /// and <c>foundatio.job.state</c> (<c>queued</c>, <c>running</c>, <c>failed</c>). It joins the message backlog
+    /// gauges of the messaging builder's <c>AddBacklogMetrics</c>. Off unless added.
+    /// </summary>
+    /// <remarks>
+    /// Counts the jobs of every name registered in this process, including those <see cref="RunJobsWhere"/> leaves
+    /// out, of the jobs its CRON schedules enqueue, and those <paramref name="configure"/> adds, every
+    /// <see cref="JobBacklogMetricsOptions.Interval"/> while the host runs, from the job store; the gauge reports the
+    /// latest counts. <c>queued</c> includes jobs waiting for a delay or a retry; <c>failed</c> counts failed jobs the
+    /// store still keeps (<see cref="JobWorkerOptions.RetainFailedFor"/>). Every process that adds it reports the same
+    /// counts, so aggregate them with <c>max</c>, not <c>sum</c>. A name whose count fails is logged as a warning and
+    /// reports nothing until its next count.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// services.AddFoundatioJobs(j => j
+    ///     .UseRedis()
+    ///     .AddJob&lt;GenerateReportJob&gt;()
+    ///     .AddBacklogMetrics(b => b.AddJob&lt;ExportArgs&gt;()));   // enqueued here, run by another deployment
+    /// </code>
+    /// </example>
+    public FoundatioJobsBuilder AddBacklogMetrics(Action<JobBacklogMetricsOptions>? configure = null)
+    {
+        Services.AddOptions<JobBacklogMetricsOptions>();
+        if (configure is not null)
+            Services.Configure(configure);
+        Services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, JobBacklogMetrics>());
+        return this;
+    }
+
+    /// <summary>
     /// Runs only the registered jobs and CRON schedules <paramref name="predicate"/> allows in this process, decided
     /// when the host starts, with the app's services, so which work a process runs can come from options or
     /// configuration that isn't known yet while services are registered (such as configuration a test host adds).

@@ -212,6 +212,7 @@ Handlers' and jobs' progress reports add `progress` events to their span.
 | `foundatio.messaging.discarded` | counter | `{message}` | as `dead_lettered`; messages whose time to live passed |
 | `foundatio.messaging.source.messages` | gauge | `{message}` | `messaging.system`, `messaging.destination.name`, `messaging.destination.subscription.name`, `foundatio.source.kind`, `foundatio.message.state` (`queued`, `delayed`, `in_flight`, `dead_lettered`); only with `AddBacklogMetrics`, see [Scaling on the backlog](#scaling-on-the-backlog) |
 | `foundatio.messaging.source.oldest_age` | gauge | `s` | as `source.messages`, without `foundatio.message.state`; only on in-memory and Redis, which date their queued messages, where it is 0 when nothing is queued. Never reported on the other transports, rather than 0 |
+| `foundatio.jobs.count` | gauge | `{job}` | `foundatio.job.name`, `foundatio.job.state` (`queued`, `running`, `failed`); only with the jobs builder's `AddBacklogMetrics`, see [Scaling on the backlog](#scaling-on-the-backlog) |
 | `foundatio.jobs.enqueued` | counter | `{job}` | `foundatio.job.name` |
 | `foundatio.jobs.completed` | counter | `{run}` | `foundatio.job.name`, `foundatio.outcome` |
 | `foundatio.jobs.duration` | histogram | `s` | as `foundatio.jobs.completed` |
@@ -261,6 +262,23 @@ spec:
 ```
 
 On Redis, scale on latency instead with `max(foundatio_messaging_source_oldest_age_seconds{messaging_destination_name="reports.generate"})` and a threshold in seconds. On AWS, export the same gauges with OTLP (for example through the ADOT collector, which writes them to CloudWatch as EMF), and scale the ECS service with target tracking on a metric math expression that takes each state's `max` across tasks, adds the states, and divides by the service's running task count (SQS's own `ApproximateAgeOfOldestMessage` metric is its latency signal); target tracking cannot scale up from zero, so add a step-scaling alarm on the same metric for that. Scaling from zero needs a process that is always running, such as the web app that sends the work, to add the queue.
+
+Durable jobs have the same opt-in gauge, `foundatio.jobs.count`, from the jobs builder's `AddBacklogMetrics`. It counts every job name the process registers, including jobs [`RunJobsWhere`](./durable-jobs#choosing-which-jobs-and-schedules-a-process-runs) leaves out, the jobs its CRON schedules enqueue, and any you add:
+
+```csharp
+builder.Services.AddFoundatioJobs(j => j
+    .UseRedis()
+    .AddJob<GenerateReportJob>()
+    .AddBacklogMetrics(b =>
+    {
+        b.Interval = TimeSpan.FromSeconds(10);   // 15 seconds by default
+        b.AddJob<ExportArgs>();                  // enqueued here, run by the exports deployment
+        b.AddJob("billing.close-month");         // by job name
+    }));
+```
+
+- Every interval it calls the store's `CountAsync` three times per job name (one sorted-set length each on Redis). `queued` includes jobs waiting for a delay or a retry; `failed` counts the failed jobs the store keeps (`RetainFailedFor`, 7 days by default), so alert on its increase. Aggregate with `max`, as for messages.
+- With Prometheus it is `foundatio_jobs_count`; scale a reports worker with `max(foundatio_jobs_count{foundatio_job_name="MyApp.Reports.GenerateReport",foundatio_job_state=~"queued|running"})`. There is no job age gauge yet.
 
 ## Cost
 
