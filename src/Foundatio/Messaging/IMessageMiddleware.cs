@@ -11,7 +11,7 @@ namespace Foundatio.Messaging;
 /// </summary>
 /// <remarks>
 /// <para>
-/// It runs once per handler and delivery, inside the handler's DI scope (<see cref="IMessageContext.Services"/>), so a
+/// It runs once per handler and delivery, inside the handler's DI scope (<see cref="IHandlerContext.Services"/>), so a
 /// scoped service it sets up is the one the handler gets. Middleware registered first runs outermost.
 /// </para>
 /// <para>

@@ -85,7 +85,8 @@ public sealed class FoundatioJobsBuilder
 
     /// <summary>
     /// Runs <paramref name="middleware"/> around every job this process runs, for each attempt; see
-    /// <see cref="IJobMiddleware.InvokeAsync"/> for its arguments. Middleware added first runs outermost.
+    /// <see cref="IJobMiddleware.InvokeAsync"/> for its arguments. Middleware added first runs outermost. It reads the
+    /// run's scoped services from <see cref="IHandlerContext.Services"/>.
     /// </summary>
     public FoundatioJobsBuilder UseMiddleware(Func<object?, IJobContext, Func<Task>, CancellationToken, Task> middleware)
     {

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,6 +19,13 @@ public interface IHandlerContext
 
     /// <summary>The headers the work was sent or enqueued with, including the W3C trace context. Empty when there are none.</summary>
     IReadOnlyDictionary<string, string> Headers { get; }
+
+    /// <summary>
+    /// The DI scope created for this message handler invocation or job run, the one its middleware and the handler or
+    /// job class are resolved from. Handler and job classes should prefer constructor injection; delegate middleware and
+    /// delegate handlers read their scoped services here.
+    /// </summary>
+    IServiceProvider Services { get; }
 
     /// <summary>
     /// Reports how far the work has got, for monitoring. Calling it makes the work visible in

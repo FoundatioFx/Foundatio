@@ -36,6 +36,9 @@ public sealed class TestJobContext : IJobContext
     /// <inheritdoc />
     public IReadOnlyDictionary<string, string> Headers { get; init; } = ReadOnlyDictionary<string, string>.Empty;
 
+    /// <inheritdoc />
+    public IServiceProvider Services { get; init; } = EmptyServiceProvider.Instance;
+
     /// <summary>Every call to <see cref="ReportProgressAsync"/>, in order.</summary>
     public IReadOnlyList<(int? Percent, string? Message)> ProgressReports
     {

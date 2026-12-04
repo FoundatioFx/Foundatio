@@ -27,9 +27,6 @@ public interface IMessageContext : IHandlerContext
     /// <summary>Where the message was received from, for example <c>queue:orders</c>.</summary>
     string Source { get; }
 
-    /// <summary>The DI scope created for this handler invocation. Handler classes should prefer constructor injection.</summary>
-    IServiceProvider Services { get; }
-
     /// <summary>
     /// True while the message is being dead-lettered and <see cref="IDeadLetterHandler{T}.OnDeadLetteredAsync"/> runs
     /// instead of <see cref="IMessageHandler{T}.HandleAsync"/>, so <see cref="IMessageMiddleware"/>, which runs around

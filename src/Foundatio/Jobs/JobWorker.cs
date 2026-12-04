@@ -320,6 +320,7 @@ internal sealed class JobWorker
         try
         {
             await using var scope = _runtime.ScopeFactory.CreateAsyncScope();
+            context.Services = scope.ServiceProvider;
             await registration.Pipeline(scope.ServiceProvider, arguments, context, running.Token).AnyContext();
         }
         catch (Exception ex)

@@ -45,6 +45,9 @@ internal sealed class JobRunContext : TrackedWork, IJobContext
     public string? ScheduleName { get; }
     public IReadOnlyDictionary<string, string> Headers { get; }
 
+    /// <summary>The run's DI scope, set by the worker before the middleware and the job run.</summary>
+    public IServiceProvider Services { get; internal set; } = Testing.EmptyServiceProvider.Instance;
+
     /// <summary>The latest reported message, whether or not it has been saved yet.</summary>
     public string? Message { get; private set; }
 

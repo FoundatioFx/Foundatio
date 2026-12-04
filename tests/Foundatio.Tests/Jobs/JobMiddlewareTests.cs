@@ -73,6 +73,24 @@ public class JobMiddlewareTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task UseMiddleware_Delegate_ReadsTheRunsScopedServicesFromTheContext()
+    {
+        var calls = new ConcurrentQueue<string>();
+        var harness = await StartAsync(j => j.UseMiddleware((_, context, next, _) =>
+        {
+            context.Services.GetRequiredService<TenantContext>().TenantId = context.Headers.GetValueOrDefault(TenantHeader);
+            return next();
+        }), calls);
+        var jobs = _host!.Services.GetRequiredService<IJobClient>();
+
+        await jobs.EnqueueAsync(new RecordTenant("first"), new EnqueueOptions { Headers = new Dictionary<string, string> { [TenantHeader] = "acme" } }, TestCancellationToken);
+        await jobs.EnqueueAsync(new RecordTenant("second"), new EnqueueOptions { Headers = new Dictionary<string, string> { [TenantHeader] = "globex" } }, TestCancellationToken);
+        await harness.WaitForIdleAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+
+        Assert.Equal(["job first: acme", "job second: globex"], calls.Order());
+    }
+
+    [Fact]
     public async Task UseMiddleware_ThatThrowsOrSkipsNext_DecidesTheOutcomeLikeTheJob()
     {
         var calls = new ConcurrentQueue<string>();

@@ -67,27 +67,15 @@ internal sealed class JobRegistration
 
     /// <summary>
     /// Composes <see cref="Pipeline"/> from <see cref="Invoke"/> and <paramref name="middleware"/>, each resolved from
-    /// the run's scope. Runs when the runtime is built.
+    /// the run's scope (<see cref="IHandlerContext.Services"/>). Runs when the runtime is built.
     /// </summary>
     public void UseMiddleware(IReadOnlyList<Func<IServiceProvider, IJobMiddleware>> middleware)
     {
-        if (middleware.Count == 0)
-        {
-            _pipeline = null;
-            return;
-        }
-
-        var pipeline = Invoke;
-        for (int i = middleware.Count - 1; i >= 0; i--)
-        {
-            var resolve = middleware[i];
-            var next = pipeline;
-            pipeline = (services, arguments, context, cancellationToken) =>
-                resolve(services).InvokeAsync(arguments, context, () => next(services, arguments, context, cancellationToken), cancellationToken);
-        }
-
-        _pipeline = pipeline;
+        _pipeline = middleware.Count == 0 ? null : HandlerPipeline.Compose(Invoke, middleware, InvokeMiddleware);
     }
+
+    private static readonly Func<IJobMiddleware, object?, IJobContext, Func<Task>, CancellationToken, Task> InvokeMiddleware =
+        static (middleware, arguments, context, next, cancellationToken) => middleware.InvokeAsync(arguments, context, next, cancellationToken);
 
     public static IReadOnlyList<JobRegistration> For(Type jobType, JobTypeOptions options, bool hasOptions = false, Func<IServiceProvider, JobTypeOptions>? optionsFactory = null)
     {

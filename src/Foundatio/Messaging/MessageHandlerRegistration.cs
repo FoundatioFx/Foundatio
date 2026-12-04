@@ -15,7 +15,7 @@ internal sealed class MessageHandlerRegistration
 
     /// <summary>
     /// False for a delegate, which is not resolved from the services passed to <see cref="Invoke"/>: its scope is then
-    /// created only if it reads <see cref="IMessageContext.Services"/>.
+    /// created only if it reads <see cref="IHandlerContext.Services"/>.
     /// </summary>
     public bool ResolvesFromScope { get; init; } = true;
 
@@ -71,46 +71,26 @@ internal sealed class MessageHandlerRegistration
 
     /// <summary>
     /// Composes <see cref="Pipeline"/> from <see cref="Invoke"/> and <paramref name="middleware"/>, each resolved from
-    /// the handler's scope (<see cref="IMessageContext.Services"/>) for every delivery. Runs when the runtime is built.
+    /// the handler's scope (<see cref="IHandlerContext.Services"/>) for every delivery. Runs when the runtime is built.
     /// </summary>
     public void UseMiddleware(IReadOnlyList<Func<IServiceProvider, IMessageMiddleware>> middleware)
     {
         _middleware = middleware;
-        if (middleware.Count == 0)
-        {
-            _pipeline = null;
-            return;
-        }
-
-        var pipeline = Invoke;
-        for (int i = middleware.Count - 1; i >= 0; i--)
-        {
-            var resolve = middleware[i];
-            var next = pipeline;
-            pipeline = (services, message, context, cancellationToken) =>
-                resolve(context.Services).InvokeAsync(message, context, () => next(services, message, context, cancellationToken), cancellationToken);
-        }
-
-        _pipeline = pipeline;
+        _pipeline = middleware.Count == 0 ? null : HandlerPipeline.Compose(Invoke, middleware, InvokeMiddleware);
     }
 
     /// <summary>
     /// Calls <see cref="OnDeadLettered"/> inside the same middleware as <see cref="Pipeline"/>, each resolved from
-    /// <see cref="IMessageContext.Services"/>. Only for a handler that implements <see cref="IDeadLetterHandler{T}"/>.
+    /// <see cref="IHandlerContext.Services"/>. Only for a handler that implements <see cref="IDeadLetterHandler{T}"/>.
     /// </summary>
     public Task InvokeDeadLetteredAsync(IServiceProvider services, object message, IMessageContext context, string reason, Exception? exception, CancellationToken cancellationToken)
     {
         var onDeadLettered = OnDeadLettered ?? throw new InvalidOperationException($"{HandlerName} does not implement IDeadLetterHandler<{MessageType.Name}>.");
-        Func<Task> next = () => onDeadLettered(services, message, context, reason, exception, cancellationToken);
-        for (int i = _middleware.Count - 1; i >= 0; i--)
-        {
-            var resolve = _middleware[i];
-            var inner = next;
-            next = () => resolve(context.Services).InvokeAsync(message, context, inner, cancellationToken);
-        }
-
-        return next();
+        return HandlerPipeline.Run(_middleware, InvokeMiddleware, message, context, () => onDeadLettered(services, message, context, reason, exception, cancellationToken), cancellationToken);
     }
+
+    private static readonly Func<IMessageMiddleware, object, IMessageContext, Func<Task>, CancellationToken, Task> InvokeMiddleware =
+        static (middleware, message, context, next, cancellationToken) => middleware.InvokeAsync(message, context, next, cancellationToken);
 
     private void SetOptions(HandlerOptions options)
     {
