@@ -144,12 +144,14 @@ public class OutboxStagingTests(ITestOutputHelper output) : TestWithLoggingBase(
         Assert.Throws<InvalidOperationException>(() => services.AddFoundatioMessaging(m => m.UseInMemory().UseOutbox(_ => store).UseOutbox(_ => store)));
     }
 
-    [Fact]
-    public async Task UseOutbox_WithAnInvalidOption_FailsToStart()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(OutboxOptions.MaxBatchSize + 1)]
+    public async Task UseOutbox_WithAnInvalidBatchSize_FailsToStart(int batchSize)
     {
         await using var transport = new InMemoryMessageTransport();
 
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => MessagingTestHost.StartAsync(transport, Log, "outbox", m => m.UseOutbox(_ => new InMemoryOutboxStore(), o => o.BatchSize = 0)));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => MessagingTestHost.StartAsync(transport, Log, "outbox", m => m.UseOutbox(_ => new InMemoryOutboxStore(), o => o.BatchSize = batchSize)));
     }
 
     /// <summary>The backlog metrics report the outbox's pending and parked counts and how long the oldest pending message has waited.</summary>

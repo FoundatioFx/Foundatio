@@ -12,8 +12,11 @@ public sealed class OutboxOptions
     /// </summary>
     public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>How many messages one claim takes. Defaults to 100.</summary>
+    /// <summary>The most messages one claim takes, from 1 to <see cref="MaxBatchSize"/>. Defaults to 100.</summary>
     public int BatchSize { get; set; } = 100;
+
+    /// <summary>The largest <see cref="BatchSize"/>: a store completes a batch in one statement, within the database's limit on parameters.</summary>
+    public const int MaxBatchSize = 1000;
 
     /// <summary>
     /// How long a claimed message is hidden from other dispatchers while it is sent. A dispatcher that crashes leaves its
@@ -32,6 +35,7 @@ public sealed class OutboxOptions
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(PollInterval, TimeSpan.Zero, nameof(PollInterval));
         ArgumentOutOfRangeException.ThrowIfLessThan(BatchSize, 1, nameof(BatchSize));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(BatchSize, MaxBatchSize, nameof(BatchSize));
         ArgumentOutOfRangeException.ThrowIfLessThan(LeaseDuration, TimeSpan.FromSeconds(1), nameof(LeaseDuration));
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxRetryDelay, TimeSpan.FromSeconds(1), nameof(MaxRetryDelay));
     }

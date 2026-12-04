@@ -105,7 +105,7 @@ Tune it with `UseOutbox<AppDbContext>(o => ...)`:
 | Option | Default | |
 |---|---|---|
 | `PollInterval` | 1 second | How often each process checks for messages other processes committed |
-| `BatchSize` | 100 | Messages per claim |
+| `BatchSize` | 100 | Messages per claim, at most 1,000 |
 | `LeaseDuration` | 30 seconds | How long a claimed message is hidden from other dispatchers; keep it well above the time one batch takes to send |
 | `MaxRetryDelay` | 1 minute | The longest wait between retries of a failed send |
 

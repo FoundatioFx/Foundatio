@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -19,6 +20,9 @@ namespace Foundatio.EntityFrameworkCore;
 /// </summary>
 internal sealed class EntityFrameworkOutboxStore<TContext> : IOutboxStore where TContext : DbContext
 {
+    /// <summary>The most ids one completion deletes, well under SQL Server's 2,100 parameters per command.</summary>
+    internal const int MaxCompletedPerCommand = 1000;
+
     private static readonly IReadOnlyDictionary<string, string> NoHeaders = new Dictionary<string, string>();
 
     private readonly IServiceScopeFactory _scopes;
@@ -61,17 +65,23 @@ internal sealed class EntityFrameworkOutboxStore<TContext> : IOutboxStore where 
 
         return ExecuteAsync(async (sql, command, token) =>
         {
-            var text = new StringBuilder(sql.CompletePrefix);
-            int index = 0;
-            foreach (string id in ids)
+            int deleted = 0;
+            foreach (var chunk in ids.Chunk(MaxCompletedPerCommand))
             {
-                string name = "@id" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                text.Append(index++ == 0 ? name : ", " + name);
-                AddParameter(command, name, id);
+                command.Parameters.Clear();
+                var text = new StringBuilder(sql.CompletePrefix);
+                for (int index = 0; index < chunk.Length; index++)
+                {
+                    string name = "@id" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    text.Append(index == 0 ? name : ", " + name);
+                    AddParameter(command, name, chunk[index]);
+                }
+
+                command.CommandText = text.Append(");").ToString();
+                deleted += await command.ExecuteNonQueryAsync(token).AnyContext();
             }
 
-            command.CommandText = text.Append(");").ToString();
-            return await command.ExecuteNonQueryAsync(token).AnyContext();
+            return deleted;
         }, cancellationToken);
     }
 

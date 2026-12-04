@@ -394,6 +394,22 @@ public abstract class OutboxTestsBase : TestWithLoggingBase
         Assert.Equal(300, sent.Count);
     }
 
+    /// <summary>A completion of more ids than one database statement can take, most of them gone already, removes every one.</summary>
+    [Fact]
+    public virtual async Task Complete_WithThousandsOfIds_RemovesThemAll()
+    {
+        await using var host = await StartHostAsync(dispatch: false);
+        var ids = await StageAsync(host, 2, perSave: 2);
+        Assert.Equal(2, (await host.Store.ClaimAsync(10, TimeSpan.FromMinutes(1), TestCancellationToken)).Count);
+
+        var completed = new List<string> { ids[0] };
+        completed.AddRange(Enumerable.Range(0, 2500).Select(i => $"gone-{i}"));
+        completed.Add(ids[1]);
+        await host.Store.CompleteAsync(completed, TestCancellationToken);
+
+        Assert.Equal(new OutboxStats(), await host.Store.GetStatsAsync(TestCancellationToken));
+    }
+
     /// <summary>A job enqueued in the scope is created once the transaction commits, with what it was enqueued with.</summary>
     [Fact]
     public virtual async Task SaveWithAJob_CreatesTheJobAfterTheCommit()
