@@ -92,7 +92,8 @@ public sealed class SqlServerMessageTransport : IMessageTransport
             MaxMessageSize = Options.MaxMessageSize,
             MaxLeaseDuration = null,
             LeaseExpiration = true,
-            Deduplication = true
+            Deduplication = true,
+            ReportsOldestQueuedAt = true
         };
 
         const string Now = "DECLARE @now datetime2(7) = SYSUTCDATETIME();\n";
