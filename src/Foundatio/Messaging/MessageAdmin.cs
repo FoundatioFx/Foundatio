@@ -115,10 +115,11 @@ internal sealed class MessageAdmin : IMessageAdmin
         }
     }
 
-    public async Task<int> ReplayDeadLettersAsync(MessageSource source, int max = 100, CancellationToken cancellationToken = default)
+    public async Task<int> ReplayDeadLettersAsync(MessageSource source, int? max = null, CancellationToken cancellationToken = default)
     {
         ValidateSource(source);
-        ArgumentOutOfRangeException.ThrowIfLessThan(max, 1);
+        if (max is { } limit)
+            ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1, nameof(max));
 
         var transport = _runtime.GetTransport(source);
         var destination = MessageDestination.For(source);
@@ -133,9 +134,10 @@ internal sealed class MessageAdmin : IMessageAdmin
         await using var receiver = await CreateDeadLetterReceiverAsync(source, cancellationToken).AnyContext();
         try
         {
-            while (replayed < max)
+            int target = max ?? Int32.MaxValue;
+            while (replayed < target)
             {
-                var batch = await receiver.ReceiveAsync(Math.Min(max - replayed, batchSize), ReceiveWait, cancellationToken).AnyContext();
+                var batch = await receiver.ReceiveAsync(Math.Min(target - replayed, batchSize), ReceiveWait, cancellationToken).AnyContext();
                 if (batch.Count == 0)
                     break;
 

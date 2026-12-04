@@ -1143,6 +1143,35 @@ public class MessagingTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task ReplayDeadLetters_WithoutAMax_ReplaysEveryDeadLetter()
+    {
+        // Arrange
+        var handle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int handled = 0;
+        await using var host = await StartAsync(m => m.AddConsumer<PlaceOrder>((_, _, _) =>
+        {
+            if (!handle.Task.IsCompleted)
+                throw new InvalidOperationException("broken until the fix ships");
+
+            Interlocked.Increment(ref handled);
+            return Task.CompletedTask;
+        }, new HandlerOptions { RetryPolicy = RetryPolicy.None }));
+        var admin = host.Services.GetRequiredService<IMessageAdmin>();
+        var source = MessageSource.Queue(QueueName<PlaceOrder>());
+        await host.Client.SendBatchAsync(Enumerable.Range(1, 250).Select(i => new PlaceOrder(i)), cancellationToken: TestCancellationToken);
+        await WaitForAsync(() => _transport.GetMessageCount(MessageSource.DeadLetter(source)) == 250);
+        handle.SetResult();
+
+        // Act
+        int replayed = await admin.ReplayDeadLettersAsync(source, cancellationToken: TestCancellationToken);
+
+        // Assert
+        Assert.Equal(250, replayed);
+        await WaitForAsync(() => Volatile.Read(ref handled) == 250);
+        Assert.Equal(0, _transport.GetMessageCount(MessageSource.DeadLetter(source)));
+    }
+
+    [Fact]
     public async Task PeekAndReplayDeadLetters_EveryReceive_WaitsLongEnoughToLongPoll()
     {
         var waits = new ConcurrentQueue<TimeSpan>();

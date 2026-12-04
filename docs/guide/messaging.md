@@ -498,7 +498,7 @@ IReadOnlyList<MessageSource> mine = admin.GetSources();   // every queue and dur
 MessageSourceStats? counts = await admin.GetStatsAsync(source);   // Queued, Delayed, InFlight, DeadLettered, OldestQueuedAt; null where the transport can't tell
 IReadOnlyList<DeadLetterMessage> failed = await admin.PeekDeadLettersAsync(source);   // Reason, MessageType, Message (deserialized), Headers
 var nextPage = await admin.PeekDeadLettersAsync(source, skip: 20, max: 20);
-int replayed = await admin.ReplayDeadLettersAsync(source);   // back to that queue or subscription only
+int replayed = await admin.ReplayDeadLettersAsync(source);   // all of them, back to that queue or subscription only; pass max: to limit
 bool found = await admin.ReplayDeadLetterAsync(source, failed[0].MessageId);   // just the one you fixed
 await admin.DeleteDeadLetterAsync(source, poisonMessageId);   // drop one that should never run
 await admin.PurgeDeadLettersAsync(source);

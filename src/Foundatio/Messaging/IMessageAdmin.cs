@@ -87,11 +87,20 @@ public interface IMessageAdmin
     Task<IReadOnlyList<DeadLetterMessage>> PeekDeadLettersAsync(MessageSource source, int skip, int max, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Moves up to <paramref name="max"/> dead letters back to the queue or subscription they came from, where they
-    /// are handled again as new deliveries. A replayed subscription message goes only to that subscription.
+    /// Moves every dead letter, or up to <paramref name="max"/> of them, back to the queue or subscription they came
+    /// from, where they are handled again as new deliveries. A replayed subscription message goes only to that
+    /// subscription.
     /// </summary>
+    /// <param name="source">The queue or durable subscription whose dead letters to replay.</param>
+    /// <param name="max">The most to replay; null, the default, replays them all.</param>
+    /// <param name="cancellationToken">Stops replaying; the messages replayed so far stay replayed.</param>
+    /// <remarks>
+    /// Messages move in batches the size of the transport's receive batch. Each dead letter is replayed at most once
+    /// per call: one that fails again and is dead-lettered again while the call runs is held until it returns, so a
+    /// handler that still fails doesn't keep the call going.
+    /// </remarks>
     /// <returns>The number of messages replayed.</returns>
-    Task<int> ReplayDeadLettersAsync(MessageSource source, int max = 100, CancellationToken cancellationToken = default);
+    Task<int> ReplayDeadLettersAsync(MessageSource source, int? max = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Moves the dead letter with id <paramref name="messageId"/> back to the queue or subscription it came from, like
