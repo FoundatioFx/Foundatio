@@ -6,6 +6,7 @@ using System.Diagnostics.Metrics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Foundatio.Messaging.Outbox;
 using Foundatio.Utility;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -30,17 +31,26 @@ internal sealed class BacklogMetrics : BackgroundService
     internal static readonly ObservableGauge<double> OldestAge = FoundatioDiagnostics.Meter.CreateObservableGauge("foundatio.messaging.source.oldest_age", ObserveOldestAge, "s",
         "How long the longest-waiting queued message of a queue or durable subscription has been ready; 0 when none is queued, and not reported where the transport cannot tell");
 
+    internal static readonly ObservableGauge<long> OutboxMessages = FoundatioDiagnostics.Meter.CreateObservableGauge("foundatio.messaging.outbox.messages", ObserveOutboxMessages, "{message}",
+        "Messages in the transactional outbox, by foundatio.message.state: pending (committed, not sent yet) and parked (can never be sent)");
+
+    internal static readonly ObservableGauge<double> OutboxOldestAge = FoundatioDiagnostics.Meter.CreateObservableGauge("foundatio.messaging.outbox.oldest_age", ObserveOutboxOldestAge, "s",
+        "How long the oldest pending message of the transactional outbox has waited to be sent; 0 when none is pending");
+
     private readonly IMessageAdmin _admin;
     private readonly MessagingRuntime _runtime;
+    private readonly OutboxDispatcher? _outbox;
     private readonly BacklogMetricsOptions _options;
     private readonly ILogger _logger;
     private volatile IReadOnlyList<Counted> _counted = [];
     private List<CountedSource> _sources = [];
+    private volatile OutboxStats? _outboxStats;
 
-    public BacklogMetrics(IMessageAdmin admin, MessagingRuntime runtime, IOptions<BacklogMetricsOptions> options)
+    public BacklogMetrics(IMessageAdmin admin, MessagingRuntime runtime, IOptions<BacklogMetricsOptions> options, OutboxDispatcher? outbox = null)
     {
         _admin = admin;
         _runtime = runtime;
+        _outbox = outbox;
         _options = options.Value;
         _options.Validate();
         _logger = runtime.LoggerFactory.CreateLogger<BacklogMetrics>();
@@ -65,7 +75,9 @@ internal sealed class BacklogMetrics : BackgroundService
             using var timer = new PeriodicTimer(_options.Interval, _runtime.TimeProvider);
             do
             {
+                var counting = CountOutboxAsync(stoppingToken);
                 _counted = await CountAsync(sources, stoppingToken).AnyContext();
+                _outboxStats = await counting.AnyContext();
             } while (await timer.WaitForNextTickAsync(stoppingToken).AnyContext());
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -119,6 +131,49 @@ internal sealed class BacklogMetrics : BackgroundService
         })).AnyContext();
 
         return counted.OfType<Counted>().ToList();
+    }
+
+    /// <summary>The outbox's counts, or null without an outbox or when counting failed.</summary>
+    private async Task<OutboxStats?> CountOutboxAsync(CancellationToken stoppingToken)
+    {
+        if (_outbox is null)
+            return null;
+
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        cancellation.CancelAfter(_options.Interval < MaxCountTime ? _options.Interval : MaxCountTime);
+        try
+        {
+            return await _outbox.Store.GetStatsAsync(cancellation.Token).AnyContext();
+        }
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Could not count the messages of the outbox for the backlog metrics; it reports none until the next count");
+            return null;
+        }
+    }
+
+    private static IEnumerable<Measurement<long>> ObserveOutboxMessages()
+    {
+        foreach (var metrics in Running.Keys)
+        {
+            if (metrics._outboxStats is not { } stats)
+                continue;
+
+            yield return new Measurement<long>(stats.Pending, new KeyValuePair<string, object?>(MessagingInstruments.MessageState, "pending"));
+            yield return new Measurement<long>(stats.Parked, new KeyValuePair<string, object?>(MessagingInstruments.MessageState, "parked"));
+        }
+    }
+
+    private static IEnumerable<Measurement<double>> ObserveOutboxOldestAge()
+    {
+        foreach (var metrics in Running.Keys)
+        {
+            if (metrics._outboxStats is not { } stats)
+                continue;
+
+            double age = stats is { Pending: > 0, OldestPendingAt: { } oldest } ? Math.Max(0, (metrics._runtime.TimeProvider.GetUtcNow() - oldest).TotalSeconds) : 0;
+            yield return new Measurement<double>(age);
+        }
     }
 
     private static IEnumerable<Measurement<long>> ObserveMessages()

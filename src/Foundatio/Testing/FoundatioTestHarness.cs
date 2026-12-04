@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Foundatio.Jobs;
 using Foundatio.Jobs.Store;
 using Foundatio.Messaging;
+using Foundatio.Messaging.Outbox;
 using Foundatio.Messaging.Transport;
 using Foundatio.Serializer;
 using Foundatio.Utility;
@@ -267,7 +268,8 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
 
     /// <summary>
     /// Waits until no message is waiting for or being handled by this app's handlers or its <c>AddLegacyMessageBus()</c>
-    /// subscribers, and no job is queued or running. Delayed messages and retries count as waiting. Messages sent to queues that nothing in this app consumes are ignored,
+    /// subscribers, no job is queued or running, and the transactional outbox (<c>UseOutbox</c>) has sent every message
+    /// committed to it. Delayed messages and retries count as waiting. Messages sent to queues that nothing in this app consumes are ignored,
     /// but a queued job that nothing in this app runs is not: it keeps the app busy, and the timeout names it. On a
     /// <see cref="FoundatioTestHarnessOptions.JobStore"/> shared with other hosts, such a job is another host's work and
     /// is ignored too, so a host that only enqueues a job can wait for its own messages.
@@ -605,6 +607,9 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
             }
 
             AddLegacyBusWork(transport, busy, includeDelayed: true);
+
+            if (_services.GetService<OutboxDispatcher>() is { } outbox && await outbox.Store.GetStatsAsync(cancellationToken).AnyContext() is { Pending: > 0 } outboxStats)
+                busy.Add($"the outbox has {outboxStats.Pending} committed message(s) not sent yet");
 
             if (busy.Count > 0 && messaging.HostState != ProcessingState.Running && GetRegisteredSources(messaging).Count > 0)
                 busy.Add(DescribeNotRunning("message handlers", messaging.HostState));

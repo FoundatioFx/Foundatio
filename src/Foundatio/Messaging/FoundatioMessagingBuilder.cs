@@ -3,8 +3,10 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Extensions;
+using Foundatio.Messaging.Outbox;
 using Foundatio.Messaging.Transport;
 using Foundatio.Testing;
+using Foundatio.Utility;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -248,6 +250,44 @@ public sealed class FoundatioMessagingBuilder
         if (configure is not null)
             Services.Configure(configure);
         Services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, BacklogMetrics>());
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a transactional outbox: messages sent and published through it are stored in the application's database
+    /// transaction, with the change that caused them, and sent by a dispatcher once the transaction commits. Outbox
+    /// packages call it, such as Foundatio.EntityFrameworkCore's <c>UseOutbox&lt;TContext&gt;()</c>; applications use theirs.
+    /// </summary>
+    /// <remarks>
+    /// Registers <see cref="IOutboxStaging"/>, which the package uses to give the application a client per unit of
+    /// work and to wake the dispatcher after a commit, and the dispatcher, which runs in every process that adds the outbox, after the startup gate opens. It
+    /// claims committed messages from <paramref name="store"/>, sends each with the id, headers, correlation id, trace
+    /// context, delivery time and group key it was staged with, and completes it; a failed send is retried with backoff,
+    /// and a message the transport can never take is parked. A dispatcher that crashes after a send sends the message
+    /// again with the same id, so handlers must tolerate duplicates, as they already must. Messages are not sent in any
+    /// particular order. The dispatcher's state is reported by <see cref="MessagingStatus"/>, and its pending and parked
+    /// counts by <see cref="AddBacklogMetrics"/>.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">An outbox was already added.</exception>
+    public FoundatioMessagingBuilder UseOutbox(Func<IServiceProvider, IOutboxStore> store, Action<OutboxOptions>? configure = null)
+    {
+        ThrowIfForTopics();
+        ArgumentNullException.ThrowIfNull(store);
+        if (Services.Any(d => d.ServiceType == typeof(OutboxDispatcher)))
+            throw new InvalidOperationException("An outbox was already added; an app has one outbox.");
+
+        Services.AddOptions<OutboxOptions>();
+        if (configure is not null)
+            Services.Configure(configure);
+
+        var registrations = _registrations;
+        Services.AddSingleton(sp => new OutboxDispatcher(
+            store(sp) ?? throw new InvalidOperationException("The outbox store factory returned null."),
+            sp.GetRequiredService<MessagingRuntime>(),
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<OutboxOptions>>().Value,
+            sp.GetService<IStartupGate>()));
+        Services.AddSingleton<IOutboxStaging>(sp => new OutboxStaging(sp, registrations, sp.GetRequiredService<OutboxDispatcher>()));
+        Services.AddSingleton<Microsoft.Extensions.Hosting.IHostedService>(sp => sp.GetRequiredService<OutboxDispatcher>());
         return this;
     }
 

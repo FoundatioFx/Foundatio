@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Foundatio.Messaging.Outbox;
 using Foundatio.Messaging.Transport;
 using Foundatio.Serializer;
 using Foundatio.Testing;
@@ -28,15 +29,21 @@ internal sealed class MessageClient : IMessageClient
     private readonly ConcurrentDictionary<string, byte> _reportedUnsupportedOptions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Type, byte> _checkedSends = new();
     private readonly ConcurrentDictionary<Type, byte> _checkedPublishes = new();
+    private readonly bool _stages;
 
     /// <param name="runtime">The runtime it sends on.</param>
     /// <param name="handlers">This app's registered handlers, to warn when a message is sent to the wrong kind of handler.</param>
     /// <param name="middleware">The app's <see cref="IMessageMiddleware"/>, which runs around <see cref="SubscribeAsync{T}"/> handlers too.</param>
-    public MessageClient(MessagingRuntime runtime, IReadOnlyList<MessageHandlerRegistration>? handlers = null, IReadOnlyList<Func<IServiceProvider, IMessageMiddleware>>? middleware = null)
+    /// <param name="stages">
+    /// Hands each message to the <see cref="OutboxStaging.CurrentWriter"/> of the call instead of the transport:
+    /// the innermost client of the outbox's decorator chain.
+    /// </param>
+    public MessageClient(MessagingRuntime runtime, IReadOnlyList<MessageHandlerRegistration>? handlers = null, IReadOnlyList<Func<IServiceProvider, IMessageMiddleware>>? middleware = null, bool stages = false)
     {
         _runtime = runtime;
         _handlers = handlers ?? [];
         _middleware = middleware ?? [];
+        _stages = stages;
         _logger = runtime.LoggerFactory.CreateLogger<MessageClient>();
         _queueSystem = MessagingInstruments.GetSystemName(runtime.QueueTransport);
         _topicSystem = ReferenceEquals(runtime.TopicTransport, runtime.QueueTransport) ? _queueSystem : MessagingInstruments.GetSystemName(runtime.TopicTransport);
@@ -65,6 +72,9 @@ internal sealed class MessageClient : IMessageClient
     public async Task<IAsyncDisposable> SubscribeAsync<T>(Func<T, IMessageContext, CancellationToken, Task> handler, SubscriptionOptions? options = null, CancellationToken cancellationToken = default) where T : class
     {
         ArgumentNullException.ThrowIfNull(handler);
+        if (_stages)
+            throw new NotSupportedException(OutboxStaging.SubscribeNotSupported);
+
         options ??= new SubscriptionOptions();
         options.Validate();
         options = options with { Scope = options.Scope ?? SubscriptionScope.Instance };
@@ -163,7 +173,7 @@ internal sealed class MessageClient : IMessageClient
             options?.TimeToLive is { } ttl ? now.Add(ttl).ToString("O", CultureInfo.InvariantCulture) : null,
             deliverAt is { } requestedAt && nativeDeliverAt != deliverAt ? requestedAt.ToString("O", CultureInfo.InvariantCulture) : null,
             correlationId);
-        var batch = new SendBatch<T>(items, ids, keys, options, nativeDeliverAt, headerValues);
+        var batch = new SendBatch<T>(items, ids, keys, options, nativeDeliverAt, headerValues, now);
 
         // One message, the usual case, goes to its route's destination without grouping the batch by destination.
         if (items.Count == 1)
@@ -201,7 +211,7 @@ internal sealed class MessageClient : IMessageClient
         string operation = kind == MessageDestinationKind.Queue ? "send" : "publish";
         string system = kind == MessageDestinationKind.Queue ? _queueSystem : _topicSystem;
         var source = FoundatioDiagnostics.ActivitySource;
-        using var activity = source.HasListeners() ? source.StartActivity(String.Concat(operation, " ", destinationName), ActivityKind.Producer) : null;
+        using var activity = source.HasListeners() ? source.StartActivity(String.Concat(_stages ? "create" : operation, " ", destinationName), ActivityKind.Producer) : null;
         var current = activity ?? Activity.Current;
         string? traceParent = current?.Id;
         string? traceState = current?.TraceStateString;
@@ -225,6 +235,11 @@ internal sealed class MessageClient : IMessageClient
             string messageId = batch.Ids[index];
             string? groupKey = batch.Keys?[index].GroupKey ?? options?.GroupKey;
             string? deduplicationId = batch.Keys?[index].DeduplicationId ?? options?.DeduplicationId;
+            // A dispatcher that crashes after sending sends the message again; on a transport that deduplicates, the
+            // message id makes that copy a duplicate.
+            if (_stages && deduplicationId is null && capabilities.Deduplication)
+                deduplicationId = messageId;
+
             if (capabilities.MaxMessageSize is { } maxSize)
             {
                 long size = MessageSize.Of(messageId, body, headers!, groupKey, deduplicationId);
@@ -244,7 +259,13 @@ internal sealed class MessageClient : IMessageClient
         }
 
         if (activity is { IsAllDataRequested: true })
-            TagProducerActivity(activity, system, operation, destinationName, outgoing, headersRoute, batch.HeaderValues.CorrelationId);
+            TagProducerActivity(activity, system, _stages ? "create" : "send", operation, destinationName, outgoing, headersRoute, batch.HeaderValues.CorrelationId);
+
+        if (_stages)
+        {
+            await StageAsync(destination, batch, outgoing, cancellationToken).AnyContext();
+            return;
+        }
 
         int batchSize = Math.Max(1, capabilities.MaxSendBatchSize);
         int sent = 0;
@@ -284,7 +305,7 @@ internal sealed class MessageClient : IMessageClient
         }
     }
 
-    private static void RecordSent(string system, string operation, string destinationName, int count, string? errorType)
+    internal static void RecordSent(string system, string operation, string destinationName, int count, string? errorType)
     {
         if (!MessagingInstruments.Sent.Enabled)
             return;
@@ -302,10 +323,10 @@ internal sealed class MessageClient : IMessageClient
     }
 
     /// <summary>Adds the OpenTelemetry messaging attributes to a producer span.</summary>
-    private static void TagProducerActivity(Activity activity, string system, string operation, string destinationName, List<OutgoingMessage> outgoing, MessageRoute? lastRoute, string? correlationId)
+    private static void TagProducerActivity(Activity activity, string system, string operationType, string operation, string destinationName, List<OutgoingMessage> outgoing, MessageRoute? lastRoute, string? correlationId)
     {
         activity.SetTag(MessagingInstruments.System, system);
-        activity.SetTag(MessagingInstruments.OperationType, "send");
+        activity.SetTag(MessagingInstruments.OperationType, operationType);
         activity.SetTag(MessagingInstruments.OperationName, operation);
         activity.SetTag(MessagingInstruments.DestinationName, destinationName);
         if (outgoing.Count == 1)
@@ -322,8 +343,38 @@ internal sealed class MessageClient : IMessageClient
             activity.SetTag(MessagingInstruments.ConversationId, correlationId);
     }
 
+    /// <summary>Gives the messages of one destination to the outbox writer of this call, to be sent when its unit of work commits.</summary>
+    private static async Task StageAsync<T>(MessageDestination destination, SendBatch<T> batch, List<OutgoingMessage> outgoing, CancellationToken cancellationToken) where T : class
+    {
+        var writer = OutboxStaging.CurrentWriter
+            ?? throw new InvalidOperationException("This client stages messages in an outbox, but the call did not come through the outbox's client. A client decorator must call its inner client in the same async flow.");
+
+        var createdAt = batch.SentAt;
+        var expiresAt = batch.Options?.TimeToLive is { } ttl ? createdAt.Add(ttl) : (DateTimeOffset?)null;
+        var staged = new StagedMessage[outgoing.Count];
+        for (int i = 0; i < outgoing.Count; i++)
+        {
+            var message = outgoing[i];
+            staged[i] = new StagedMessage
+            {
+                Id = message.MessageId,
+                Destination = destination,
+                MessageType = message.Headers[KnownHeaders.MessageType],
+                Body = message.Body,
+                Headers = message.Headers,
+                DeliverAt = message.DeliverAt,
+                ExpiresAt = expiresAt,
+                GroupKey = message.GroupKey,
+                DeduplicationId = message.DeduplicationId,
+                CreatedAt = createdAt
+            };
+        }
+
+        await writer.WriteAsync(staged, cancellationToken).AnyContext();
+    }
+
     /// <summary>The messages of one send and what they share, so each destination's group can pick its messages by index.</summary>
-    private readonly record struct SendBatch<T>(IReadOnlyList<T> Items, string[] Ids, MessageKeys[]? Keys, DeliveryOptions? Options, DateTimeOffset? NativeDeliverAt, SendHeaders HeaderValues);
+    private readonly record struct SendBatch<T>(IReadOnlyList<T> Items, string[] Ids, MessageKeys[]? Keys, DeliveryOptions? Options, DateTimeOffset? NativeDeliverAt, SendHeaders HeaderValues, DateTimeOffset SentAt);
 
     private static string NewMessageId() => Guid.NewGuid().ToString("N");
 

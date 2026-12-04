@@ -47,7 +47,7 @@ public static class MessagingServiceCollectionExtensions
                 var runtime = sp.GetRequiredService<MessagingRuntime>();
                 return new MessageAdmin(runtime, runtime.Handlers);
             });
-            services.TryAddSingleton(sp => new MessagingStatus(sp.GetRequiredService<MessagingRuntime>()));
+            services.TryAddSingleton(sp => new MessagingStatus(sp.GetRequiredService<MessagingRuntime>(), sp.GetService<Foundatio.Messaging.Outbox.OutboxDispatcher>()));
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, MessagingHostedService>());
         }
 
