@@ -39,6 +39,7 @@
     <Project Path="tests/Foundatio.RabbitMQ.Tests/Foundatio.RabbitMQ.Tests.csproj" />
     <Project Path="tests/Foundatio.Redis.Tests/Foundatio.Redis.Tests.csproj" />
     <Project Path="tests/Foundatio.SourceCompatibility/Foundatio.SourceCompatibility.csproj" />
+    <Project Path="tests/Foundatio.SqlServer.Tests/Foundatio.SqlServer.Tests.csproj" />
     <Project Path="tests/Foundatio.Tests/Foundatio.Tests.csproj" />
   </Folder>
   <Folder Name="/Benchmarks/">
@@ -57,6 +58,7 @@
   <Project Path="src/Foundatio.MessagePack/Foundatio.MessagePack.csproj" />
   <Project Path="src/Foundatio.RabbitMQ/Foundatio.RabbitMQ.csproj" />
   <Project Path="src/Foundatio.Redis/Foundatio.Redis.csproj" />
+  <Project Path="src/Foundatio.SqlServer/Foundatio.SqlServer.csproj" />
   <Project Path="src/Foundatio.Utf8Json/Foundatio.Utf8Json.csproj" />
   <Project Path="src/Foundatio.Xunit.v3/Foundatio.Xunit.v3.csproj" />
   <Project Path="src/Foundatio.Xunit/Foundatio.Xunit.csproj" />

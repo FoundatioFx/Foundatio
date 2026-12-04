@@ -1,0 +1,863 @@
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Foundatio.Extensions;
+using Foundatio.SqlServer;
+using Foundatio.SqlServer.Utility;
+using Microsoft.Data.SqlClient;
+
+namespace Foundatio.Jobs.Store;
+
+/// <summary>
+/// A job store on SQL Server (2016 or later, or Azure SQL), so jobs live in the database the rest of an app's durable
+/// state does. Each job is a row of the <c>jobs</c> table. Claims read due jobs with <c>UPDLOCK, READPAST</c>, so
+/// workers never wait for each other's claims, and every time ("now", lease expiry, availability, retention) comes from
+/// the database's clock (<c>SYSUTCDATETIME()</c>), so workers with skewed clocks agree.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A due job whose concurrency key another job holds is set aside (its due time cleared) rather than scanned past on
+/// every claim, and the job holding the key makes the next one due again when it releases it; held keys live in the
+/// <c>job_keys</c> table. A deduplication key is a filtered unique index, so concurrent creates with one key create one
+/// job. Claims and queries start deleting jobs whose retention has run out, a few batches about once a second, without
+/// waiting for it; reads never return them.
+/// </para>
+/// <para>
+/// Ids, job names and keys compare case-sensitively, by code point, whatever the database's collation. Ids are at most
+/// 450 characters, names 200 and keys 400. Open a <see cref="SqlServerTransactionScope"/> to create jobs in your own
+/// transaction. The tables are created on first use unless <see cref="SqlServerJobStoreOptions.CreateSchema"/> is false;
+/// <see cref="GetSchemaScript"/> returns the script for migrations.
+/// </para>
+/// </remarks>
+public sealed class SqlServerJobStore : IJobStore
+{
+    internal const int MaxIdLength = 450;
+    internal const int MaxNameLength = 200;
+    internal const int MaxKeyLength = 400;
+    private const int MaxClaimBatch = 100;
+    private const int ClaimSlack = 16;
+    private const int SweepBatchSize = 500;
+    private const int MaxSweepBatches = 10;
+    private const string Columns = "id, name, state, payload, correlation_id, schedule_name, concurrency_key, deduplication_key, headers, attempt, created_at, available_at, scheduled_for, retain_until, updated_at, started_at, completed_at, progress, message, error, cancellation_requested, worker_id, claim_token, lease_expires_at";
+    private static readonly long SweepIntervalMilliseconds = (long)TimeSpan.FromSeconds(1).TotalMilliseconds;
+    private static readonly TimeSpan SweepTimeBudget = TimeSpan.FromMilliseconds(500);
+
+    private readonly SqlServerDatabase _database;
+    private readonly string _jobs;
+    private readonly string _keys;
+    private readonly string _createSql;
+    private readonly string _getSql;
+    private readonly string _claimSql;
+    private readonly string _renewSql;
+    private readonly string _progressSql;
+    private readonly string _completeSql;
+    private readonly string _cancelSql;
+    private readonly string _deleteSql;
+    private readonly string _sweepSql;
+    private readonly object _sweepLock = new();
+    private Task _sweep = Task.CompletedTask;
+    private long _nextSweep;
+
+    /// <summary>Creates a store on the database <paramref name="connectionString"/> names.</summary>
+    /// <exception cref="ArgumentException">The connection string or <see cref="SqlServerJobStoreOptions.Schema"/> is not valid.</exception>
+    public SqlServerJobStore(string connectionString, SqlServerJobStoreOptions? options = null)
+    {
+        options ??= new SqlServerJobStoreOptions();
+        SqlServerDatabase.ValidateSchema(options.Schema);
+        _database = new SqlServerDatabase(connectionString, options.Schema, "job store", options.CreateSchema ? GetSchemaScript(options) : null);
+        _jobs = _database.Table("jobs");
+        _keys = _database.Table("job_keys");
+
+        const string Now = "DECLARE @now datetime2(7) = SYSUTCDATETIME();\n";
+        string unparkNext = $"""
+            ;WITH next AS (SELECT TOP (1) due_at, waiting, available_at FROM {_jobs} WITH (UPDLOCK, ROWLOCK, INDEX([IX_jobs_waiting]))
+                WHERE name = @name AND concurrency_key = @key AND waiting = 1 ORDER BY available_at, seq)
+            UPDATE next SET waiting = 0, due_at = available_at;
+            """;
+
+        _createSql = $"""
+            SET NOCOUNT ON; SET XACT_ABORT ON;
+            {Now}DECLARE @available datetime2(7) = CASE WHEN @after_us IS NULL THEN @available_at ELSE {AddMicroseconds("@now", "@after_us")} END;
+            DECLARE @existing nvarchar(450);
+            BEGIN TRAN;
+            DELETE FROM {_jobs} WHERE id = @id AND expires_at <= @now;
+            IF EXISTS (SELECT 1 FROM {_jobs} WITH (UPDLOCK, HOLDLOCK) WHERE id = @id)
+            BEGIN
+                COMMIT;
+                SELECT CAST(NULL AS nvarchar(450));
+                RETURN;
+            END
+            IF @deduplication_key IS NOT NULL
+            BEGIN
+                SELECT @existing = id FROM {_jobs} WITH (UPDLOCK, HOLDLOCK, INDEX([UX_jobs_deduplication])) WHERE name = @name AND deduplication_key = @deduplication_key AND deduplication_active = 1;
+                IF @existing IS NOT NULL
+                BEGIN
+                    COMMIT;
+                    SELECT @existing;
+                    RETURN;
+                END
+            END
+            INSERT INTO {_jobs} (id, name, state, payload, correlation_id, schedule_name, concurrency_key, deduplication_key, deduplication_active,
+                headers, attempt, created_at, available_at, scheduled_for, retain_until, updated_at, started_at, completed_at, progress, message, error,
+                cancellation_requested, due_at, waiting)
+            VALUES (@id, @name, 0, @payload, @correlation_id, @schedule_name, @concurrency_key, @deduplication_key, CASE WHEN @deduplication_key IS NULL THEN 0 ELSE 1 END,
+                @headers, 0, @created_at, @available, ISNULL(@scheduled_for, @available), @retain_until, @now, @started_at, @completed_at, @progress, @message, @error,
+                @cancellation_requested, @available, 0);
+            COMMIT;
+            SELECT @id;
+            """;
+
+        _getSql = $"SELECT {Columns} FROM {_jobs} WHERE id = @id AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME());";
+
+        _claimSql = $"""
+            SET NOCOUNT ON; SET XACT_ABORT ON; SET DEADLOCK_PRIORITY LOW;
+            {Now}DECLARE @lease_expires datetime2(7) = {AddMicroseconds("@now", "@lease_us")};
+            DECLARE @names TABLE (name nvarchar(200) {SqlServerDatabase.Ordinal} PRIMARY KEY, most int NOT NULL);
+            DECLARE @c TABLE (
+                id nvarchar(450) {SqlServerDatabase.Ordinal} PRIMARY KEY,
+                name nvarchar(200) {SqlServerDatabase.Ordinal} NOT NULL,
+                concurrency_key nvarchar(400) {SqlServerDatabase.Ordinal} NULL,
+                due_at datetime2(7) NOT NULL,
+                seq bigint NOT NULL,
+                queued bit NOT NULL,
+                holder nvarchar(450) {SqlServerDatabase.Ordinal} NULL,
+                first_of_key bit NOT NULL DEFAULT 0,
+                behind bit NOT NULL DEFAULT 0,
+                park bit NOT NULL DEFAULT 0,
+                pick bit NOT NULL DEFAULT 0);
+            DECLARE @round int = 0, @parked int = 1;
+            INSERT INTO @names (name, most) SELECT name, most FROM OPENJSON(@request) WITH (name nvarchar(200) '$.n', most int '$.m');
+
+            BEGIN TRAN;
+            -- Take the jobs due longest of each name, skipping those other claims hold, and set aside the queued ones whose
+            -- concurrency key another job holds, looking again past them until none is left among the candidates.
+            WHILE @parked > 0 AND @round < 10
+            BEGIN
+                SET @round += 1;
+                DELETE FROM @c;
+                INSERT INTO @c (id, name, concurrency_key, due_at, seq, queued)
+                SELECT j.id, j.name, j.concurrency_key, j.due_at, j.seq, CASE WHEN j.state = 0 THEN 1 ELSE 0 END
+                FROM @names n CROSS APPLY (
+                    SELECT TOP (CASE WHEN n.most <= 0 THEN 0 WHEN n.most < @max THEN n.most + {ClaimSlack} ELSE @max + {ClaimSlack} END)
+                        j.id, j.name, j.concurrency_key, j.due_at, j.seq, j.state
+                    FROM {_jobs} j WITH (UPDLOCK, ROWLOCK, READPAST, INDEX([IX_jobs_due]))
+                    WHERE j.name = n.name AND j.due_at IS NOT NULL AND j.due_at <= @now
+                    ORDER BY j.due_at, j.seq) j;
+
+                UPDATE c SET holder = k.job_id
+                FROM @c c JOIN {_keys} k WITH (UPDLOCK, ROWLOCK, FORCESEEK) ON k.name = c.name AND k.concurrency_key = c.concurrency_key;
+
+                UPDATE @c SET park = 1 WHERE queued = 1 AND holder IS NOT NULL AND holder <> id;
+                UPDATE j SET due_at = NULL, waiting = 1 FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id WHERE c.park = 1;
+                SET @parked = @@ROWCOUNT;
+            END
+
+            -- Of a free key's jobs, only the one due longest may run, and only when no job of the key due before it is
+            -- outside the candidates (held by another claim).
+            UPDATE c SET first_of_key = 1 FROM @c c
+            WHERE c.park = 0 AND c.concurrency_key IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM @c o WHERE o.park = 0 AND o.name = c.name AND o.concurrency_key = c.concurrency_key
+                    AND (o.due_at < c.due_at OR (o.due_at = c.due_at AND o.seq < c.seq)));
+
+            UPDATE c SET behind = 1 FROM @c c
+            WHERE c.first_of_key = 1 AND c.queued = 1 AND c.holder IS NULL AND EXISTS (
+                SELECT 1 FROM {_jobs} e WITH (INDEX([IX_jobs_key_due]))
+                WHERE e.name = c.name AND e.concurrency_key IS NOT NULL AND e.concurrency_key = c.concurrency_key AND e.due_at IS NOT NULL
+                    AND (e.due_at < c.due_at OR (e.due_at = c.due_at AND e.seq < c.seq)) AND e.state = 0);
+
+            WITH eligible AS (
+                SELECT c.id, c.due_at, c.seq, n.most, ROW_NUMBER() OVER (PARTITION BY c.name ORDER BY c.due_at, c.seq) AS name_rank
+                FROM @c c JOIN @names n ON n.name = c.name
+                WHERE c.park = 0 AND (c.concurrency_key IS NULL OR c.holder = c.id OR (c.holder IS NULL AND c.first_of_key = 1 AND c.behind = 0))),
+            ranked AS (SELECT id, ROW_NUMBER() OVER (ORDER BY due_at, seq) AS batch_rank FROM eligible WHERE name_rank <= most)
+            UPDATE c SET pick = 1 FROM @c c JOIN ranked r ON r.id = c.id WHERE r.batch_rank <= @max;
+
+            -- The other candidates of a key a picked job takes wait for it.
+            UPDATE j SET due_at = NULL, waiting = 1 FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id
+            WHERE c.pick = 0 AND c.park = 0 AND c.queued = 1 AND c.concurrency_key IS NOT NULL
+                AND EXISTS (SELECT 1 FROM @c p WHERE p.pick = 1 AND p.name = c.name AND p.concurrency_key = c.concurrency_key);
+
+            INSERT INTO {_keys} (name, concurrency_key, job_id)
+            SELECT name, concurrency_key, id FROM @c WHERE pick = 1 AND concurrency_key IS NOT NULL AND holder IS NULL;
+
+            UPDATE j SET state = 1, attempt = j.attempt + 1, claim_token = LOWER(REPLACE(CONVERT(nvarchar(36), NEWID()), N'-', N'')),
+                worker_id = @worker_id, lease_expires_at = @lease_expires, due_at = @lease_expires,
+                started_at = ISNULL(j.started_at, @now), updated_at = @now, deduplication_active = 0
+            OUTPUT {String.Join(", ", Columns.Split(", ").Select(c => "inserted." + c))}, c.due_at, c.seq
+            FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.id = c.id
+            WHERE c.pick = 1;
+            COMMIT;
+            """;
+
+        _renewSql = $"""
+            SET NOCOUNT ON;
+            {Now}DECLARE @lease_expires datetime2(7) = {AddMicroseconds("@now", "@lease_us")};
+            UPDATE {_jobs} SET lease_expires_at = @lease_expires, due_at = @lease_expires, updated_at = @now
+            OUTPUT inserted.cancellation_requested
+            WHERE id = @id AND claim_token = @claim_token AND state = 1;
+            """;
+
+        _progressSql = $"""
+            SET NOCOUNT ON;
+            UPDATE {_jobs} SET progress = CASE WHEN @has_percent = 1 THEN @percent ELSE progress END,
+                message = CASE WHEN @has_message = 1 THEN @message ELSE message END, updated_at = SYSUTCDATETIME()
+            WHERE id = @id AND claim_token = @claim_token AND state = 1;
+            SELECT @@ROWCOUNT;
+            """;
+
+        string expiresAt = $"CASE WHEN retain_until > {AddMicroseconds("@now", "@retain_us")} THEN retain_until ELSE {AddMicroseconds("@now", "@retain_us")} END";
+        _completeSql = $"""
+            SET NOCOUNT ON; SET XACT_ABORT ON;
+            {Now}DECLARE @available datetime2(7) = {AddMicroseconds("@now", "@retry_us")};
+            DECLARE @done TABLE (name nvarchar(200) {SqlServerDatabase.Ordinal}, concurrency_key nvarchar(400) {SqlServerDatabase.Ordinal});
+            DECLARE @name nvarchar(200), @key nvarchar(400);
+            BEGIN TRAN;
+            UPDATE {_jobs} SET state = @state, claim_token = NULL, worker_id = NULL, lease_expires_at = NULL, updated_at = @now,
+                available_at = CASE WHEN @state = 0 THEN @available ELSE available_at END,
+                due_at = CASE WHEN @state = 0 THEN @available ELSE NULL END,
+                attempt = CASE WHEN @state = 0 AND @refund = 1 AND attempt > 0 THEN attempt - 1 ELSE attempt END,
+                completed_at = CASE WHEN @state = 0 THEN completed_at ELSE @now END,
+                expires_at = CASE WHEN @state = 0 THEN NULL ELSE {expiresAt} END,
+                message = CASE WHEN @state <> 0 AND @has_message = 1 THEN @message ELSE message END,
+                error = CASE WHEN @has_error = 1 THEN @error WHEN @state = 2 THEN NULL ELSE error END,
+                payload = CASE WHEN @state = 2 THEN NULL ELSE payload END
+            OUTPUT inserted.name, inserted.concurrency_key INTO @done
+            WHERE id = @id AND claim_token = @claim_token AND state = 1;
+            SELECT @name = name, @key = concurrency_key FROM @done;
+            IF @@ROWCOUNT = 0
+            BEGIN
+                COMMIT;
+                SELECT 0;
+                RETURN;
+            END
+            IF @key IS NOT NULL
+            BEGIN
+                DELETE FROM {_keys} WHERE name = @name AND concurrency_key = @key AND job_id = @id;
+                IF @@ROWCOUNT > 0
+                BEGIN
+                    {unparkNext}
+                END
+            END
+            COMMIT;
+            SELECT 1;
+            """;
+
+        // A queued job leaving, which may be the one a released key made due, makes the next waiting job of its key due
+        // when nothing holds the key; a running one releases its key.
+        string releaseKey = $"""
+            SELECT @state = state, @name = name, @key = concurrency_key, @was_waiting = waiting FROM @r;
+            IF @key IS NOT NULL AND @state = 1
+            BEGIN
+                DELETE FROM {_keys} WHERE name = @name AND concurrency_key = @key AND job_id = @id;
+                IF @@ROWCOUNT > 0
+                BEGIN
+                    {unparkNext}
+                END
+            END
+            ELSE IF @key IS NOT NULL AND @state = 0 AND @was_waiting = 0 AND NOT EXISTS (SELECT 1 FROM {_keys} WHERE name = @name AND concurrency_key = @key)
+            BEGIN
+                {unparkNext}
+            END
+            """;
+
+        const string Released = "DECLARE @state tinyint, @name nvarchar(200), @key nvarchar(400), @was_waiting bit;\n";
+        _cancelSql = $"""
+            SET NOCOUNT ON; SET XACT_ABORT ON;
+            {Now}{Released}DECLARE @r TABLE (state tinyint, name nvarchar(200) {SqlServerDatabase.Ordinal}, concurrency_key nvarchar(400) {SqlServerDatabase.Ordinal}, waiting bit);
+            BEGIN TRAN;
+            UPDATE {_jobs} SET cancellation_requested = 1, updated_at = @now,
+                state = CASE WHEN state = 0 THEN 4 ELSE state END,
+                completed_at = CASE WHEN state = 0 THEN @now ELSE completed_at END,
+                expires_at = CASE WHEN state = 0 THEN {expiresAt} ELSE expires_at END,
+                due_at = CASE WHEN state = 0 THEN NULL ELSE due_at END,
+                waiting = 0,
+                deduplication_active = CASE WHEN state = 0 THEN 0 ELSE deduplication_active END
+            OUTPUT deleted.state, inserted.name, inserted.concurrency_key, deleted.waiting INTO @r
+            WHERE id = @id AND state IN (0, 1);
+            IF NOT EXISTS (SELECT 1 FROM @r)
+            BEGIN
+                COMMIT;
+                SELECT 0;
+                RETURN;
+            END
+            IF EXISTS (SELECT 1 FROM @r WHERE state = 0)
+            BEGIN
+                {releaseKey}
+            END
+            COMMIT;
+            SELECT 1;
+            """;
+
+        _deleteSql = $"""
+            SET NOCOUNT ON; SET XACT_ABORT ON;
+            {Now}{Released}DECLARE @r TABLE (state tinyint, name nvarchar(200) {SqlServerDatabase.Ordinal}, concurrency_key nvarchar(400) {SqlServerDatabase.Ordinal}, waiting bit, expires_at datetime2(7));
+            BEGIN TRAN;
+            DELETE FROM {_jobs} OUTPUT deleted.state, deleted.name, deleted.concurrency_key, deleted.waiting, deleted.expires_at INTO @r WHERE id = @id;
+            IF EXISTS (SELECT 1 FROM @r)
+            BEGIN
+                {releaseKey}
+            END
+            COMMIT;
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM @r WHERE expires_at IS NULL OR expires_at > @now) THEN 1 ELSE 0 END;
+            """;
+
+        _sweepSql = $"DELETE TOP ({SweepBatchSize}) FROM {_jobs} WITH (ROWLOCK, READPAST, INDEX([IX_jobs_expires])) WHERE expires_at IS NOT NULL AND expires_at <= SYSUTCDATETIME();";
+    }
+
+    /// <summary>
+    /// Returns the idempotent T-SQL that creates the store's schema, tables and indexes when they don't exist, for an
+    /// app's migrations (with EF Core, <c>migrationBuilder.Sql(SqlServerJobStore.GetSchemaScript())</c>). It is one batch,
+    /// without <c>GO</c>. Needs SQL Server 2016 or later (compatibility level 130).
+    /// </summary>
+    /// <param name="options">The options the store will use; only <see cref="SqlServerJobStoreOptions.Schema"/> matters.</param>
+    public static string GetSchemaScript(SqlServerJobStoreOptions? options = null)
+    {
+        string schema = (options ?? new SqlServerJobStoreOptions()).Schema;
+        SqlServerDatabase.ValidateSchema(schema);
+        string jobs = $"{SqlServerDatabase.Quote(schema)}.[jobs]";
+        string keys = $"{SqlServerDatabase.Quote(schema)}.[job_keys]";
+        const string Ordinal = SqlServerDatabase.Ordinal;
+        return SqlServerDatabase.CreateSchemaStatement(schema) + $"""
+            IF OBJECT_ID(N'{schema}.jobs', N'U') IS NULL
+            BEGIN
+                CREATE TABLE {jobs} (
+                    id nvarchar({MaxIdLength}) {Ordinal} NOT NULL,
+                    name nvarchar({MaxNameLength}) {Ordinal} NOT NULL,
+                    state tinyint NOT NULL,
+                    payload varbinary(max) NULL,
+                    correlation_id nvarchar(max) NULL,
+                    schedule_name nvarchar(max) NULL,
+                    concurrency_key nvarchar({MaxKeyLength}) {Ordinal} NULL,
+                    deduplication_key nvarchar({MaxKeyLength}) {Ordinal} NULL,
+                    deduplication_active bit NOT NULL,
+                    headers nvarchar(max) NULL,
+                    attempt int NOT NULL,
+                    created_at datetime2(7) NOT NULL,
+                    available_at datetime2(7) NOT NULL,
+                    scheduled_for datetime2(7) NOT NULL,
+                    retain_until datetime2(7) NULL,
+                    updated_at datetime2(7) NOT NULL,
+                    started_at datetime2(7) NULL,
+                    completed_at datetime2(7) NULL,
+                    progress int NULL,
+                    message nvarchar(max) NULL,
+                    error nvarchar(max) NULL,
+                    cancellation_requested bit NOT NULL,
+                    worker_id nvarchar(max) NULL,
+                    claim_token nvarchar(64) {Ordinal} NULL,
+                    lease_expires_at datetime2(7) NULL,
+                    due_at datetime2(7) NULL,
+                    waiting bit NOT NULL,
+                    expires_at datetime2(7) NULL,
+                    seq bigint IDENTITY(1, 1) NOT NULL,
+                    CONSTRAINT [PK_jobs] PRIMARY KEY CLUSTERED (id)
+                );
+                CREATE INDEX [IX_jobs_due] ON {jobs} (name, due_at, seq) INCLUDE (concurrency_key, state) WHERE due_at IS NOT NULL;
+                CREATE INDEX [IX_jobs_key_due] ON {jobs} (name, concurrency_key, due_at, seq) INCLUDE (state) WHERE due_at IS NOT NULL AND concurrency_key IS NOT NULL;
+                CREATE INDEX [IX_jobs_waiting] ON {jobs} (name, concurrency_key, available_at, seq) WHERE waiting = 1;
+                CREATE UNIQUE INDEX [UX_jobs_deduplication] ON {jobs} (name, deduplication_key) WHERE deduplication_active = 1;
+                CREATE INDEX [IX_jobs_created] ON {jobs} (created_at DESC, id DESC) INCLUDE (expires_at);
+                CREATE INDEX [IX_jobs_name_created] ON {jobs} (name, created_at DESC, id DESC) INCLUDE (expires_at);
+                CREATE INDEX [IX_jobs_state_created] ON {jobs} (state, created_at DESC, id DESC) INCLUDE (expires_at);
+                CREATE INDEX [IX_jobs_state_name_created] ON {jobs} (state, name, created_at DESC, id DESC) INCLUDE (expires_at);
+                CREATE INDEX [IX_jobs_expires] ON {jobs} (expires_at) WHERE expires_at IS NOT NULL;
+            END
+            IF OBJECT_ID(N'{schema}.job_keys', N'U') IS NULL
+            BEGIN
+                CREATE TABLE {keys} (
+                    name nvarchar({MaxNameLength}) {Ordinal} NOT NULL,
+                    concurrency_key nvarchar({MaxKeyLength}) {Ordinal} NOT NULL,
+                    job_id nvarchar({MaxIdLength}) {Ordinal} NOT NULL,
+                    CONSTRAINT [PK_job_keys] PRIMARY KEY NONCLUSTERED (name, concurrency_key)
+                );
+            END
+            """;
+    }
+
+    /// <inheritdoc />
+    Task<string?> IJobStore.CreateAsync(JobInfo job, CancellationToken cancellationToken) => CreateAsync(job, null, cancellationToken);
+
+    /// <inheritdoc />
+    Task<string?> IJobStore.CreateAsync(JobInfo job, TimeSpan availableAfter, CancellationToken cancellationToken) => CreateAsync(job, availableAfter, cancellationToken);
+
+    private async Task<string?> CreateAsync(JobInfo job, TimeSpan? availableAfter, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ValidateText(job.Id, MaxIdLength, "job id");
+        ValidateText(job.Name, MaxNameLength, "job name");
+        ValidateLength(job.ConcurrencyKey, MaxKeyLength, "concurrency key");
+        ValidateLength(job.DeduplicationKey, MaxKeyLength, "deduplication key");
+        cancellationToken.ThrowIfCancellationRequested();
+
+        try
+        {
+            var lease = await _database.OpenForWriteAsync(cancellationToken).AnyContext();
+            await using (lease.ConfigureAwait(false))
+            {
+                return await SqlServerDatabase.RetryOnDeadlockAsync(async () =>
+                {
+                    await using var command = SqlServerDatabase.Command(lease.Connection, _createSql, lease.Transaction);
+                    var parameters = command.Parameters;
+                    parameters.Add(Text("@id", job.Id, MaxIdLength));
+                    parameters.Add(Text("@name", job.Name, MaxNameLength));
+                    parameters.Add(new SqlParameter("@payload", SqlDbType.VarBinary, -1) { Value = ToArray(job.Payload) });
+                    parameters.Add(Text("@correlation_id", job.CorrelationId));
+                    parameters.Add(Text("@schedule_name", job.ScheduleName));
+                    parameters.Add(Text("@concurrency_key", job.ConcurrencyKey, MaxKeyLength));
+                    parameters.Add(Text("@deduplication_key", job.DeduplicationKey, MaxKeyLength));
+                    parameters.Add(Text("@headers", HeaderJson.Write(job.Headers)));
+                    parameters.Add(Time("@created_at", job.CreatedAt));
+                    parameters.Add(Time("@available_at", job.AvailableAt));
+                    parameters.Add(Time("@scheduled_for", job.ScheduledFor == default ? null : job.ScheduledFor));
+                    parameters.Add(Time("@retain_until", job.RetainUntil));
+                    parameters.Add(Time("@started_at", job.StartedAt));
+                    parameters.Add(Time("@completed_at", job.CompletedAt));
+                    parameters.Add(new SqlParameter("@progress", SqlDbType.Int) { Value = (object?)job.Progress ?? DBNull.Value });
+                    parameters.Add(Text("@message", job.Message));
+                    parameters.Add(Text("@error", job.Error));
+                    parameters.Add(new SqlParameter("@cancellation_requested", SqlDbType.Bit) { Value = job.CancellationRequested });
+                    parameters.Add(new SqlParameter("@after_us", SqlDbType.BigInt) { Value = availableAfter is { } after ? ToMicroseconds(after) : DBNull.Value });
+
+                    object? result = await command.ExecuteScalarAsync(CancellationToken.None).AnyContext();
+                    return result is string id ? id : null;
+                }, canRetry: !lease.IsCallers).AnyContext();
+            }
+        }
+        catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
+        {
+            throw Failure($"create job {job.Id}", ex);
+        }
+    }
+
+    /// <inheritdoc />
+    async Task<JobInfo?> IJobStore.GetAsync(string jobId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jobId);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (jobId.Length > MaxIdLength)
+            return null;
+
+        try
+        {
+            await using var connection = await _database.OpenAsync(cancellationToken).AnyContext();
+            await using var command = SqlServerDatabase.Command(connection, _getSql);
+            command.Parameters.Add(Text("@id", jobId, MaxIdLength));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).AnyContext();
+            return await reader.ReadAsync(cancellationToken).AnyContext() ? ReadJob(reader) : null;
+        }
+        catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
+        {
+            throw Failure($"read job {jobId}", ex);
+        }
+    }
+
+    /// <inheritdoc />
+    async Task<JobPage<JobInfo>> IJobStore.QueryAsync(JobQuery query, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        query.Validate();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        DateTime? afterCreated = null;
+        string? afterId = null;
+        if (query.ContinuationToken is { } token)
+        {
+            int separator = token.IndexOf('|');
+            if (separator != 16 || !Int64.TryParse(token.AsSpan(0, 16), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out long ticks)
+                || ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks)
+                throw new ArgumentException("The continuation token is not valid.", nameof(query));
+
+            afterCreated = new DateTime(ticks, DateTimeKind.Utc);
+            afterId = token[17..];
+        }
+
+        try
+        {
+            SweepIfDue();
+            var sql = new StringBuilder($"SELECT TOP (@limit) {Columns} FROM {_jobs} WHERE (expires_at IS NULL OR expires_at > SYSUTCDATETIME())");
+            if (query.State is not null)
+                sql.Append(" AND state = @state");
+            if (query.Name is not null)
+                sql.Append(" AND name = @name");
+            if (afterCreated is not null)
+                sql.Append(" AND (created_at < @after_created OR (created_at = @after_created AND id < @after_id))");
+            sql.Append(" ORDER BY created_at DESC, id DESC;");
+
+            await using var connection = await _database.OpenAsync(cancellationToken).AnyContext();
+            await using var command = SqlServerDatabase.Command(connection, sql.ToString());
+            command.Parameters.Add(new SqlParameter("@limit", SqlDbType.Int) { Value = query.Limit + 1 });
+            if (query.State is { } state)
+                command.Parameters.Add(new SqlParameter("@state", SqlDbType.TinyInt) { Value = (byte)state });
+            if (query.Name is not null)
+                command.Parameters.Add(Text("@name", query.Name, MaxNameLength));
+            if (afterCreated is { } created)
+            {
+                command.Parameters.Add(new SqlParameter("@after_created", SqlDbType.DateTime2) { Value = created });
+                command.Parameters.Add(Text("@after_id", afterId, MaxIdLength));
+            }
+
+            var jobs = new List<JobInfo>(Math.Min(query.Limit + 1, 64));
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken).AnyContext())
+            {
+                while (await reader.ReadAsync(cancellationToken).AnyContext())
+                    jobs.Add(ReadJob(reader));
+            }
+
+            if (jobs.Count <= query.Limit)
+                return new JobPage<JobInfo>(jobs, null);
+
+            jobs.RemoveAt(jobs.Count - 1);
+            var last = jobs[^1];
+            return new JobPage<JobInfo>(jobs, $"{last.CreatedAt.UtcTicks:x16}|{last.Id}");
+        }
+        catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
+        {
+            throw Failure("query jobs", ex);
+        }
+    }
+
+    /// <inheritdoc />
+    async Task<long> IJobStore.CountAsync(JobState? state, string? name, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        string sql = $"SELECT COUNT_BIG(*) FROM {_jobs} WHERE (expires_at IS NULL OR expires_at > SYSUTCDATETIME())"
+            + (state is null ? "" : " AND state = @state") + (name is null ? "" : " AND name = @name") + ";";
+
+        try
+        {
+            await using var connection = await _database.OpenAsync(cancellationToken).AnyContext();
+            await using var command = SqlServerDatabase.Command(connection, sql);
+            if (state is { } value)
+                command.Parameters.Add(new SqlParameter("@state", SqlDbType.TinyInt) { Value = (byte)value });
+            if (name is not null)
+                command.Parameters.Add(Text("@name", name, MaxNameLength));
+
+            return (long)(await command.ExecuteScalarAsync(cancellationToken).AnyContext())!;
+        }
+        catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
+        {
+            throw Failure("count jobs", ex);
+        }
+    }
+
+    /// <inheritdoc />
+    async Task<JobInfo?> IJobStore.ClaimAsync(JobClaimRequest request, CancellationToken cancellationToken)
+    {
+        var claimed = await ((IJobStore)this).ClaimBatchAsync(request, 1, cancellationToken).AnyContext();
+        return claimed.Count > 0 ? claimed[0] : null;
+    }
+
+    /// <inheritdoc />
+    async Task<IReadOnlyList<JobInfo>> IJobStore.ClaimBatchAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(request.Names);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.WorkerId);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(request.LeaseDuration, TimeSpan.Zero, nameof(request));
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxCount, 1);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var names = request.Names.Where(n => !String.IsNullOrEmpty(n) && n.Length <= MaxNameLength).Distinct(StringComparer.Ordinal).ToList();
+        if (names.Count == 0)
+            return [];
+
+        int claimCount = Math.Min(maxCount, MaxClaimBatch);
+        string requested = WriteClaimRequest(names, request.MaxPerName, claimCount);
+
+        try
+        {
+            SweepIfDue();
+            await using var connection = await _database.OpenAsync(cancellationToken).AnyContext();
+            return await SqlServerDatabase.RetryOnDeadlockAsync(async () =>
+            {
+                await using var command = SqlServerDatabase.Command(connection, _claimSql);
+                command.Parameters.Add(Text("@request", requested));
+                command.Parameters.Add(new SqlParameter("@max", SqlDbType.Int) { Value = claimCount });
+                command.Parameters.Add(new SqlParameter("@worker_id", SqlDbType.NVarChar, -1) { Value = request.WorkerId });
+                command.Parameters.Add(new SqlParameter("@lease_us", SqlDbType.BigInt) { Value = ToMicroseconds(request.LeaseDuration) });
+
+                var claimed = new List<(JobInfo Job, DateTime Due, long Sequence)>(claimCount);
+                await using (var reader = await command.ExecuteReaderAsync(CancellationToken.None).AnyContext())
+                {
+                    while (await reader.ReadAsync(CancellationToken.None).AnyContext())
+                        claimed.Add((ReadJob(reader), reader.GetDateTime(24), reader.GetInt64(25)));
+                }
+
+                return (IReadOnlyList<JobInfo>)claimed.OrderBy(c => c.Due).ThenBy(c => c.Sequence).Select(c => c.Job).ToList();
+            }).AnyContext();
+        }
+        catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
+        {
+            throw Failure("claim jobs", ex);
+        }
+    }
+
+    /// <inheritdoc />
+    async Task<JobLeaseStatus> IJobStore.RenewAsync(string jobId, string claimToken, TimeSpan leaseDuration, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jobId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(claimToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (jobId.Length > MaxIdLength || claimToken.Length > 64)
+            return JobLeaseStatus.Lost;
+
+        try
+        {
+            await using var connection = await _database.OpenAsync(cancellationToken).AnyContext();
+            await using var command = SqlServerDatabase.Command(connection, _renewSql);
+            command.Parameters.Add(Text("@id", jobId, MaxIdLength));
+            command.Parameters.Add(Text("@claim_token", claimToken, 64));
+            command.Parameters.Add(new SqlParameter("@lease_us", SqlDbType.BigInt) { Value = ToMicroseconds(leaseDuration) });
+            return await command.ExecuteScalarAsync(cancellationToken).AnyContext() switch
+            {
+                true => JobLeaseStatus.CancellationRequested,
+                false => JobLeaseStatus.Renewed,
+                _ => JobLeaseStatus.Lost
+            };
+        }
+        catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
+        {
+            throw Failure($"renew job {jobId}", ex);
+        }
+    }
+
+    /// <inheritdoc />
+    async Task<bool> IJobStore.ReportProgressAsync(string jobId, string claimToken, int? percent, string? message, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jobId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(claimToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (jobId.Length > MaxIdLength || claimToken.Length > 64)
+            return false;
+
+        try
+        {
+            await using var connection = await _database.OpenAsync(cancellationToken).AnyContext();
+            await using var command = SqlServerDatabase.Command(connection, _progressSql);
+            command.Parameters.Add(Text("@id", jobId, MaxIdLength));
+            command.Parameters.Add(Text("@claim_token", claimToken, 64));
+            command.Parameters.Add(new SqlParameter("@has_percent", SqlDbType.Bit) { Value = percent.HasValue });
+            command.Parameters.Add(new SqlParameter("@percent", SqlDbType.Int) { Value = (object?)percent ?? DBNull.Value });
+            command.Parameters.Add(new SqlParameter("@has_message", SqlDbType.Bit) { Value = message is not null });
+            command.Parameters.Add(Text("@message", message));
+            return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).AnyContext(), CultureInfo.InvariantCulture) > 0;
+        }
+        catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
+        {
+            throw Failure($"report progress of job {jobId}", ex);
+        }
+    }
+
+    /// <inheritdoc />
+    async Task<bool> IJobStore.CompleteAsync(string jobId, string claimToken, JobCompletion completion, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jobId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(claimToken);
+        ArgumentNullException.ThrowIfNull(completion);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (completion.State == JobState.Running)
+            throw new ArgumentException("A run cannot complete as Running.", nameof(completion));
+        if (jobId.Length > MaxIdLength || claimToken.Length > 64)
+            return false;
+
+        try
+        {
+            await using var connection = await _database.OpenAsync(cancellationToken).AnyContext();
+            return await SqlServerDatabase.RetryOnDeadlockAsync(async () =>
+            {
+                await using var command = SqlServerDatabase.Command(connection, _completeSql);
+                var parameters = command.Parameters;
+                parameters.Add(Text("@id", jobId, MaxIdLength));
+                parameters.Add(Text("@claim_token", claimToken, 64));
+                parameters.Add(new SqlParameter("@state", SqlDbType.TinyInt) { Value = (byte)completion.State });
+                parameters.Add(new SqlParameter("@retry_us", SqlDbType.BigInt) { Value = ToMicroseconds(completion.RetryDelay) });
+                parameters.Add(new SqlParameter("@retain_us", SqlDbType.BigInt) { Value = ToMicroseconds(completion.RetainFor) });
+                parameters.Add(new SqlParameter("@refund", SqlDbType.Bit) { Value = completion.RefundAttempt });
+                parameters.Add(new SqlParameter("@has_message", SqlDbType.Bit) { Value = completion.Message is not null });
+                parameters.Add(Text("@message", completion.Message));
+                parameters.Add(new SqlParameter("@has_error", SqlDbType.Bit) { Value = completion.Error is not null });
+                parameters.Add(Text("@error", completion.Error));
+                return Convert.ToInt32(await command.ExecuteScalarAsync(CancellationToken.None).AnyContext(), CultureInfo.InvariantCulture) == 1;
+            }).AnyContext();
+        }
+        catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
+        {
+            throw Failure($"complete job {jobId}", ex);
+        }
+    }
+
+    /// <inheritdoc />
+    async Task<bool> IJobStore.RequestCancellationAsync(string jobId, TimeSpan retainFor, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jobId);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (jobId.Length > MaxIdLength)
+            return false;
+
+        try
+        {
+            return await ExecuteByIdAsync(_cancelSql, jobId, ToMicroseconds(retainFor), cancellationToken).AnyContext();
+        }
+        catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
+        {
+            throw Failure($"cancel job {jobId}", ex);
+        }
+    }
+
+    /// <inheritdoc />
+    async Task<bool> IJobStore.DeleteAsync(string jobId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jobId);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (jobId.Length > MaxIdLength)
+            return false;
+
+        try
+        {
+            return await ExecuteByIdAsync(_deleteSql, jobId, null, cancellationToken).AnyContext();
+        }
+        catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
+        {
+            throw Failure($"delete job {jobId}", ex);
+        }
+    }
+
+    private async Task<bool> ExecuteByIdAsync(string sql, string jobId, long? retainMicroseconds, CancellationToken cancellationToken)
+    {
+        await using var connection = await _database.OpenAsync(cancellationToken).AnyContext();
+        return await SqlServerDatabase.RetryOnDeadlockAsync(async () =>
+        {
+            await using var command = SqlServerDatabase.Command(connection, sql);
+            command.Parameters.Add(Text("@id", jobId, MaxIdLength));
+            if (retainMicroseconds is { } retain)
+                command.Parameters.Add(new SqlParameter("@retain_us", SqlDbType.BigInt) { Value = retain });
+
+            return Convert.ToInt32(await command.ExecuteScalarAsync(CancellationToken.None).AnyContext(), CultureInfo.InvariantCulture) == 1;
+        }).AnyContext();
+    }
+
+    /// <summary>
+    /// Starts deleting finished jobs whose retention has run out, at most once a second, and returns without waiting for
+    /// it. Reads already leave such jobs out, so this only keeps the table small; a failed sweep is tried again next time.
+    /// </summary>
+    private void SweepIfDue()
+    {
+        lock (_sweepLock)
+        {
+            if (!_sweep.IsCompleted || Environment.TickCount64 < _nextSweep)
+                return;
+
+            _nextSweep = Environment.TickCount64 + SweepIntervalMilliseconds;
+            _sweep = Task.Run(SweepAsync);
+        }
+
+        _sweep.ContinueWith(static sweep => _ = sweep.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private async Task SweepAsync()
+    {
+        long started = Stopwatch.GetTimestamp();
+        await using var connection = await _database.OpenAsync(CancellationToken.None).AnyContext();
+        for (int batch = 0; batch < MaxSweepBatches && Stopwatch.GetElapsedTime(started) < SweepTimeBudget; batch++)
+        {
+            await using var command = SqlServerDatabase.Command(connection, _sweepSql);
+            if (await command.ExecuteNonQueryAsync().AnyContext() < SweepBatchSize)
+                return;
+        }
+    }
+
+    private static string WriteClaimRequest(List<string> names, IReadOnlyDictionary<string, int>? maxPerName, int claimCount)
+    {
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>(64 * names.Count);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartArray();
+            foreach (string name in names)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("n", name);
+                writer.WriteNumber("m", maxPerName is not null && maxPerName.TryGetValue(name, out int max) ? Math.Clamp(max, 0, claimCount) : claimCount);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private static JobInfo ReadJob(SqlDataReader reader)
+    {
+        return new JobInfo
+        {
+            Id = reader.GetString(0),
+            Name = reader.GetString(1),
+            State = (JobState)reader.GetByte(2),
+            Payload = reader.IsDBNull(3) ? ReadOnlyMemory<byte>.Empty : reader.GetFieldValue<byte[]>(3),
+            CorrelationId = GetString(reader, 4),
+            ScheduleName = GetString(reader, 5),
+            ConcurrencyKey = GetString(reader, 6),
+            DeduplicationKey = GetString(reader, 7),
+            Headers = HeaderJson.Read(GetString(reader, 8)),
+            Attempt = reader.GetInt32(9),
+            CreatedAt = ToTime(reader.GetDateTime(10)),
+            AvailableAt = ToTime(reader.GetDateTime(11)),
+            ScheduledFor = ToTime(reader.GetDateTime(12)),
+            RetainUntil = GetTime(reader, 13),
+            UpdatedAt = ToTime(reader.GetDateTime(14)),
+            StartedAt = GetTime(reader, 15),
+            CompletedAt = GetTime(reader, 16),
+            Progress = reader.IsDBNull(17) ? null : reader.GetInt32(17),
+            Message = GetString(reader, 18),
+            Error = GetString(reader, 19),
+            CancellationRequested = reader.GetBoolean(20),
+            WorkerId = GetString(reader, 21),
+            ClaimToken = GetString(reader, 22),
+            LeaseExpiresAt = GetTime(reader, 23)
+        };
+    }
+
+    private static string? GetString(SqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+
+    private static DateTimeOffset? GetTime(SqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : ToTime(reader.GetDateTime(ordinal));
+
+    private static DateTimeOffset ToTime(DateTime utc) => new(DateTime.SpecifyKind(utc, DateTimeKind.Utc));
+
+    private static SqlParameter Text(string name, string? value, int size = -1) => new(name, SqlDbType.NVarChar, size) { Value = (object?)value ?? DBNull.Value };
+
+    private static SqlParameter Time(string name, DateTimeOffset? value) => new(name, SqlDbType.DateTime2) { Value = value is { } time ? time.UtcDateTime : DBNull.Value };
+
+    private static byte[] ToArray(ReadOnlyMemory<byte> payload)
+    {
+        return MemoryMarshal.TryGetArray(payload, out var segment) && segment.Offset == 0 && segment.Count == segment.Array!.Length ? segment.Array : payload.ToArray();
+    }
+
+    /// <summary>A duration in microseconds, from zero to about 60 years, which SQL Server's DATEADD can add as seconds.</summary>
+    internal static long ToMicroseconds(TimeSpan duration) => duration <= TimeSpan.Zero ? 0 : Math.Min(duration.Ticks / TimeSpan.TicksPerMicrosecond, 60L * 365 * 24 * 3600 * 1_000_000);
+
+    /// <summary>T-SQL adding <paramref name="microseconds"/> (a bigint) to <paramref name="time"/>.</summary>
+    internal static string AddMicroseconds(string time, string microseconds) =>
+        $"DATEADD(microsecond, CAST({microseconds} % 1000000 AS int), DATEADD(second, CAST({microseconds} / 1000000 AS int), {time}))";
+
+    private static void ValidateText(string value, int maxLength, string what)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value, what);
+        ValidateLength(value, maxLength, what);
+    }
+
+    private static void ValidateLength(string? value, int maxLength, string what)
+    {
+        if (value is not null && value.Length > maxLength)
+            throw new ArgumentException($"The {what} is {value.Length} characters long; the SQL Server job store allows at most {maxLength}.", what);
+    }
+
+    private static JobStoreException Failure(string operation, Exception exception) => new($"Could not {operation}: {exception.Message}", exception);
+}

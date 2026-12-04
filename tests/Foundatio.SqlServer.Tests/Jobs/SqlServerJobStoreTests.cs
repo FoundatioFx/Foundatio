@@ -1,0 +1,164 @@
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using Foundatio.Jobs;
+using Foundatio.Jobs.Store;
+using Foundatio.Tests.Jobs;
+using Microsoft.Data.SqlClient;
+using Xunit;
+
+namespace Foundatio.SqlServer.Tests.Jobs;
+
+/// <summary>Runs the job store conformance suite against SQL Server, plus what only the SQL Server store does.</summary>
+public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBase(output)
+{
+    private string? _connectionString;
+
+    /// <summary>The database under test; a subclass runs the suite on another one.</summary>
+    protected virtual Task<string> GetDatabaseAsync() => SqlServerTestDatabase.GetAsync();
+
+    protected string ConnectionString => _connectionString ?? throw new InvalidOperationException("The database is not ready.");
+
+    public override async ValueTask InitializeAsync()
+    {
+        await base.InitializeAsync();
+        Assert.SkipWhen(SqlServerTestDatabase.ConfiguredConnectionString is null, "SqlServerConnectionString is not configured.");
+        _connectionString = await GetDatabaseAsync();
+    }
+
+    protected override IJobStore CreateStore() => new SqlServerJobStore(ConnectionString);
+
+    [Fact]
+    public async Task Operations_WhenTheServerIsUnreachable_ThrowJobStoreException()
+    {
+        IJobStore store = new SqlServerJobStore("Server=127.0.0.1,1;Database=none;User Id=sa;Password=x;Connect Timeout=1;TrustServerCertificate=true");
+        var job = new JobInfo { Id = "unreachable-1", Name = "reports", CreatedAt = DateTimeOffset.UtcNow, AvailableAt = DateTimeOffset.UtcNow };
+        var claim = new JobClaimRequest { Names = ["reports"], WorkerId = "w", LeaseDuration = TimeSpan.FromSeconds(30) };
+
+        var create = await Assert.ThrowsAsync<JobStoreException>(() => store.CreateAsync(job, TestCancellationToken));
+        Assert.IsType<SqlException>(create.InnerException);
+        Assert.Contains("unreachable-1", create.Message);
+        await Assert.ThrowsAsync<JobStoreException>(() => store.GetAsync("unreachable-1", TestCancellationToken));
+        await Assert.ThrowsAsync<JobStoreException>(() => store.QueryAsync(new JobQuery(), TestCancellationToken));
+        await Assert.ThrowsAsync<JobStoreException>(() => store.CountAsync(null, null, TestCancellationToken));
+        await Assert.ThrowsAsync<JobStoreException>(() => store.ClaimBatchAsync(claim, 10, TestCancellationToken));
+        await Assert.ThrowsAsync<JobStoreException>(() => store.RenewAsync("unreachable-1", "token", TimeSpan.FromSeconds(30), TestCancellationToken));
+        await Assert.ThrowsAsync<JobStoreException>(() => store.CompleteAsync("unreachable-1", "token", JobCompletion.Succeeded(TimeSpan.FromMinutes(1)), TestCancellationToken));
+        await Assert.ThrowsAsync<JobStoreException>(() => store.RequestCancellationAsync("unreachable-1", TimeSpan.FromMinutes(1), TestCancellationToken));
+        await Assert.ThrowsAsync<JobStoreException>(() => store.DeleteAsync("unreachable-1", TestCancellationToken));
+    }
+
+    [Fact]
+    public async Task Create_InsideATransactionScope_IsStoredOnlyWhenTheTransactionCommits()
+    {
+        var committed = NewJob();
+        var rolledBack = NewJob(committed.Name);
+        await Store.GetAsync("warm-up", TestCancellationToken);
+
+        await using (var connection = new SqlConnection(ConnectionString))
+        {
+            await connection.OpenAsync(TestCancellationToken);
+            await using (var transaction = (SqlTransaction)await connection.BeginTransactionAsync(TestCancellationToken))
+            {
+                using (new SqlServerTransactionScope(transaction))
+                    Assert.Equal(committed.Id, await Store.CreateAsync(committed, TestCancellationToken));
+
+                Assert.Null(await Store.ClaimAsync(Claim(committed.Name), TestCancellationToken));
+                await transaction.CommitAsync(TestCancellationToken);
+            }
+
+            await using (var transaction = (SqlTransaction)await connection.BeginTransactionAsync(TestCancellationToken))
+            {
+                using (new SqlServerTransactionScope(transaction))
+                    Assert.Equal(rolledBack.Id, await Store.CreateAsync(rolledBack, TimeSpan.Zero, TestCancellationToken));
+
+                await transaction.RollbackAsync(TestCancellationToken);
+            }
+        }
+
+        Assert.Equal(committed.Id, (await Store.ClaimAsync(Claim(committed.Name), TestCancellationToken))?.Id);
+        Assert.Null(await Store.GetAsync(rolledBack.Id, TestCancellationToken));
+        Assert.Null(await Store.ClaimAsync(Claim(committed.Name), TestCancellationToken));
+    }
+
+    [Fact]
+    public async Task Create_InsideATransactionScopeOnAnotherDatabase_Throws()
+    {
+        string other = await SqlServerTestDatabase.GetAsync("_other");
+        await using var connection = new SqlConnection(other);
+        await connection.OpenAsync(TestCancellationToken);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(TestCancellationToken);
+        using var scope = new SqlServerTransactionScope(transaction);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => Store.CreateAsync(NewJob(), TestCancellationToken));
+        Assert.Contains("database", ex.Message);
+    }
+
+    [Fact]
+    public async Task GetSchemaScript_CreatesTheTablesInTheGivenSchema_AndRunsAgainWithoutChanges()
+    {
+        string schema = "jobs_" + Guid.NewGuid().ToString("N")[..8];
+        var options = new SqlServerJobStoreOptions { Schema = schema, CreateSchema = false };
+        string script = SqlServerJobStore.GetSchemaScript(options);
+        IJobStore store = new SqlServerJobStore(ConnectionString, options);
+        var job = NewJob();
+
+        var missing = await Assert.ThrowsAsync<JobStoreException>(() => store.CreateAsync(job, TestCancellationToken));
+        Assert.Contains("Invalid object name", missing.Message);
+
+        await ExecuteAsync(script);
+        await ExecuteAsync(script);
+        Assert.Equal(job.Id, await store.CreateAsync(job, TestCancellationToken));
+        Assert.Equal(job.Id, (await store.ClaimAsync(Claim(job.Name), TestCancellationToken))?.Id);
+        Assert.Null(await Store.GetAsync(job.Id, TestCancellationToken));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("dbo]; DROP TABLE x; --")]
+    [InlineData("1jobs")]
+    public void Constructor_WithAnInvalidSchema_Throws(string schema)
+    {
+        Assert.ThrowsAny<ArgumentException>(() => new SqlServerJobStore(ConnectionString, new SqlServerJobStoreOptions { Schema = schema }));
+    }
+
+    [Fact]
+    public async Task Create_WithAnIdNameOrKeyLongerThanTheColumns_ThrowsArgumentException()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => Store.CreateAsync(NewJob() with { Id = new string('i', 451) }, TestCancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => Store.CreateAsync(NewJob(new string('n', 201)), TestCancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => Store.CreateAsync(NewJob() with { ConcurrencyKey = new string('k', 401) }, TestCancellationToken));
+        Assert.Null(await Store.GetAsync(new string('i', 451), TestCancellationToken));
+    }
+
+    [Fact]
+    public async Task IdsNamesAndKeys_DifferingOnlyInCase_AreDistinct()
+    {
+        string name = NewName();
+        var lower = NewJob(name) with { Id = "case-" + Guid.NewGuid().ToString("N"), DeduplicationKey = "key" };
+        var upper = NewJob(name) with { Id = lower.Id.ToUpperInvariant(), DeduplicationKey = "KEY" };
+
+        Assert.Equal(lower.Id, await Store.CreateAsync(lower, TestCancellationToken));
+        Assert.Equal(upper.Id, await Store.CreateAsync(upper, TestCancellationToken));
+        Assert.Null(await Store.ClaimAsync(Claim(name.ToUpperInvariant()), TestCancellationToken));
+        Assert.Equal(2, await Store.CountAsync(JobState.Queued, name, TestCancellationToken));
+    }
+
+    private async Task ExecuteAsync(string sql)
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(TestCancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync(TestCancellationToken);
+    }
+}
+
+/// <summary>
+/// The suite again on a database with READ_COMMITTED_SNAPSHOT on, as Azure SQL databases have by default, where plain
+/// reads see the last committed version instead of waiting for locks.
+/// </summary>
+public class SqlServerJobStoreSnapshotIsolationTests(ITestOutputHelper output) : SqlServerJobStoreTests(output)
+{
+    protected override Task<string> GetDatabaseAsync() => SqlServerTestDatabase.GetAsync("_rcsi", snapshot: true);
+}
