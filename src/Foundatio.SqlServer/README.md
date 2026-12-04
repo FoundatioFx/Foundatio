@@ -47,27 +47,25 @@ builder.Services.AddFoundatioMessaging(m => m
 
 ## Transactional enqueue and send
 
-Open a `SqlServerTransactionScope` on your transaction, and the jobs you enqueue and the messages you send or publish while it is open are written in it: stored with your data when it commits, never seen if it rolls back.
+Begin your transaction with `SqlServerTransactionScope.Begin`, and the jobs you enqueue and the messages you send or publish while it is open are written in it: stored with your data when it commits, never seen if it rolls back.
 
 ```csharp
 await using var connection = new SqlConnection(connectionString);
 await connection.OpenAsync();
-await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+await using var transaction = SqlServerTransactionScope.Begin(connection);
 
-await UpdateOrderAsync(connection, transaction, orderId);
-using (new SqlServerTransactionScope(transaction))
-{
-    await messages.PublishAsync(new OrderPlaced(orderId));
-    await jobs.EnqueueAsync(new GenerateInvoice(orderId));
-}
+await UpdateOrderAsync(connection, transaction.Transaction, orderId);
+await messages.PublishAsync(new OrderPlaced(orderId));
+await jobs.EnqueueAsync(new GenerateInvoice(orderId));
 
-await transaction.CommitAsync();
+await transaction.CommitAsync();                     // disposing without committing rolls back
 ```
 
-- With EF Core, pass `(SqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction()` after `db.Database.BeginTransactionAsync()`.
+- To join a transaction you began yourself, such as EF Core's, open `new SqlServerTransactionScope((SqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction())` around the writes and commit it yourself. Workers then see the writes at their next poll, and the test harness's in-memory transport and job store throw, since they can't tell when it commits.
+- A send, publish or enqueue that can't be written in the transaction, such as a publish through `ForTopics` to another transport or an enqueue on a Redis job store, throws `InvalidOperationException` instead of happening outside it. The EF Core outbox (Foundatio.EntityFrameworkCore) stages for every transport and job store.
 - The connection must be open and to the database the store or transport uses; a write through a connection to another database throws `InvalidOperationException`. Only enqueues, sends and publishes join the transaction.
-- Workers and receivers see the writes once the transaction commits, at their next poll. A duplicate (an existing job id or deduplication key, or a `DeduplicationId` already seen) leaves the transaction usable; any other error in a write rolls the whole transaction back. The writes take no key-range locks, so an open transaction never blocks other enqueues and sends.
-- The `foundatio.jobs.enqueued` count and the local worker's wake-up happen when the enqueue returns, before your commit: a rolled-back enqueue is still counted.
+- After `CommitAsync`, this process's workers and receivers are woken; others see the writes at their next poll. A duplicate (an existing job id or deduplication key, or a `DeduplicationId` already seen) leaves the transaction usable; any other error in a write rolls the whole transaction back. The writes take no key-range locks, so an open transaction never blocks other enqueues and sends.
+- In a scope from `Begin`, the `foundatio.jobs.enqueued` count and the local worker's wake-up happen after `CommitAsync`, so a rolled-back enqueue is never counted. In a scope over your own transaction, they happen when the enqueue returns, before your commit.
 - The components' own connections never join an ambient `System.Transactions.TransactionScope` (they set `Enlist=false`). To make writes part of one, open your connection inside it and pass it: `new SqlServerTransactionScope(connection)`.
 
 ## Locks

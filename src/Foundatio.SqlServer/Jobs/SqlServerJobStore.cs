@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Extensions;
+using Foundatio.Messaging;
 using Foundatio.Messaging.Transport;
 using Foundatio.SqlServer;
 using Foundatio.SqlServer.Utility;
@@ -40,7 +41,7 @@ namespace Foundatio.Jobs.Store;
 /// <see cref="GetSchemaScript"/> returns the script for migrations.
 /// </para>
 /// </remarks>
-public sealed class SqlServerJobStore : IJobStore
+public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipant
 {
     internal const int MaxIdLength = 450;
     internal const int MaxNameLength = 200;
@@ -74,6 +75,9 @@ public sealed class SqlServerJobStore : IJobStore
     private Task _sweep = Task.CompletedTask;
     private long _nextSweep;
     private long _nextSweepWarning;
+
+    /// <summary>Whether a job created now is written in <paramref name="scope"/>'s transaction: in any <see cref="SqlServerTransactionScope"/>.</summary>
+    bool ITransactionalScopeParticipant.CanJoin(TransactionalScope scope) => scope is SqlServerTransactionScope;
 
     /// <summary>Creates a store on the database <paramref name="connectionString"/> names.</summary>
     /// <exception cref="ArgumentException">The connection string or <see cref="SqlServerJobStoreOptions.Schema"/> is not valid.</exception>

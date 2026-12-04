@@ -105,17 +105,16 @@ j.UseSqlServer(sp => new SqlServerJobStoreOptions
 - Workers poll the table (`JobWorkerOptions.PollInterval`, a second) for jobs enqueued by other processes; a job enqueued in the same process wakes its worker at once.
 - Expired jobs are deleted in the background, a few thousand a second at most. Each retained job is a row; keep retention short for high-volume jobs, as with Redis.
 
-To enqueue a job in your own transaction, so it exists only if your changes commit, open a `SqlServerTransactionScope` on the transaction:
+To enqueue a job in your own transaction, so it exists only if your changes commit, open a `SqlServerTransactionScope` (or, with EF Core on any job store, the [outbox](./outbox)'s scope):
 
 ```csharp
-await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
-// ... update your tables on the connection and transaction ...
-using (new SqlServerTransactionScope(transaction))
-    await jobs.EnqueueAsync(new GenerateReport("pdf", 30));
+await using var transaction = SqlServerTransactionScope.Begin(connection);
+// ... update your tables on the connection, in transaction.Transaction ...
+await jobs.EnqueueAsync(new GenerateReport("pdf", 30));
 await transaction.CommitAsync();
 ```
 
-With EF Core, pass `(SqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction()`. Workers see the job once the transaction commits, and nothing waits for the open transaction meanwhile. An enqueue that finds the job id or deduplication key already taken leaves the transaction usable; any other error in the enqueue rolls the whole transaction back. Only the enqueue joins it; the connection must be to the store's database. The enqueue is counted in `foundatio.jobs.enqueued` when it returns, so a rolled-back one is counted too.
+Workers in this process are woken when it commits, others see the job at their next poll, and nothing waits for the open transaction meanwhile. An enqueue that finds the job id or deduplication key already taken leaves the transaction usable; any other error in the enqueue rolls the whole transaction back. Only the enqueue joins it; the connection must be to the store's database. The enqueue is counted in `foundatio.jobs.enqueued` once `CommitAsync` commits, so a rolled-back one isn't; in a scope over a transaction you began yourself, it is counted when it returns. See [Sending in a transaction](./messaging#sending-in-a-transaction) for the rules both kinds of scope follow.
 
 ## Running a job
 

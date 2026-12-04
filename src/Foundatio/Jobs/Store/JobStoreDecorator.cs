@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
+using Foundatio.Messaging;
 
 namespace Foundatio.Jobs.Store;
 
@@ -25,7 +26,7 @@ namespace Foundatio.Jobs.Store;
 /// </code>
 /// </example>
 [Experimental(ProviderApi.DiagnosticId, UrlFormat = ProviderApi.UrlFormat)]
-public abstract class JobStoreDecorator : IJobStore
+public abstract class JobStoreDecorator : IJobStore, ITransactionalScopeParticipant
 {
     /// <param name="inner">The store every call goes to unless overridden.</param>
     protected JobStoreDecorator(IJobStore inner)
@@ -36,6 +37,9 @@ public abstract class JobStoreDecorator : IJobStore
 
     /// <summary>The store every call goes to unless overridden.</summary>
     protected IJobStore Inner { get; }
+
+    /// <summary>Whether <see cref="Inner"/> writes in <paramref name="scope"/>'s transaction.</summary>
+    public virtual bool CanJoin(TransactionalScope scope) => Inner is ITransactionalScopeParticipant participant && participant.CanJoin(scope);
 
     /// <inheritdoc />
     public virtual Task<string?> CreateAsync(JobInfo job, TimeSpan? availableAfter, CancellationToken cancellationToken = default) => Inner.CreateAsync(job, availableAfter, cancellationToken);

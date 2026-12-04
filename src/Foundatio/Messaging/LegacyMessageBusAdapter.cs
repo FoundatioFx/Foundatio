@@ -20,7 +20,8 @@ namespace Foundatio.Messaging;
 /// </summary>
 /// <remarks>
 /// Semantics match the original buses: every running instance receives every message once, subscribers also receive
-/// derived types, delivery is best effort, and handler exceptions are logged rather than retried. Messages are
+/// derived types, delivery is best effort, handler exceptions are logged rather than retried, and a publish never joins
+/// an open <see cref="TransactionalScope"/>. Messages are
 /// received by a <see cref="MessageProcessor"/> in batches of up to <see cref="MaxBatchSize"/>, so a failed receiver
 /// is replaced and leases are renewed while subscribers run. They are handled one at a time in arrival order, each
 /// completed while the next is handled, and a slow subscriber does not hold up the other subscribers of a message.
@@ -113,6 +114,9 @@ internal sealed class LegacyMessageBusAdapter : IMessageBus
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
 
+        // Like the original buses, a publish is never part of the app's transaction: HybridCacheClient's invalidations
+        // and CacheLockProvider's releases must go out whatever the transaction does.
+        using var suppressed = TransactionalScope.Suppress();
         var now = _timeProvider.GetUtcNow();
         var headers = new Dictionary<string, string>(options?.Properties ?? new Dictionary<string, string>())
         {

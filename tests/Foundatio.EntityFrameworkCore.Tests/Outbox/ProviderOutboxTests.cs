@@ -84,15 +84,24 @@ public class SqliteOutboxTests(ITestOutputHelper output) : EntityFrameworkOutbox
     public override Task SaveInTransactionScope_SendsOnlyWhenItCompletes() => Task.CompletedTask;
 }
 
+/// <summary>The suites' databases; a database in the configured connection string prefixes their names, so runs on one server can be kept apart.</summary>
 internal static class TestDatabases
 {
     /// <summary>The connection string of <paramref name="database"/>, prefixed with the configured database's name, if any, so separate runs can share a server.</summary>
     public static string SqlServer(string database)
     {
         var builder = new SqlConnectionStringBuilder(Configuration.GetConnectionString("SqlServerConnectionString"));
-        builder.InitialCatalog = String.IsNullOrEmpty(builder.InitialCatalog) ? database : builder.InitialCatalog + "_" + database;
+        builder.InitialCatalog = Name(builder.InitialCatalog, database);
         return builder.ConnectionString;
     }
 
-    public static string PostgreSql(string database) => new NpgsqlConnectionStringBuilder(Configuration.GetConnectionString("PostgreSqlConnectionString")) { Database = database }.ConnectionString;
+    /// <summary>The connection string of <paramref name="database"/>, prefixed with the configured database's name, if any.</summary>
+    public static string PostgreSql(string database)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(Configuration.GetConnectionString("PostgreSqlConnectionString"));
+        builder.Database = Name(builder.Database, database);
+        return builder.ConnectionString;
+    }
+
+    private static string Name(string? prefix, string database) => String.IsNullOrEmpty(prefix) ? database : prefix + "_" + database;
 }

@@ -68,6 +68,44 @@ public class FoundatioTestHarnessTests : TestWithLoggingBase
         Assert.Equal("order-1", invoice.CorrelationId);
     }
 
+    /// <summary>
+    /// As in production, sends and enqueues in a transaction happen only if it commits: the harness's in-memory transport
+    /// and job store hold them until then and drop them on a rollback.
+    /// </summary>
+    [Fact]
+    public async Task SendAndEnqueue_InATransactionalScope_HappenOnlyIfItCommits()
+    {
+        var host = await StartAppAsync();
+        var harness = host.Services.GetRequiredService<FoundatioTestHarness>();
+        var messages = host.Services.GetRequiredService<IMessageClient>();
+        var jobs = host.Services.GetRequiredService<IJobClient>();
+
+        using (var transaction = new CommittingScope())
+        {
+            await messages.SendAsync(new SendReceipt(1, "a@b.com"), cancellationToken: TestCancellationToken);
+            await jobs.EnqueueAsync(new GenerateInvoice(1), cancellationToken: TestCancellationToken);
+            await transaction.CommitAsync();
+        }
+
+        using (new CommittingScope())
+        {
+            await messages.SendAsync(new SendReceipt(2, "c@d.com"), cancellationToken: TestCancellationToken);
+            await jobs.EnqueueAsync(new GenerateInvoice(2), cancellationToken: TestCancellationToken);
+        }
+
+        await harness.WaitForIdleAsync(cancellationToken: TestCancellationToken);
+
+        Assert.Equal(new SendReceipt(1, "a@b.com"), Assert.Single(harness.Sent<SendReceipt>()));
+        Assert.Equal(["a@b.com: Receipt for order 1"], host.Services.GetRequiredService<EmailSender>().Sent);
+        Assert.Equal(new GenerateInvoice(1), Assert.Single(harness.JobRuns).Arguments);
+    }
+
+    /// <summary>A transaction that reports when it commits, as <c>SqlServerTransactionScope.Begin</c>'s does; disposed uncommitted, it rolls back.</summary>
+    private sealed class CommittingScope() : TransactionalScope(reportsOutcome: true)
+    {
+        public Task CommitAsync() => OnCommittedAsync();
+    }
+
     [Fact]
     public async Task WaitForHandledAsync_WaitsForTheHandlerAndReturnsTheDelivery()
     {

@@ -6,6 +6,8 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Foundatio.Jobs;
+using Foundatio.Jobs.Store;
 using Foundatio.Messaging;
 using Foundatio.Messaging.Outbox;
 using Foundatio.Messaging.Transport;
@@ -19,9 +21,9 @@ using Xunit;
 namespace Foundatio.Tests.Messaging;
 
 /// <summary>
-/// The conformance suite every transactional outbox must pass: an <see cref="IOutboxStore"/> with the staging that
-/// stores messages in the application's unit of work. Derive from it and implement <see cref="AddOutbox"/>,
-/// <see cref="BeginAsync"/> and <see cref="ResetAsync"/>.
+/// The conformance suite every transactional outbox must pass: an <see cref="IOutboxStore"/> with the
+/// <see cref="TransactionalScope"/> that stores messages and job enqueues in the application's unit of work. Derive from
+/// it and implement <see cref="AddOutbox"/>, <see cref="BeginAsync"/> and <see cref="ResetAsync"/>.
 /// </summary>
 /// <remarks>
 /// Each test starts one or more hosts on a shared in-memory transport that records what the dispatcher sends, against
@@ -58,7 +60,8 @@ public abstract class OutboxTestsBase : TestWithLoggingBase
 
     /// <summary>
     /// Begins a unit of work of the host <paramref name="services"/> belong to, in a database transaction when
-    /// <paramref name="transaction"/> is true; its <see cref="OutboxUnitOfWork.Messages"/> stage in it.
+    /// <paramref name="transaction"/> is true; what is sent and enqueued in its <see cref="OutboxUnitOfWork.BeginScope"/>
+    /// is staged in it.
     /// </summary>
     protected abstract Task<OutboxUnitOfWork> BeginAsync(IServiceProvider services, bool transaction);
 
@@ -229,8 +232,7 @@ public abstract class OutboxTestsBase : TestWithLoggingBase
         Assert.Empty(first.Select(m => m.Id).Intersect(rest.Select(m => m.Id)));
 
         var message = first[0];
-        Assert.Equal(MessageDestinationKind.Queue, message.Destination.Kind);
-        Assert.Equal(host.Route<OutboxCommand>().Queue, message.Destination.Name);
+        Assert.Equal(MessageDestination.Queue(host.Route<OutboxCommand>().Queue).ToString(), message.Destination);
         Assert.Equal(host.Route<OutboxCommand>().Name, message.MessageType);
         Assert.Equal(host.Route<OutboxCommand>().Name, message.Headers[KnownHeaders.MessageType]);
         Assert.InRange(host.Deserialize<OutboxCommand>(message.Body).Value, 1, 5);
@@ -392,6 +394,69 @@ public abstract class OutboxTestsBase : TestWithLoggingBase
         Assert.Equal(300, sent.Count);
     }
 
+    /// <summary>A job enqueued in the scope is created once the transaction commits, with what it was enqueued with.</summary>
+    [Fact]
+    public virtual async Task SaveWithAJob_CreatesTheJobAfterTheCommit()
+    {
+        await using var host = await StartHostAsync();
+        var runAt = DateTimeOffset.UtcNow.AddHours(1);
+        JobHandle immediate, scheduled;
+
+        await using (var work = await BeginAsync(host.Services, transaction: true))
+        {
+            immediate = await work.EnqueueAsync(new OutboxJob { Value = 1 }, new EnqueueOptions
+            {
+                JobId = "job-1",
+                CorrelationId = "correlation-1",
+                ConcurrencyKey = "key-1",
+                Headers = new Dictionary<string, string> { ["tenant"] = "acme" }
+            });
+            scheduled = await work.EnqueueAsync(new OutboxJob { Value = 2 }, new EnqueueOptions { RunAt = runAt });
+            Assert.Equal("job-1", immediate.Id);
+
+            await work.SaveAsync();
+            Assert.Null(await host.JobStore.GetAsync("job-1", TestCancellationToken));
+            await work.CommitAsync();
+        }
+
+        await WaitForEmptyAsync(host);
+        var job = await host.JobStore.GetAsync(immediate.Id, TestCancellationToken);
+        Assert.NotNull(job);
+        Assert.Equal(JobNames.Of<OutboxJob>(), job.Name);
+        Assert.Equal(JobState.Queued, job.State);
+        Assert.Equal("correlation-1", job.CorrelationId);
+        Assert.Equal("key-1", job.ConcurrencyKey);
+        Assert.Equal("acme", job.Headers["tenant"]);
+        Assert.Equal(1, host.Deserialize<OutboxJob>(job.Payload).Value);
+        Assert.True(job.AvailableAt <= DateTimeOffset.UtcNow.AddSeconds(5));
+
+        var later = await host.JobStore.GetAsync(scheduled.Id, TestCancellationToken);
+        Assert.NotNull(later);
+        Assert.True(Math.Abs((later.AvailableAt - runAt).TotalMilliseconds) < 5, $"AvailableAt {later.AvailableAt:O} is not {runAt:O}");
+        Assert.Equal(later.AvailableAt, later.ScheduledFor);
+        Assert.Equal(2, await host.JobStore.CountAsync(cancellationToken: TestCancellationToken));
+    }
+
+    /// <summary>A job enqueued in a transaction that rolls back is never created.</summary>
+    [Fact]
+    public virtual async Task RollbackWithAJob_CreatesNothing()
+    {
+        await using var host = await StartHostAsync();
+        await using (var work = await BeginAsync(host.Services, transaction: true))
+        {
+            await work.EnqueueAsync(new OutboxJob { Value = 1 });
+            await work.Messages.SendAsync(new OutboxCommand { Value = 1 }, cancellationToken: TestCancellationToken);
+            await work.SaveAsync();
+            await work.RollbackAsync();
+        }
+
+        await StageAsync(host, 1);
+        await host.Transport.WaitForSendsAsync(1, Timeout, TestCancellationToken);
+        await WaitForEmptyAsync(host);
+        Assert.Equal(0, await host.JobStore.CountAsync(cancellationToken: TestCancellationToken));
+        Assert.Single(host.Transport.Sends);
+    }
+
     /// <summary>A message whose time to live ended before it was dispatched is dropped instead of sent.</summary>
     [Fact]
     public virtual async Task Dispatch_AfterTheTimeToLive_DropsTheMessage()
@@ -425,6 +490,8 @@ public abstract class OutboxTestsBase : TestWithLoggingBase
         var services = new ServiceCollection();
         services.AddSingleton<ILoggerFactory>(Log);
         services.AddSingleton(typeof(ILogger<>), typeof(Logger<>));
+        var jobStore = new InMemoryJobStore();
+        services.AddFoundatioJobs(j => j.UseStore(jobStore));
         services.AddFoundatioMessaging(m =>
         {
             m.UseTransport(transport).UseServiceName("outbox-tests").Configure(o => o.ShutdownTimeout = TimeSpan.FromSeconds(5));
@@ -439,11 +506,11 @@ public abstract class OutboxTestsBase : TestWithLoggingBase
         if (reset)
             await ResetAsync(provider);
 
-        var hostedServices = provider.GetServices<IHostedService>().Where(s => dispatch || s is not OutboxDispatcher).ToList();
+        var hostedServices = provider.GetServices<IHostedService>().Where(s => (dispatch || s is not OutboxDispatcher) && s is not JobsHostedService).ToList();
         foreach (var hostedService in hostedServices)
             await hostedService.StartAsync(TestCancellationToken);
 
-        return new OutboxTestHost(provider, hostedServices, transport);
+        return new OutboxTestHost(provider, hostedServices, transport, jobStore);
     }
 
     /// <summary>Stages <paramref name="count"/> commands, <paramref name="perSave"/> per save, and returns their ids.</summary>
@@ -499,12 +566,31 @@ public abstract class OutboxTestsBase : TestWithLoggingBase
     }
 }
 
-/// <summary>A unit of work of the application under test: its database work and the outbox client that stages in it.</summary>
+/// <summary>A unit of work of the application under test: its database work and the outbox scope that stages in it.</summary>
 [Experimental(ProviderApi.DiagnosticId, UrlFormat = ProviderApi.UrlFormat)]
 public abstract class OutboxUnitOfWork : IAsyncDisposable
 {
-    /// <summary>The outbox client of this unit of work.</summary>
-    public abstract IMessageClient Messages { get; }
+    private readonly IServiceProvider _services;
+
+    /// <param name="services">The services of the host the unit of work belongs to.</param>
+    protected OutboxUnitOfWork(IServiceProvider services)
+    {
+        _services = services;
+        Messages = new ScopedMessageClient(services.GetRequiredService<IMessageClient>(), this);
+    }
+
+    /// <summary>Opens the outbox's <see cref="TransactionalScope"/> on this unit of work, as the application does.</summary>
+    public abstract TransactionalScope BeginScope();
+
+    /// <summary>The host's <see cref="IMessageClient"/>, each call made inside <see cref="BeginScope"/>.</summary>
+    public IMessageClient Messages { get; }
+
+    /// <summary>Enqueues a job with the host's <see cref="IJobClient"/> inside <see cref="BeginScope"/>.</summary>
+    public async Task<JobHandle> EnqueueAsync<TArgs>(TArgs arguments, EnqueueOptions? options = null) where TArgs : class
+    {
+        using (BeginScope())
+            return await _services.GetRequiredService<IJobClient>().EnqueueAsync(arguments, options);
+    }
 
     /// <summary>Stores what was staged, committing it unless the unit of work has a transaction.</summary>
     public abstract Task SaveAsync();
@@ -517,6 +603,33 @@ public abstract class OutboxUnitOfWork : IAsyncDisposable
 
     /// <inheritdoc />
     public abstract ValueTask DisposeAsync();
+
+    private sealed class ScopedMessageClient(IMessageClient inner, OutboxUnitOfWork work) : MessageClientDecorator(inner)
+    {
+        public override async Task<string> SendAsync<T>(T message, SendOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            using (work.BeginScope())
+                return await base.SendAsync(message, options, cancellationToken);
+        }
+
+        public override async Task<IReadOnlyList<string>> SendBatchAsync<T>(IEnumerable<T> messages, Func<T, MessageKeys>? keys, SendOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            using (work.BeginScope())
+                return await base.SendBatchAsync(messages, keys, options, cancellationToken);
+        }
+
+        public override async Task<string> PublishAsync<T>(T message, PublishOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            using (work.BeginScope())
+                return await base.PublishAsync(message, options, cancellationToken);
+        }
+
+        public override async Task<IReadOnlyList<string>> PublishBatchAsync<T>(IEnumerable<T> messages, Func<T, MessageKeys>? keys, PublishOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            using (work.BeginScope())
+                return await base.PublishBatchAsync(messages, keys, options, cancellationToken);
+        }
+    }
 }
 
 /// <summary>A host started by <see cref="OutboxTestsBase"/>.</summary>
@@ -526,11 +639,12 @@ public sealed class OutboxTestHost : IAsyncDisposable
     private readonly ServiceProvider _services;
     private readonly IReadOnlyList<IHostedService> _hostedServices;
 
-    internal OutboxTestHost(ServiceProvider services, IReadOnlyList<IHostedService> hostedServices, RecordingTransport transport)
+    internal OutboxTestHost(ServiceProvider services, IReadOnlyList<IHostedService> hostedServices, RecordingTransport transport, InMemoryJobStore jobStore)
     {
         _services = services;
         _hostedServices = hostedServices;
         Transport = transport;
+        JobStore = jobStore;
     }
 
     /// <summary>The host's service provider.</summary>
@@ -542,6 +656,9 @@ public sealed class OutboxTestHost : IAsyncDisposable
     /// <summary>The outbox store under test.</summary>
     public IOutboxStore Store => Dispatcher.Store;
 
+    /// <summary>The job store the dispatcher creates staged jobs in. The host runs no jobs.</summary>
+    public IJobStore JobStore { get; }
+
     internal OutboxDispatcher Dispatcher => _services.GetRequiredService<OutboxDispatcher>();
 
     /// <summary>Claims one batch and sends it as the host's dispatcher does, for a host started without dispatching; returns how many messages it claimed.</summary>
@@ -549,7 +666,7 @@ public sealed class OutboxTestHost : IAsyncDisposable
 
     /// <summary>A dispatcher of this host's outbox that settles through <paramref name="store"/>.</summary>
     internal OutboxDispatcher CreateDispatcher(IOutboxStore store)
-        => new(store, _services.GetRequiredService<MessagingRuntime>(), _services.GetRequiredService<IOptions<OutboxOptions>>().Value, null);
+        => new(store, _services.GetRequiredService<MessagingRuntime>(), _services.GetRequiredService<IOptions<OutboxOptions>>().Value, null, _services);
 
     /// <summary>The route of message type <typeparamref name="T"/>.</summary>
     internal MessageRoute Route<T>() => _services.GetRequiredService<MessagingRuntime>().Types.GetRoute(typeof(T));
@@ -685,6 +802,13 @@ public sealed class RecordingTransport : IMessageTransport
 public sealed record OutboxCommand
 {
     /// <summary>Tells messages apart.</summary>
+    public int Value { get; init; }
+}
+
+/// <summary>The arguments of a job the outbox suite enqueues.</summary>
+public sealed record OutboxJob
+{
+    /// <summary>Tells jobs apart.</summary>
     public int Value { get; init; }
 }
 

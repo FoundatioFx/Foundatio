@@ -43,21 +43,17 @@ public static class Program
         }
 
         int orderId = Random.Shared.Next();
-        await using (var transaction = (SqlTransaction)await connection.BeginTransactionAsync())
+        await using (var transaction = SqlServerTransactionScope.Begin(connection))
         {
             await using var insert = connection.CreateCommand();
-            insert.Transaction = transaction;
+            insert.Transaction = transaction.Transaction;
             insert.CommandText = "INSERT INTO dbo.orders (id, placed_at) VALUES (@id, SYSUTCDATETIME())";
             insert.Parameters.AddWithValue("@id", orderId);
             await insert.ExecuteNonQueryAsync();
 
             // The event and the job are stored with the order, and exist only if it commits.
-            using (new SqlServerTransactionScope(transaction))
-            {
-                await messages.PublishAsync(new OrderPlaced(orderId));
-                await jobs.EnqueueAsync(new GenerateInvoice(orderId));
-            }
-
+            await messages.PublishAsync(new OrderPlaced(orderId));
+            await jobs.EnqueueAsync(new GenerateInvoice(orderId));
             await transaction.CommitAsync();
         }
 

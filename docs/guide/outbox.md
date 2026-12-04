@@ -1,6 +1,6 @@
 # Transactional Outbox
 
-A state change and the message announcing it must commit together. Sent straight to the broker, a message is lost when the process crashes after the database commits, or sent for a change that then rolls back. The outbox stores each message in your database transaction, with the change that caused it, and sends it once the transaction commits.
+A state change and the message announcing it must commit together. Sent straight to the broker, a message is lost when the process crashes after the database commits, or sent for a change that then rolls back. The outbox stores each message, and each job you enqueue, in your database transaction, with the change that caused it, and sends it, or creates the job, once the transaction commits. It works with every transport and job store.
 
 Foundatio.EntityFrameworkCore provides the outbox for Entity Framework Core 9 and later on SQL Server (including Azure SQL), PostgreSQL (Npgsql) and SQLite.
 
@@ -37,32 +37,35 @@ builder.Services.AddFoundatioMessaging(m => m
 
 ## Sending through the outbox
 
-Inject `IMessageOutbox` and send through `For(db)` instead of `IMessageClient`:
+Open the outbox's scope on your context with `outbox.Begin(db)`, then send, publish and enqueue with the usual `IMessageClient` and `IJobClient`:
 
 ```csharp
-using Foundatio.Messaging;              // IMessageOutbox, IMessageHandler<T>; AddFoundatioOutbox() is in Microsoft.EntityFrameworkCore
+using Foundatio.Jobs;                   // IJobClient
+using Foundatio.Messaging;              // IOutbox, IMessageClient, IMessageHandler<T>; AddFoundatioOutbox() is in Microsoft.EntityFrameworkCore
 
-public sealed class SubmitOrderHandler(AppDbContext db, IMessageOutbox outbox) : IMessageHandler<SubmitOrder>
+public sealed class SubmitOrderHandler(AppDbContext db, IOutbox outbox, IMessageClient messages, IJobClient jobs) : IMessageHandler<SubmitOrder>
 {
     public async Task HandleAsync(SubmitOrder command, IMessageContext context, CancellationToken ct)
     {
+        using var scope = outbox.Begin(db);
         var order = await db.Orders.FindAsync([command.OrderId], ct);
         order!.Status = OrderStatus.Submitted;
 
-        var messages = outbox.For(db);
         await messages.PublishAsync(new OrderSubmitted(order.Id), cancellationToken: ct);
         await messages.SendAsync(new ChargeCard(order.Id), cancellationToken: ct);
+        await jobs.EnqueueAsync(new SendReceipt(order.Id), cancellationToken: ct);
 
-        await db.SaveChangesAsync(ct);                      // the change and both messages commit together
+        await db.SaveChangesAsync(ct);                      // the change, both messages and the job commit together
     }
 }
 ```
 
-- `For(db)` returns an `IMessageClient`. Sends, publishes and batches work as on the usual client.
-- The message is validated, routed and serialized when you send it, so mistakes (an unknown type, `Delay` with `DeliverAt`, a reserved header) throw at the call. It keeps the correlation id and trace context of that moment, and your [outgoing middleware](./messaging#outgoing-middleware) and `DecorateClient` decorators run then too, so headers they stamp, such as a tenant id, are kept. Resolve `IMessageOutbox` where you use it (inject it), so outgoing middleware runs in that request's or handler's scope. A `Delay` becomes an absolute delivery time and a time to live an absolute expiry.
-- The message is added to the context's change tracker. `SaveChanges` stores it with your changes; if you never save, nothing is sent.
-- In a transaction (`db.Database.BeginTransactionAsync()` or a `TransactionScope`), messages are sent only once it commits. A rollback sends nothing.
-- The returned id is the message id the message is delivered with.
+- `Begin(db)` returns a `TransactionalScope`, Foundatio's one idiom for [transactional writes](./messaging#sending-in-a-transaction) (`SqlServerTransactionScope` is the other kind). It flows into the code you await, like `TransactionScope`, so open it in the method that sends, not in a helper it awaits. Everything sent, published or enqueued in it is staged, whichever transport or job store it goes to.
+- The message is validated, routed and serialized when you send it, so mistakes (an unknown type, `Delay` with `DeliverAt`, a reserved header) throw at the call. It keeps the correlation id and trace context of that moment, and your [outgoing middleware](./messaging#outgoing-middleware) and `DecorateClient` decorators run then too, so headers they stamp, such as a tenant id, are kept. Outgoing middleware runs in the scope the `IMessageClient` or `IJobClient` was resolved from, so inject them where you use them. A `Delay` becomes an absolute delivery time and a time to live an absolute expiry.
+- The message or job is added to the context's change tracker. `SaveChanges` stores it with your changes; if you never save, nothing is sent.
+- In a transaction (`db.Database.BeginTransactionAsync()` or a `TransactionScope`), messages are sent and jobs created only once it commits. A rollback sends and creates nothing.
+- The returned ids are the ones the message is delivered and the job created with. A staged job's handle finds nothing until the dispatcher creates the job; if a job with the same `DeduplicationKey` is waiting then, that one stays and the staged one is dropped.
+- The legacy `IMessageBus` doesn't take part: its publishes, such as `HybridCacheClient`'s invalidations, go out at once. `TransactionalScope.Suppress()` does the same for a send that must happen whatever the transaction does.
 
 ### Creating an entity and announcing it
 
@@ -75,8 +78,11 @@ var order = new Order { CustomerId = command.CustomerId };
 db.Orders.Add(order);
 await db.SaveChangesAsync(ct);                          // assigns order.Id, inside the transaction
 
-await outbox.For(db).PublishAsync(new OrderCreated(order.Id), cancellationToken: ct);
-await db.SaveChangesAsync(ct);                          // stores the message
+using (outbox.Begin(db))
+{
+    await messages.PublishAsync(new OrderCreated(order.Id), cancellationToken: ct);
+    await db.SaveChangesAsync(ct);                      // stores the message
+}
 
 await transaction.CommitAsync(ct);                      // the order and the message commit together
 ```
@@ -85,7 +91,7 @@ Or generate the key yourself (a `Guid`, or a sequence you read first), so one `S
 
 ## Dispatch
 
-Every process that calls `UseOutbox` runs a dispatcher. A commit in that process wakes it at once; it also polls every second for messages that other processes committed, or that a crashed process left behind. Each poll is one indexed query.
+Every process that calls `UseOutbox` runs a dispatcher. It sends messages on the transport their kind uses (see `ForTopics`) and creates jobs in the job store; a process without `AddFoundatioJobs` leaves staged jobs to one that has it. A commit in that process wakes it at once; it also polls every second for messages that other processes committed, or that a crashed process left behind. Each poll is one indexed query.
 
 - Messages are claimed with row locks that skip rows another dispatcher holds (`UPDLOCK, READPAST` on SQL Server, `FOR UPDATE SKIP LOCKED` on PostgreSQL), so several processes share the work without sending a message twice. Claims are leases timed on the database's clock, so clock skew between processes doesn't matter. The SQL Server claim works with `READ_COMMITTED_SNAPSHOT` on, as Azure SQL has by default.
 - A message is always sent with the id it was staged with. A process that crashes after sending, before it removes the row, leaves its claim to expire (30 seconds), and the message is sent again with the same id. Handlers already tolerate duplicates, since delivery is at least once; on a transport that deduplicates (SQS FIFO, Service Bus with duplicate detection), the outbox sets each message's `DeduplicationId` to its id unless you set one, so the copy is dropped.
@@ -131,14 +137,17 @@ services.AddDbContext<AppDbContext>(o => o.UseSqlite($"Data Source={path}"));
 services.AddFoundatioMessaging(m => m.UseOutbox<AppDbContext>().AddConsumer<ChargeCardHandler>());
 services.AddFoundatioTestHarness();
 
-await outbox.For(db).SendAsync(new ChargeCard(1));
-await db.SaveChangesAsync();
+using (outbox.Begin(db))
+{
+    await messages.SendAsync(new ChargeCard(1));
+    await db.SaveChangesAsync();
+}
 await harness.WaitForIdleAsync();                       // sent by the outbox and handled
 ```
 
 ## Limits
 
-- One outbox per app, in one DbContext's database. A context of another type works with `For` if its model maps the same table.
+- One outbox per app, in one DbContext's database. A context of another type works with `Begin` if its model maps the same table.
 - A commit the outbox doesn't see, such as of a transaction you began on the `DbConnection` yourself, is sent at the next poll instead of at once.
 - No inbox: incoming messages are not deduplicated by id. Make handlers idempotent.
-- Another ORM or a hand-written data layer can have an outbox too: implement `IOutboxStore` and stage through `IOutboxStaging` (see [Building a Transport or Job Store](./implementing-providers)), and prove it with `OutboxTestsBase` from Foundatio.TestHarness.
+- Another ORM or a hand-written data layer can have an outbox too: implement `IOutboxStore` and a `TransactionalScope` whose `Writer` stages in your unit of work (see [Building a Transport or Job Store](./implementing-providers)), and prove it with `OutboxTestsBase` from Foundatio.TestHarness.

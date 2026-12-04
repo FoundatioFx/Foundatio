@@ -13,9 +13,9 @@ namespace Foundatio.Messaging.Outbox;
 /// <remarks>
 /// <para>
 /// Storing is the implementation's own business, since it has to happen in the application's transaction: an
-/// implementation gives the application an <see cref="IMessageClient"/> from <see cref="IOutboxStaging.CreateClient"/>
-/// with an <see cref="IOutboxWriter"/> that adds each <see cref="StagedMessage"/> to that transaction. Only committed
-/// messages may be claimed.
+/// implementation gives the application a <see cref="TransactionalScope"/> whose <see cref="TransactionalScope.Writer"/>
+/// adds each <see cref="StagedMessage"/> (a message, or a job enqueue) to that transaction. Only committed messages may
+/// be claimed.
 /// </para>
 /// <para>
 /// Times that decide what is due (leases and retry delays) are relative, so the store can judge them on one clock

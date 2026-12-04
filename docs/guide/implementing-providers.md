@@ -153,19 +153,28 @@ A SQL store does these with columns and partial unique indexes. For the concurre
 
 Use the database's clock for "now" so workers with skewed clocks agree. Throw database and connection errors as `JobStoreException` (in `Foundatio.Jobs`), with the client's exception as its inner exception, so apps calling `IJobClient` catch one type on every store, as transports throw `MessageBusException`; keep `ArgumentException` for invalid arguments and let `OperationCanceledException` through. Prove it with `JobStoreTestsBase`, exactly like the transport suite.
 
-To wrap a store (logging, metrics, fault injection in tests), derive from `JobStoreDecorator` and override only the calls you change; it forwards every member.
+A store whose creates can be written in the app's own transaction, as SQL Server's are in a `SqlServerTransactionScope`, implements `ITransactionalScopeParticipant` (see [Transactional writes](#transactional-writes)).
+
+To wrap a store (logging, metrics, fault injection in tests), derive from `JobStoreDecorator` and override only the calls you change; it forwards every member, including `ITransactionalScopeParticipant.CanJoin`.
 
 ## Outbox store
 
-A [transactional outbox](./outbox) for another ORM or data layer implements `IOutboxStore` and stages messages through `IOutboxStaging`, in `Foundatio.Messaging.Outbox`. Foundatio runs the dispatcher; Foundatio.EntityFrameworkCore is the example. [View source](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.EntityFrameworkCore/Outbox)
+A [transactional outbox](./outbox) for another ORM or data layer implements `IOutboxStore` and a `TransactionalScope` that stages messages and job enqueues, in `Foundatio.Messaging.Outbox`. Foundatio runs the dispatcher; Foundatio.EntityFrameworkCore is the example. [View source](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.EntityFrameworkCore/Outbox)
 
-- **Staging.** Register with `m.UseOutbox(sp => store)`, then give the app a client per unit of work with `IOutboxStaging.CreateClient(writer)`. Your `IOutboxWriter.WriteAsync` receives each send's `StagedMessage`s, already validated, routed and serialized with their headers, and must add them to the app's transaction (a change tracker, or an `INSERT` on its open transaction). Call `IOutboxStaging.NotifyCommitted()` after a commit that stored some, so this process sends them at once; the dispatcher polls for the rest.
+- **Staging.** Register with `m.UseOutbox(sp => store)`, then give the app a scope per unit of work: a class deriving from `TransactionalScope` whose `Writer` returns your `IOutboxWriter`. Inside it, the app's sends, publishes and job enqueues reach `IOutboxWriter.WriteAsync` as `StagedMessage`s, already validated, routed and serialized with their headers, which it must add to the app's transaction (a change tracker, or an `INSERT` on its open transaction). Call `IOutboxStaging.NotifyCommitted()` after a commit that stored some, so this process sends them at once; the dispatcher polls for the rest.
 - `ClaimAsync(maxCount, lease)`: atomically take committed, due messages (never claimed, lease ended, or retry delay over; never parked), oldest first, hide them for `lease` and increment `Attempts`. Skip rows other claims hold instead of waiting on them (`FOR UPDATE SKIP LOCKED`, `UPDLOCK, READPAST`), and judge "due" on the database's clock.
 - `CompleteAsync(ids)` deletes sent messages; `RetryAsync(id, delay, error)` makes one due again after `delay`; `ParkAsync(id, error)` keeps one that can never be sent out of every claim. Ignore ids that are gone: a dispatcher whose lease ended may settle a message another one already sent.
 - `GetStatsAsync`: pending and parked counts and the oldest pending `CreatedAt`; metrics, health and the test harness call it every few seconds.
-- Persist every field of `StagedMessage`, including all `Headers` exactly as given, and read `Destination` back as the same queue or topic.
+- Persist every field of `StagedMessage`, including all `Headers` exactly as given, and return each unchanged; `Destination` is `queue:`, `topic:` or `job:` and a name, and only the dispatcher reads it.
 
 Prove it with `OutboxTestsBase`: implement `AddOutbox`, `BeginAsync` (a unit of work, with or without a transaction) and `ResetAsync`. Its tests cover commit and rollback, claims and leases, concurrent claims, retries, parking, a crash between send and completion, and several dispatchers sharing the database.
+
+## Transactional writes
+
+A `TransactionalScope` makes the app's database transaction ambient: `IMessageClient` and `IJobClient` consult `TransactionalScope.Current` before every send, publish and enqueue. A scope with a `Writer` stages them (the outbox above). Otherwise the write goes to the transport or job store only if it implements `ITransactionalScopeParticipant` and `CanJoin(scope)` returns true, and it then writes through the scope's transaction itself (read `TransactionalScope.Current` in `SendAsync` or `CreateAsync`); anything else throws `InvalidOperationException`, so a write never escapes the transaction. Foundatio.SqlServer is the example: `SqlServerTransactionScope` carries the connection and transaction, and its transport and job store join it.
+
+- Pass `reportsOutcome: true` to the base constructor when the scope knows when its transaction ends, and call `OnCommittedAsync()` after the commit and `OnRolledBack()` after a rollback. Work registered with `TryAfterCommit` (waking this process's receivers and workers, and the in-memory transport's and job store's held writes) then runs once the transaction commits.
+- Constructors and `Dispose` must run in the app's method, not in an awaited helper: the scope is an `AsyncLocal`, and a value set inside an awaited method is gone when it returns.
 
 ## Registration helpers
 
@@ -189,7 +198,7 @@ In the factory:
 
 ## Experimental API {#experimental-api}
 
-The contracts on this page are marked `[Experimental("FOUNDATIO0001")]`: `IMessageTransport`, `IMessageReceiver`, `IJobStore`, `IOutboxStore`, `IOutboxStaging` and `IOutboxWriter`, the types only they use (`StagedMessage`, `IncomingMessage`, `OutgoingMessage`, `MessageDestination`, `ReceiverOptions`, `MessageSize`, the lease and receiver exceptions, `JobInfo`, `JobClaimRequest`, `JobCompletion`, `JobLeaseStatus` and `JobStoreDecorator`) and the conformance suites. They have been tried against Azure Service Bus only on its emulator, so they may change in a minor release, and a provider may need updating when you upgrade Foundatio. The app-facing API (`IMessageClient`, `IJobClient`, handlers, jobs, the builders and `Use*` helpers, `IMessageAdmin` with `MessageSourceStats`, `IWorkMonitor`, `FoundatioTestHarness`) is not affected and never reports the diagnostic.
+The contracts on this page are marked `[Experimental("FOUNDATIO0001")]`: `IMessageTransport`, `IMessageReceiver`, `IJobStore`, `IOutboxStore`, `IOutboxStaging`, `IOutboxWriter` and `ITransactionalScopeParticipant`, `TransactionalScope`'s members for providers (its constructor, `Writer`, `TryAfterCommit`, `OnCommittedAsync`, `OnRolledBack`), the types only they use (`StagedMessage`, `IncomingMessage`, `OutgoingMessage`, `MessageDestination`, `ReceiverOptions`, `MessageSize`, the lease and receiver exceptions, `JobInfo`, `JobClaimRequest`, `JobCompletion`, `JobLeaseStatus` and `JobStoreDecorator`) and the conformance suites. They have been tried against Azure Service Bus only on its emulator, so they may change in a minor release, and a provider may need updating when you upgrade Foundatio. The app-facing API (`IMessageClient`, `IJobClient`, handlers, jobs, the builders and `Use*` helpers, `IMessageAdmin` with `MessageSourceStats`, `IWorkMonitor`, `FoundatioTestHarness`) is not affected and never reports the diagnostic.
 
 Implement the contracts explicitly (`Task IMessageTransport.SendAsync(...)`), as the in-repo transports and stores do, so your public class shows only its constructors, options and `Capabilities`. A public `SendAsync` or `ClaimAsync` on a class that isn't experimental would let app code call the SPI through `var` without the diagnostic, and make its signature part of your stable API. Tests call the members through the interface.
 

@@ -12,37 +12,28 @@ using Microsoft.EntityFrameworkCore;
 namespace Foundatio.EntityFrameworkCore;
 
 /// <summary>
-/// Stages messages in a context's change tracker, and wakes the dispatcher when a save that stored some commits: at the
+/// Stages messages and job enqueues in a context's change tracker, and wakes the dispatcher when a save that stored some commits: at the
 /// save when there is no transaction, at the commit of an EF Core transaction (<see cref="OutboxInterceptor"/>), or
 /// at the completion of an ambient <see cref="Transaction"/>. A commit it doesn't see, such as of a transaction the app
 /// began on the connection itself, is picked up by the dispatcher's poll.
 /// </summary>
-internal sealed class MessageOutbox : IMessageOutbox
+internal sealed class DbContextOutbox : IOutbox
 {
     private readonly ConditionalWeakTable<DbContext, StagingState> _states = new();
     private readonly IOutboxStaging _staging;
 
-    public MessageOutbox(IOutboxStaging staging)
+    public DbContextOutbox(IOutboxStaging staging)
     {
         _staging = staging;
     }
 
-    public IMessageClient For(DbContext db) => For(db, null);
-
-    /// <summary>A client staging in <paramref name="db"/>, whose outgoing middleware runs in the scope of <paramref name="services"/>.</summary>
-    public IMessageClient For(DbContext db, IServiceProvider? services)
+    public TransactionalScope Begin(DbContext db)
     {
         ArgumentNullException.ThrowIfNull(db);
         if (db.Model.FindEntityType(typeof(OutboxMessage)) is null)
             throw new InvalidOperationException($"{db.GetType().Name} doesn't map the outbox table. Call modelBuilder.AddFoundatioOutbox() in its OnModelCreating, then add a migration.");
 
-        return _staging.CreateClient(new Writer(this, db), services);
-    }
-
-    /// <summary>The outbox as resolved from <paramref name="services"/>, so outgoing middleware runs in that scope.</summary>
-    internal sealed class Scoped(MessageOutbox outbox, IServiceProvider services) : IMessageOutbox
-    {
-        public IMessageClient For(DbContext db) => outbox.For(db, services);
+        return new Scope(new Writer(this, db));
     }
 
     /// <summary>After a save: wakes the dispatcher now, or at the commit of the transaction the save ran in.</summary>
@@ -98,7 +89,7 @@ internal sealed class MessageOutbox : IMessageOutbox
             set.Add(new OutboxMessage
             {
                 Id = message.Id,
-                Destination = message.Destination.ToString(),
+                Destination = message.Destination,
                 MessageType = message.MessageType,
                 Body = message.Body.ToArray(),
                 Headers = JsonSerializer.Serialize(message.Headers),
@@ -113,7 +104,13 @@ internal sealed class MessageOutbox : IMessageOutbox
         _states.GetValue(db, static _ => new StagingState()).HasUnsavedMessages = true;
     }
 
-    private sealed class Writer(MessageOutbox outbox, DbContext db) : IOutboxWriter
+    /// <summary>A scope whose sends, publishes and enqueues are staged in a context.</summary>
+    private sealed class Scope(IOutboxWriter writer) : TransactionalScope
+    {
+        protected override IOutboxWriter Writer => writer;
+    }
+
+    private sealed class Writer(DbContextOutbox outbox, DbContext db) : IOutboxWriter
     {
         public ValueTask WriteAsync(IReadOnlyList<StagedMessage> messages, CancellationToken cancellationToken = default)
         {

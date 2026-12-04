@@ -7,7 +7,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Transactions;
 using Foundatio.Messaging.Outbox;
-using Foundatio.Messaging.Transport;
 using Foundatio.Utility;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -157,7 +156,7 @@ internal sealed class EntityFrameworkOutboxStore<TContext> : IOutboxStore where 
         return new StagedMessage
         {
             Id = reader.GetString(0),
-            Destination = ParseDestination(reader.GetString(1)),
+            Destination = reader.GetString(1),
             MessageType = reader.GetString(2),
             Body = (byte[])reader.GetValue(3),
             Headers = headers.Length > 2 ? JsonSerializer.Deserialize<Dictionary<string, string>>(headers) ?? NoHeaders : NoHeaders,
@@ -167,20 +166,6 @@ internal sealed class EntityFrameworkOutboxStore<TContext> : IOutboxStore where 
             DeduplicationId = reader.IsDBNull(8) ? null : reader.GetString(8),
             CreatedAt = ToUtc(reader.GetDateTime(9)),
             Attempts = Convert.ToInt32(reader.GetValue(10), System.Globalization.CultureInfo.InvariantCulture)
-        };
-    }
-
-    /// <summary>Parses <see cref="MessageDestination.ToString"/> of a queue or topic.</summary>
-    internal static MessageDestination ParseDestination(string value)
-    {
-        int separator = value.IndexOf(':');
-        string kind = separator > 0 ? value[..separator] : String.Empty;
-        string name = value[(separator + 1)..];
-        return kind switch
-        {
-            "queue" => MessageDestination.Queue(name),
-            "topic" => MessageDestination.Topic(name),
-            _ => throw new FormatException($"Outbox destination \"{value}\" is not queue:name or topic:name.")
         };
     }
 

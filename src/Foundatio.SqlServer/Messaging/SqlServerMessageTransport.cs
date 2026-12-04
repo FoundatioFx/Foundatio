@@ -34,7 +34,7 @@ namespace Foundatio.Messaging.Transport;
 /// at once. Queue, topic and subscription names are at most 200 characters, and compare case-sensitively.
 /// </para>
 /// </remarks>
-public sealed class SqlServerMessageTransport : IMessageTransport
+public sealed class SqlServerMessageTransport : IMessageTransport, ITransactionalScopeParticipant
 {
     internal const int MaxNameLength = 200;
     internal const int MaxReceiveBatch = 100;
@@ -294,6 +294,24 @@ public sealed class SqlServerMessageTransport : IMessageTransport
             throw new MessageBusException($"Could not send to {destination}: {ex.Message}", ex);
         }
 
+        // A receiver woken before the app's transaction commits would find nothing and wait for its next poll.
+        if (SqlServerTransactionScope.Current is { } scope && scope.TryAfterCommit(() =>
+            {
+                WakeAfterSend(destination, target);
+                return Task.CompletedTask;
+            }))
+        {
+            return;
+        }
+
+        WakeAfterSend(destination, target);
+    }
+
+    /// <summary>Whether a send made now writes in <paramref name="scope"/>'s transaction: in any <see cref="SqlServerTransactionScope"/>.</summary>
+    bool ITransactionalScopeParticipant.CanJoin(TransactionalScope scope) => scope is SqlServerTransactionScope;
+
+    private void WakeAfterSend(MessageDestination destination, MessageSource? target)
+    {
         if (target is not null)
             Wake(SourceKey(target));
         else

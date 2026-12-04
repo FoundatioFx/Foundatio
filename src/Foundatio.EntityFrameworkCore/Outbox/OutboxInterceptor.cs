@@ -5,8 +5,8 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Foundatio.EntityFrameworkCore;
 
-/// <summary>Tells <see cref="MessageOutbox"/> when a context saved, and when its transaction committed or rolled back.</summary>
-internal sealed class OutboxInterceptor(MessageOutbox outbox) : SaveChangesInterceptor, IDbTransactionInterceptor
+/// <summary>Tells <see cref="DbContextOutbox"/> when a context saved, and when its transaction committed or rolled back.</summary>
+internal sealed class OutboxInterceptor(DbContextOutbox outbox) : SaveChangesInterceptor, IDbTransactionInterceptor
 {
     public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
     {

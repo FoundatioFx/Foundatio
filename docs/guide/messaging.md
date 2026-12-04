@@ -232,17 +232,7 @@ builder.Services.AddFoundatioMessaging(m => m
 - Messages can be 16 MiB with their headers (`MaxMessageSize`, up to 1 GiB), but every message is a row in your database's log; store large payloads elsewhere and send a reference.
 - Names are at most 200 characters and compare case-sensitively.
 
-To send or publish in your own transaction, open a `SqlServerTransactionScope` on it: the messages are stored with your changes when it commits and never exist if it rolls back.
-
-```csharp
-await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
-// ... update your tables on the connection and transaction ...
-using (new SqlServerTransactionScope(transaction))
-    await messages.PublishAsync(new OrderPlaced(orderId));
-await transaction.CommitAsync();
-```
-
-Receivers see the messages once the transaction commits, at their next poll. Only sends and publishes join the transaction; the connection must be to the transport's database. With EF Core, pass `(SqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction()`. The same scope covers jobs enqueued to the SQL Server job store.
+Sends and publishes can be written in your own SQL Server transaction, with no outbox: see [Sending in a transaction](#sending-in-a-transaction).
 
 ## Send or publish?
 
@@ -362,9 +352,38 @@ Stopping the host doesn't cancel handlers at once. As soon as the host begins st
 
 Delivery is at least once: a crash or lost lease delivers a message again, so make handlers idempotent. A message is completed only after its handler returns, so a crash after a side effect and before the completion repeats the side effect too.
 
-A send or publish through `IMessageClient` is not part of your database transaction. To commit messages with your changes, so a crash or rollback can't lose or orphan them, send through the [transactional outbox](./outbox) (Foundatio.EntityFrameworkCore), or use the [SQL Server transport](#using-sql-server) in a `SqlServerTransactionScope`. Otherwise send after the transaction commits, and make handlers tolerate a message whose data was rolled back or not yet visible.
+A send or publish through `IMessageClient` is not part of your database transaction unless you open a [transactional scope](#sending-in-a-transaction). Otherwise send after the transaction commits, and make handlers tolerate a message whose data was rolled back or not yet visible.
 
 When the broker can't be reached to renew a lease (SQS, Redis, Service Bus), Foundatio cancels the handler's `CancellationToken` shortly before the lease ends (a quarter of the lease before, at most 5 seconds) and leaves the message unsettled, as the job worker does with a job's lease, so it doesn't keep running while the broker gives the message to another consumer. Pass the token on to whatever the handler awaits. Kafka and RabbitMQ leases don't expire, so failed renewals there never cancel a handler.
+
+## Sending in a transaction
+
+To commit messages, and jobs, with your changes, so a crash or rollback can't lose or orphan them, open a `TransactionalScope` around the writes and use the usual `IMessageClient` and `IJobClient`. Two providers open one:
+
+```csharp
+// Foundatio.EntityFrameworkCore: staged in the DbContext's outbox table, for every transport and job store
+using (outbox.Begin(db))
+{
+    order.Status = OrderStatus.Placed;
+    await messages.PublishAsync(new OrderPlaced(order.Id));
+    await jobs.EnqueueAsync(new SendReceipt(order.Id));
+    await db.SaveChangesAsync();
+}
+
+// Foundatio.SqlServer: written in your SQL Server transaction by the SQL Server transport and job store
+await using var transaction = SqlServerTransactionScope.Begin(connection);
+await connection.ExecuteAsync("UPDATE orders SET status = 'placed' WHERE id = @id", new { id }, transaction.Transaction);
+await messages.PublishAsync(new OrderPlaced(id));
+await jobs.EnqueueAsync(new SendReceipt(id));
+await transaction.CommitAsync();
+```
+
+- The [outbox](./outbox) works with any transport and job store, and sends after the commit. The SQL Server scope needs no outbox, but only the [SQL Server transport](#using-sql-server) and [job store](./durable-jobs#using-sql-server) can write in it, on the connection's database. `new SqlServerTransactionScope(transaction)` joins a transaction you began and commit yourself, such as EF Core's `(SqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction()`.
+- A write that can't join the transaction throws `InvalidOperationException` instead of happening at once outside it: a publish on [another transport](#topics-on-another-transport) through `ForTopics`, or an enqueue on a Redis job store, inside a `SqlServerTransactionScope`. Send those after the commit, or use the outbox.
+- The scope flows into the code you await, like `TransactionScope`: open it in the method that sends, not in a helper it awaits.
+- [Outgoing middleware](#outgoing-middleware) runs before the scope sees a write, so the headers it stamps, such as a tenant id, are kept on what the scope stages or holds.
+- The [test harness](#testing)'s in-memory transport and job store hold what a scope wrote until it commits, and drop it on a rollback, so a test sees what production does. That needs a scope that knows when it commits: the outbox, or `SqlServerTransactionScope.Begin`; under `new SqlServerTransactionScope(transaction)` they throw.
+- The legacy `IMessageBus` never joins: its publishes, such as `HybridCacheClient`'s invalidations, go out at once. For a send that must go out whatever the transaction does, wrap it in `using (TransactionalScope.Suppress())`.
 
 ## Middleware
 

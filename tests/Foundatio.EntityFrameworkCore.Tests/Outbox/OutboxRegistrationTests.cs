@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using Foundatio.Jobs;
 using Foundatio.Messaging;
 using Foundatio.Testing;
 using Foundatio.Tests.Messaging;
@@ -38,13 +40,13 @@ public class OutboxRegistrationTests(ITestOutputHelper output) : TestWithLogging
     }
 
     [Fact]
-    public void For_AContextThatDoesNotMapTheOutbox_Throws()
+    public void Begin_AContextThatDoesNotMapTheOutbox_Throws()
     {
         using var host = BuildHost(s => s.AddDbContext<TestDbContext>(o => o.UseSqlite("Data Source=:memory:")).AddDbContext<UnmappedDbContext>(o => o.UseSqlite("Data Source=:memory:")),
             m => m.UseInMemory().UseOutbox<TestDbContext>());
         using var scope = host.Services.CreateScope();
 
-        var ex = Assert.Throws<InvalidOperationException>(() => host.Services.GetRequiredService<IMessageOutbox>().For(scope.ServiceProvider.GetRequiredService<UnmappedDbContext>()));
+        var ex = Assert.Throws<InvalidOperationException>(() => host.Services.GetRequiredService<IOutbox>().Begin(scope.ServiceProvider.GetRequiredService<UnmappedDbContext>()));
         Assert.Contains("UnmappedDbContext", ex.Message);
     }
 
@@ -56,15 +58,18 @@ public class OutboxRegistrationTests(ITestOutputHelper output) : TestWithLogging
     }
 
     /// <summary>
-    /// The test harness waits for the outbox to send what was committed; the message then reaches its handler, and the
-    /// harness records it as sent. Mistakes such as Delay with DeliverAt throw when the message is staged.
+    /// The test harness waits for the outbox to send what was committed; the message then reaches its handler, the job
+    /// runs, and the harness records both. A rolled-back transaction's message and job never happen. Mistakes such as
+    /// Delay with DeliverAt throw when the message is staged.
     /// </summary>
     [Fact]
     public async Task TestHarness_WaitForIdle_WaitsForTheOutbox()
     {
         string path = Path.Combine(Path.GetTempPath(), $"outbox_harness_{Guid.NewGuid():N}.db");
         int handled = 0;
-        using var host = BuildHost(s => s.AddDbContext<TestDbContext>(o => o.UseSqlite($"Data Source={path}")).AddFoundatioTestHarness(),
+        using var host = BuildHost(s => s.AddDbContext<TestDbContext>(o => o.UseSqlite($"Data Source={path}"))
+                .AddFoundatioJobs(j => j.AddJob<OutboxJobHandler>())
+                .AddFoundatioTestHarness(),
             m => m.UseOutbox<TestDbContext>().AddConsumer<OutboxCommand>((_, _, _) =>
             {
                 handled++;
@@ -83,17 +88,33 @@ public class OutboxRegistrationTests(ITestOutputHelper output) : TestWithLogging
             await using (var scope = host.Services.CreateAsyncScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
-                var messages = host.Services.GetRequiredService<IMessageOutbox>().For(db);
-                await Assert.ThrowsAsync<ArgumentException>(() => messages.SendAsync(new OutboxCommand(), new SendOptions { Delay = TimeSpan.FromSeconds(1), DeliverAt = DateTimeOffset.UtcNow }, TestCancellationToken));
-                await messages.SendAsync(new OutboxCommand { Value = 7 }, cancellationToken: TestCancellationToken);
-                Assert.Empty(harness.Sent<OutboxCommand>());
-                await db.SaveChangesAsync(TestCancellationToken);
+                var messages = host.Services.GetRequiredService<IMessageClient>();
+                var jobs = host.Services.GetRequiredService<IJobClient>();
+                using (host.Services.GetRequiredService<IOutbox>().Begin(db))
+                {
+                    await Assert.ThrowsAsync<ArgumentException>(() => messages.SendAsync(new OutboxCommand(), new SendOptions { Delay = TimeSpan.FromSeconds(1), DeliverAt = DateTimeOffset.UtcNow }, TestCancellationToken));
+                    await messages.SendAsync(new OutboxCommand { Value = 7 }, cancellationToken: TestCancellationToken);
+                    await jobs.EnqueueAsync(new OutboxJob { Value = 8 }, cancellationToken: TestCancellationToken);
+                    Assert.Empty(harness.Sent<OutboxCommand>());
+                    await db.SaveChangesAsync(TestCancellationToken);
+                }
+
+                await using var transaction = await db.Database.BeginTransactionAsync(TestCancellationToken);
+                using (host.Services.GetRequiredService<IOutbox>().Begin(db))
+                {
+                    await messages.SendAsync(new OutboxCommand { Value = 9 }, cancellationToken: TestCancellationToken);
+                    await jobs.EnqueueAsync(new OutboxJob { Value = 10 }, cancellationToken: TestCancellationToken);
+                    await db.SaveChangesAsync(TestCancellationToken);
+                }
+
+                await transaction.RollbackAsync(TestCancellationToken);
             }
 
             await harness.WaitForIdleAsync(cancellationToken: TestCancellationToken);
 
             Assert.Equal(7, Assert.Single(harness.Sent<OutboxCommand>()).Value);
             Assert.Equal(1, handled);
+            Assert.Equal(new OutboxJob { Value = 8 }, Assert.Single(harness.JobRuns).Arguments);
             Assert.Equal(ProcessingState.Running, status.GetProcessors().Single(p => p.Name == "outbox").State);
             await host.StopAsync(TestCancellationToken);
         }
@@ -106,7 +127,7 @@ public class OutboxRegistrationTests(ITestOutputHelper output) : TestWithLogging
 
     /// <summary>An outbox resolved in a request scope runs the app's outgoing middleware in that scope, so it stamps the request's tenant.</summary>
     [Fact]
-    public async Task For_FromARequestScope_RunsTheOutgoingMiddlewareInThatScope()
+    public async Task Begin_FromARequestScope_RunsTheOutgoingMiddlewareInThatScope()
     {
         string path = Path.Combine(Path.GetTempPath(), $"outbox_outgoing_{Guid.NewGuid():N}.db");
         string? received = null;
@@ -135,8 +156,11 @@ public class OutboxRegistrationTests(ITestOutputHelper output) : TestWithLogging
             {
                 request.ServiceProvider.GetRequiredService<RequestTenant>().Id = "acme";
                 var db = request.ServiceProvider.GetRequiredService<TestDbContext>();
-                await request.ServiceProvider.GetRequiredService<IMessageOutbox>().For(db).SendAsync(new OutboxCommand { Value = 1 }, cancellationToken: TestCancellationToken);
-                await db.SaveChangesAsync(TestCancellationToken);
+                using (request.ServiceProvider.GetRequiredService<IOutbox>().Begin(db))
+                {
+                    await request.ServiceProvider.GetRequiredService<IMessageClient>().SendAsync(new OutboxCommand { Value = 1 }, cancellationToken: TestCancellationToken);
+                    await db.SaveChangesAsync(TestCancellationToken);
+                }
             }
 
             await host.Services.GetRequiredService<FoundatioTestHarness>().WaitForIdleAsync(TimeSpan.FromSeconds(5), TestCancellationToken);
@@ -183,7 +207,8 @@ public class OutboxRegistrationTests(ITestOutputHelper output) : TestWithLogging
             {
                 await using var created = registration == "factory" ? await host.Services.GetRequiredService<IDbContextFactory<TestDbContext>>().CreateDbContextAsync(TestCancellationToken) : null;
                 var db = created ?? scope.ServiceProvider.GetRequiredService<TestDbContext>();
-                await host.Services.GetRequiredService<IMessageOutbox>().For(db).SendAsync(new OutboxCommand { Value = 3 }, cancellationToken: TestCancellationToken);
+                using (host.Services.GetRequiredService<IOutbox>().Begin(db))
+                    await host.Services.GetRequiredService<IMessageClient>().SendAsync(new OutboxCommand { Value = 3 }, cancellationToken: TestCancellationToken);
                 await db.SaveChangesAsync(TestCancellationToken);
             }
 
@@ -207,4 +232,9 @@ public class OutboxRegistrationTests(ITestOutputHelper output) : TestWithLogging
         builder.Services.AddFoundatioMessaging(m => configure(m.UseServiceName("outbox-tests")));
         return builder.Build();
     }
+}
+
+public sealed class OutboxJobHandler : IJobHandler<OutboxJob>
+{
+    public Task HandleAsync(OutboxJob arguments, IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
 }

@@ -5,6 +5,8 @@ using System.Diagnostics.Metrics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Foundatio.Jobs;
+using Foundatio.Jobs.Store;
 using Foundatio.Messaging;
 using Foundatio.Messaging.Outbox;
 using Foundatio.Messaging.Transport;
@@ -24,7 +26,7 @@ public class InMemoryOutboxTests(ITestOutputHelper output) : OutboxTestsBase(out
         => messaging.UseOutbox(_ => _store, configure);
 
     protected override Task<OutboxUnitOfWork> BeginAsync(IServiceProvider services, bool transaction)
-        => Task.FromResult<OutboxUnitOfWork>(new InMemoryUnitOfWork(services.GetRequiredService<IOutboxStaging>(), _store, transaction));
+        => Task.FromResult<OutboxUnitOfWork>(new InMemoryUnitOfWork(services, _store, transaction));
 
     protected override Task ResetAsync(IServiceProvider services)
     {
@@ -37,7 +39,7 @@ public class OutboxStagingTests(ITestOutputHelper output) : TestWithLoggingBase(
 {
     /// <summary>The app's client decorators run when a message is staged, so headers they stamp from ambient state are kept.</summary>
     [Fact]
-    public async Task CreateClient_RunsTheClientDecoratorsWhenStaging()
+    public async Task Scope_RunsTheClientDecoratorsWhenStaging()
     {
         var store = new InMemoryOutboxStore();
         await using var transport = new InMemoryMessageTransport();
@@ -45,7 +47,7 @@ public class OutboxStagingTests(ITestOutputHelper output) : TestWithLoggingBase(
             .DecorateClient(inner => new TenantStamping(inner))
             .UseOutbox(_ => store));
 
-        await using (var work = new InMemoryUnitOfWork(host.Services.GetRequiredService<IOutboxStaging>(), store, transaction: false))
+        await using (var work = new InMemoryUnitOfWork(host.Services, store, transaction: false))
         {
             TenantStamping.Tenant.Value = "acme";
             await work.Messages.SendAsync(new OutboxCommand { Value = 1 }, new SendOptions { Delay = TimeSpan.FromHours(1) }, TestCancellationToken);
@@ -59,9 +61,12 @@ public class OutboxStagingTests(ITestOutputHelper output) : TestWithLoggingBase(
         Assert.InRange(staged.DeliverAt.Value, DateTimeOffset.UtcNow.AddMinutes(59), DateTimeOffset.UtcNow.AddMinutes(61));
     }
 
-    /// <summary>The app's outgoing middleware runs when a message is staged, in the scope the outbox client was created for.</summary>
+    /// <summary>
+    /// The app's outgoing middleware runs before a send or enqueue is staged, in the scope the clients were resolved
+    /// from, so the headers it stamps are staged with the message and the job.
+    /// </summary>
     [Fact]
-    public async Task CreateClient_RunsTheOutgoingMiddlewareInTheCallersScope()
+    public async Task Scope_RunsTheOutgoingMiddlewareInTheCallersScopeBeforeStaging()
     {
         var store = new InMemoryOutboxStore();
         await using var transport = new InMemoryMessageTransport();
@@ -71,17 +76,25 @@ public class OutboxStagingTests(ITestOutputHelper output) : TestWithLoggingBase(
                 context.Headers["tenant"] = context.Services.GetRequiredService<ScopedTenant>().Value ?? "none";
                 return next();
             })
-            .UseOutbox(_ => store), services => services.AddScoped<ScopedTenant>());
+            .UseOutbox(_ => store), services => services.AddScoped<ScopedTenant>().AddFoundatioJobs(j => j.UseStore(new InMemoryJobStore())));
 
         await using (var request = host.Services.CreateAsyncScope())
         {
             request.ServiceProvider.GetRequiredService<ScopedTenant>().Value = "acme";
-            await using var work = new InMemoryUnitOfWork(host.Services.GetRequiredService<IOutboxStaging>(), store, transaction: false, request.ServiceProvider);
-            await work.Messages.SendAsync(new OutboxCommand { Value = 1 }, new SendOptions { Delay = TimeSpan.FromHours(1) }, TestCancellationToken);
+            var messages = request.ServiceProvider.GetRequiredService<IMessageClient>();
+            var jobs = request.ServiceProvider.GetRequiredService<IJobClient>();
+            await using var work = new InMemoryUnitOfWork(host.Services, store, transaction: false);
+            using (work.BeginScope())
+            {
+                await messages.SendAsync(new OutboxCommand { Value = 1 }, new SendOptions { Delay = TimeSpan.FromHours(1) }, TestCancellationToken);
+                await jobs.EnqueueAsync(new OutboxJob { Value = 2 }, new EnqueueOptions { Delay = TimeSpan.FromHours(1) }, TestCancellationToken);
+            }
+
             await work.SaveAsync();
         }
 
-        Assert.Equal("acme", Assert.Single(store.Committed).Headers["tenant"]);
+        Assert.Equal(2, store.Committed.Count);
+        Assert.All(store.Committed, staged => Assert.Equal("acme", staged.Headers["tenant"]));
     }
 
     private sealed class ScopedTenant
@@ -91,13 +104,13 @@ public class OutboxStagingTests(ITestOutputHelper output) : TestWithLoggingBase(
 
     /// <summary>On a transport that deduplicates, a staged message's deduplication id defaults to its id, so a resend after a crash is dropped.</summary>
     [Fact]
-    public async Task CreateClient_OnADeduplicatingTransport_DeduplicatesByMessageId()
+    public async Task Scope_OnADeduplicatingTransport_DeduplicatesByMessageId()
     {
         var store = new InMemoryOutboxStore();
         await using var transport = new InMemoryMessageTransport(new TransportCapabilities { Deduplication = true });
         await using var host = await MessagingTestHost.StartAsync(transport, Log, "outbox", m => m.UseOutbox(_ => store));
 
-        await using (var work = new InMemoryUnitOfWork(host.Services.GetRequiredService<IOutboxStaging>(), store, transaction: false))
+        await using (var work = new InMemoryUnitOfWork(host.Services, store, transaction: false))
         {
             await work.Messages.SendAsync(new OutboxCommand { Value = 1 }, new SendOptions { MessageId = "m-1" }, TestCancellationToken);
             await work.Messages.SendAsync(new OutboxCommand { Value = 2 }, new SendOptions { MessageId = "m-2", DeduplicationId = "own" }, TestCancellationToken);
@@ -163,7 +176,7 @@ public class OutboxStagingTests(ITestOutputHelper output) : TestWithLoggingBase(
     private static StagedMessage Staged(string id, DateTimeOffset createdAt) => new()
     {
         Id = id,
-        Destination = MessageDestination.Queue("outbox-gauge"),
+        Destination = "queue:outbox-gauge",
         MessageType = "OutboxCommand",
         Body = new byte[] { 1 },
         CreatedAt = createdAt
@@ -341,15 +354,14 @@ internal sealed class InMemoryUnitOfWork : OutboxUnitOfWork, IOutboxWriter
     private readonly List<StagedMessage> _unsaved = [];
     private readonly List<StagedMessage> _uncommitted = [];
 
-    public InMemoryUnitOfWork(IOutboxStaging staging, InMemoryOutboxStore store, bool transaction, IServiceProvider? services = null)
+    public InMemoryUnitOfWork(IServiceProvider services, InMemoryOutboxStore store, bool transaction) : base(services)
     {
-        _staging = staging;
+        _staging = services.GetRequiredService<IOutboxStaging>();
         _store = store;
         _transaction = transaction;
-        Messages = staging.CreateClient(this, services);
     }
 
-    public override IMessageClient Messages { get; }
+    public override TransactionalScope BeginScope() => new Scope(this);
 
     public ValueTask WriteAsync(IReadOnlyList<StagedMessage> messages, CancellationToken cancellationToken = default)
     {
@@ -394,4 +406,9 @@ internal sealed class InMemoryUnitOfWork : OutboxUnitOfWork, IOutboxWriter
     }
 
     public override ValueTask DisposeAsync() => default;
+
+    private sealed class Scope(IOutboxWriter writer) : TransactionalScope
+    {
+        protected override IOutboxWriter Writer => writer;
+    }
 }

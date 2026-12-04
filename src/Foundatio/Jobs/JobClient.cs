@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Jobs.Store;
 using Foundatio.Messaging;
+using Foundatio.Messaging.Outbox;
 using Foundatio.Serializer;
 using Foundatio.Utility;
 using Microsoft.Extensions.Logging;
@@ -17,6 +18,13 @@ namespace Foundatio.Jobs;
 internal sealed class JobClient : IJobClient, IDisposable
 {
     private const int MaxCachedTypes = 1024;
+
+    /// <summary>The <see cref="StagedMessage.Destination"/> prefix of a job enqueue staged in an outbox.</summary>
+    private const string StagedJobPrefix = "job:";
+
+    // Headers of a staged job that carry what JobInfo has and a staged message doesn't; removed when the job is created.
+    private const string StagedCorrelationIdHeader = "foundatio-job-correlation-id";
+    private const string StagedRunAtHeader = "foundatio-job-run-at";
 
     private readonly JobsRuntime _runtime;
 
@@ -195,37 +203,166 @@ internal sealed class JobClient : IJobClient, IDisposable
             RetainUntil = retainUntil
         };
 
+        // A CRON occurrence is never part of the app's transaction, whichever flow the scheduler runs in.
+        var scope = scheduleName is null ? TransactionalScope.Current : null;
+        TimeSpan? delay = runAt is null ? availableAfter : null;
+        bool throwIfExists = options?.JobId is null;
+        if (scope is not null)
+        {
+            if (scope.OutboxWriter is { } writer)
+            {
+                await writer.WriteAsync([Stage(job, delay)], cancellationToken).AnyContext();
+                return new JobHandle(job.Id, this);
+            }
+
+            if (_runtime.Store is not ITransactionalScopeParticipant participant || !participant.CanJoin(scope))
+            {
+                if (_runtime.Store is not InMemoryJobStore || !scope.ReportsOutcome)
+                    throw CannotJoin(scope, name);
+
+                if (!scope.TryAfterCommit(() => (Task)CreateInStoreAsync(job, delay, throwIfExists, reportsHealth: true, enqueuedName, null, CancellationToken.None)))
+                    throw CannotJoin(scope, name);
+
+                return new JobHandle(job.Id, this);
+            }
+        }
+
+        string id = await CreateInStoreAsync(job, delay, throwIfExists, reportsHealth: scheduleName is null, enqueuedName, scope, cancellationToken).AnyContext();
+        return new JobHandle(id, this);
+    }
+
+    /// <summary>
+    /// Creates <paramref name="job"/> in the store, <paramref name="availableAfter"/> from now on the store's clock, or
+    /// at its <see cref="JobInfo.AvailableAt"/> when that is null, and wakes the worker. Returns the id of the job
+    /// created, or of the waiting job with the same deduplication key. When <paramref name="scope"/>'s transaction holds
+    /// the write, the worker is woken and the enqueue counted once it commits. <paramref name="reportsHealth"/> records
+    /// the outcome in <see cref="JobsRuntime.Enqueues"/>; the scheduler's and the outbox's creates report their own status.
+    /// </summary>
+    private async Task<string> CreateInStoreAsync(JobInfo job, TimeSpan? availableAfter, bool throwIfExists, bool reportsHealth, EnqueuedJobName? enqueuedName,
+        TransactionalScope? scope, CancellationToken cancellationToken)
+    {
         // An immediate or delayed job is timed by the store's clock; this process's may be off it.
         string? id;
         try
         {
-            id = await _runtime.Store.CreateAsync(job, runAt is null ? availableAfter : null, cancellationToken).AnyContext();
+            id = await _runtime.Store.CreateAsync(job, availableAfter, cancellationToken).AnyContext();
         }
-        // The scheduler's enqueues are reported by its own status.
-        catch (Exception ex) when (scheduleName is null && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        catch (Exception ex) when (reportsHealth && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
             _runtime.Enqueues.OnFailed(ex);
             throw;
         }
 
-        if (scheduleName is null)
+        if (reportsHealth)
             _runtime.Enqueues.OnSucceeded();
-        if (id is null && options?.JobId is null)
+        if (id is null && throwIfExists)
             throw new InvalidOperationException($"A job with the generated id {job.Id} already exists.");
 
         if (id == job.Id)
         {
-            JobsInstruments.Enqueued.Add(1, new KeyValuePair<string, object?>(JobsInstruments.JobName, name));
-            _runtime.SignalWorkAvailable();
-            if (enqueuedName is { NeedsCheck: true })
-                _unrunJobs?.OnCreated(enqueuedName, job);
+            if (scope is null || !scope.TryAfterCommit(() =>
+                {
+                    OnCreated(job, enqueuedName);
+                    return Task.CompletedTask;
+                }))
+            {
+                OnCreated(job, enqueuedName);
+            }
         }
         else if (id is not null && _logger.IsEnabled(LogLevel.Debug))
         {
-            _logger.LogDebug("Job {JobName} with deduplication key {DeduplicationKey} is already waiting as job {JobId}", name, job.DeduplicationKey, id);
+            _logger.LogDebug("Job {JobName} with deduplication key {DeduplicationKey} is already waiting as job {JobId}", job.Name, job.DeduplicationKey, id);
         }
 
-        return new JobHandle(id ?? job.Id, this);
+        return id ?? job.Id;
+    }
+
+    private void OnCreated(JobInfo job, EnqueuedJobName? enqueuedName)
+    {
+        JobsInstruments.Enqueued.Add(1, new KeyValuePair<string, object?>(JobsInstruments.JobName, job.Name));
+        _runtime.SignalWorkAvailable();
+        if (enqueuedName is { NeedsCheck: true })
+            _unrunJobs?.OnCreated(enqueuedName, job);
+    }
+
+    private InvalidOperationException CannotJoin(TransactionalScope scope, string name)
+    {
+        string store = _runtime.Store is InMemoryJobStore ? "the in-memory job store" : $"the job store ({_runtime.Store.GetType().Name})";
+        return new InvalidOperationException($"Can't enqueue job {name} in the open {scope.GetType().Name}: {store} doesn't join its transaction"
+            + (_runtime.Store is InMemoryJobStore
+                ? ", and can hold the job until the transaction commits only for a scope that reports when it commits, such as SqlServerTransactionScope.Begin(connection). "
+                : ", so the job would run even if the transaction rolled back. ")
+            + "Enqueue it after the commit, or stage it in the outbox (Foundatio.EntityFrameworkCore's IOutbox.Begin(db)), which works with every job store.");
+    }
+
+    /// <summary>Whether <paramref name="destination"/> is a <see cref="StagedMessage.Destination"/> of a job enqueue.</summary>
+    internal static bool IsStagedJob(string destination) => destination.StartsWith(StagedJobPrefix, StringComparison.Ordinal);
+
+    /// <summary>A job enqueue as an outbox stores it, until <see cref="CreateStagedAsync"/> creates the job after the commit.</summary>
+    private static StagedMessage Stage(JobInfo job, TimeSpan? availableAfter)
+    {
+        bool runsAt = availableAfter is null;
+        var headers = new Dictionary<string, string>(job.Headers.Count + 2, StringComparer.Ordinal);
+        foreach (var (key, value) in job.Headers)
+            headers[key] = value;
+        if (job.CorrelationId is not null)
+            headers[StagedCorrelationIdHeader] = job.CorrelationId;
+        if (runsAt)
+            headers[StagedRunAtHeader] = "true";
+
+        return new StagedMessage
+        {
+            Id = job.Id,
+            Destination = StagedJobPrefix + job.Name,
+            MessageType = job.Name,
+            Body = job.Payload,
+            Headers = headers,
+            DeliverAt = runsAt || availableAfter > TimeSpan.Zero ? job.AvailableAt : null,
+            GroupKey = job.ConcurrencyKey,
+            DeduplicationId = job.DeduplicationKey,
+            CreatedAt = job.CreatedAt
+        };
+    }
+
+    /// <summary>
+    /// Creates a job an outbox staged, once its transaction committed: at the time it was enqueued for, or after what is
+    /// left of its delay. A job that already exists, because an earlier dispatch created it, is left as it is.
+    /// </summary>
+    internal async Task CreateStagedAsync(StagedMessage staged, CancellationToken cancellationToken)
+    {
+        if (!IsStagedJob(staged.Destination))
+            throw new FormatException($"Outbox destination \"{staged.Destination}\" is not a job.");
+
+        string name = staged.Destination[StagedJobPrefix.Length..];
+        Messaging.MessageTypeRegistry.ValidateName(name, nameof(staged));
+        var headers = new Dictionary<string, string>(staged.Headers.Count, StringComparer.Ordinal);
+        foreach (var (key, value) in staged.Headers)
+        {
+            if (key is not StagedCorrelationIdHeader and not StagedRunAtHeader)
+                headers[key] = value;
+        }
+
+        bool runsAt = staged.Headers.ContainsKey(StagedRunAtHeader);
+        var now = _runtime.TimeProvider.GetUtcNow();
+        var availableAt = staged.DeliverAt ?? staged.CreatedAt;
+        var job = new JobInfo
+        {
+            Id = staged.Id,
+            Name = name,
+            Payload = staged.Body,
+            CorrelationId = staged.Headers.GetValueOrDefault(StagedCorrelationIdHeader),
+            ConcurrencyKey = staged.GroupKey,
+            DeduplicationKey = staged.DeduplicationId,
+            Headers = headers,
+            CreatedAt = staged.CreatedAt,
+            UpdatedAt = now,
+            AvailableAt = runsAt ? availableAt : (availableAt > now ? availableAt : now),
+            ScheduledFor = runsAt ? availableAt : default
+        };
+
+        var remaining = availableAt - now;
+        TimeSpan? delay = runsAt ? null : remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        await CreateInStoreAsync(job, delay, throwIfExists: false, reportsHealth: false, enqueuedName: null, scope: null, cancellationToken).AnyContext();
     }
 
     public void Dispose() => _unrunJobs?.Dispose();

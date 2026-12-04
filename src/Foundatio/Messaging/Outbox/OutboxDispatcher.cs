@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Foundatio.Jobs;
 using Foundatio.Messaging.Transport;
 using Foundatio.Serializer;
 using Foundatio.Utility;
@@ -13,7 +14,7 @@ using Microsoft.Extensions.Logging;
 namespace Foundatio.Messaging.Outbox;
 
 /// <summary>
-/// Sends the outbox's committed messages in every process that registers it. A commit in this process wakes it
+/// Sends the outbox's committed messages, and creates its committed job enqueues, in every process that registers it. A commit in this process wakes it
 /// through <see cref="Signal"/>; otherwise it polls, which also picks up messages other processes committed or left
 /// claimed when they crashed. Each message is sent with its own id every time, so a resend after a crash is the same
 /// message. It keeps dispatching while message handlers drain at shutdown, since they may commit messages, and stops
@@ -28,6 +29,7 @@ internal sealed class OutboxDispatcher : IHostedLifecycleService, IDisposable
     private readonly IStartupGate? _startupGate;
     private readonly ILogger _logger;
     private readonly ProcessingStatusTracker _status;
+    private readonly IServiceProvider? _services;
     private readonly SemaphoreSlim _signal = new(0, 1);
     private readonly CancellationTokenSource _stopping = new();
     private readonly CancellationTokenSource _abort = new();
@@ -35,13 +37,15 @@ internal sealed class OutboxDispatcher : IHostedLifecycleService, IDisposable
     private int _active;
     private bool _hostRaisesLifecycleEvents;
 
-    public OutboxDispatcher(IOutboxStore store, MessagingRuntime runtime, OutboxOptions options, IStartupGate? startupGate)
+    /// <summary>A dispatcher of <paramref name="store"/>; <paramref name="services"/> resolves the job client that creates staged jobs.</summary>
+    public OutboxDispatcher(IOutboxStore store, MessagingRuntime runtime, OutboxOptions options, IStartupGate? startupGate, IServiceProvider? services = null)
     {
         options.Validate();
         Store = store;
         _runtime = runtime;
         _options = options;
         _startupGate = startupGate;
+        _services = services;
         _logger = runtime.LoggerFactory.CreateLogger<OutboxDispatcher>();
         _status = new ProcessingStatusTracker(runtime.TimeProvider);
     }
@@ -187,8 +191,29 @@ internal sealed class OutboxDispatcher : IHostedLifecycleService, IDisposable
             var sendToken = _abort.Token;
             var now = _runtime.TimeProvider.GetUtcNow();
             var completed = new List<string>(messages.Count);
-            foreach (var group in messages.GroupBy(m => m.Destination))
+            foreach (var group in messages.GroupBy(m => m.Destination, StringComparer.Ordinal))
             {
+                if (JobClient.IsStagedJob(group.Key))
+                {
+                    foreach (var job in group)
+                        await CreateJobAsync(job, completed, sendToken).AnyContext();
+
+                    continue;
+                }
+
+                MessageDestination destination;
+                try
+                {
+                    destination = ParseDestination(group.Key);
+                }
+                catch (Exception ex) when (ex is FormatException or ArgumentException)
+                {
+                    foreach (var message in group)
+                        await FailAsync(message, ex).AnyContext();
+
+                    continue;
+                }
+
                 var due = new List<StagedMessage>(messages.Count);
                 foreach (var message in group)
                 {
@@ -205,7 +230,7 @@ internal sealed class OutboxDispatcher : IHostedLifecycleService, IDisposable
                 }
 
                 if (due.Count > 0)
-                    await SendAsync(group.Key, due, completed, sendToken).AnyContext();
+                    await SendAsync(destination, due, completed, sendToken).AnyContext();
             }
 
             if (completed.Count > 0)
@@ -217,6 +242,23 @@ internal sealed class OutboxDispatcher : IHostedLifecycleService, IDisposable
         }
 
         return messages.Count;
+    }
+
+    /// <summary>Creates a staged job in the job store; a job that already exists, from an earlier dispatch, is not created again.</summary>
+    private async Task CreateJobAsync(StagedMessage job, List<string> completed, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var client = _services?.GetService(typeof(JobClient)) as JobClient
+                ?? throw new InvalidOperationException("This process has no job store (AddFoundatioJobs), so it can't create the job; a process that has one will.");
+
+            await client.CreateStagedAsync(job, cancellationToken).AnyContext();
+            completed.Add(job.Id);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            await FailAsync(job, ex).AnyContext();
+        }
     }
 
     private async Task SendAsync(MessageDestination destination, List<StagedMessage> messages, List<string> completed, CancellationToken cancellationToken)
@@ -354,6 +396,21 @@ internal sealed class OutboxDispatcher : IHostedLifecycleService, IDisposable
     {
         double seconds = Math.Min(_options.MaxRetryDelay.TotalSeconds, Math.Pow(2, Math.Clamp(attempt - 1, 0, 30)));
         return TimeSpan.FromSeconds(seconds * (1 + Random.Shared.NextDouble() * 0.1));
+    }
+
+    /// <summary>Parses the <see cref="StagedMessage.Destination"/> of a message: <c>queue:name</c> or <c>topic:name</c>.</summary>
+    /// <exception cref="FormatException">It is neither.</exception>
+    internal static MessageDestination ParseDestination(string value)
+    {
+        int separator = value.IndexOf(':');
+        string kind = separator > 0 ? value[..separator] : String.Empty;
+        string name = value[(separator + 1)..];
+        return kind switch
+        {
+            "queue" => MessageDestination.Queue(name),
+            "topic" => MessageDestination.Topic(name),
+            _ => throw new FormatException($"Outbox destination \"{value}\" is not queue:name, topic:name or job:name.")
+        };
     }
 
     /// <summary>Errors that sending the same message again would repeat, so the message is parked instead of retried.</summary>

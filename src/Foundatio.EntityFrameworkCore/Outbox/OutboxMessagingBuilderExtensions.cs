@@ -13,8 +13,9 @@ namespace Microsoft.Extensions.DependencyInjection;
 public static class OutboxMessagingBuilderExtensions
 {
     /// <summary>
-    /// Adds a transactional outbox in <typeparamref name="TContext"/>'s database: <see cref="IMessageOutbox"/> stores
-    /// messages with your changes, and a dispatcher in every process that calls this sends them after the commit. Map
+    /// Adds a transactional outbox in <typeparamref name="TContext"/>'s database: inside <see cref="IOutbox.Begin"/>, the
+    /// messages you send and publish and the jobs you enqueue are stored with your changes, and a dispatcher in every
+    /// process that calls this sends them, and creates the jobs, after the commit. Map
     /// the table with <c>modelBuilder.AddFoundatioOutbox()</c> in <typeparamref name="TContext"/>'s <c>OnModelCreating</c>,
     /// and register the context with <c>AddDbContext</c>, <c>AddDbContextPool</c> or <c>AddDbContextFactory</c>.
     /// </summary>
@@ -36,10 +37,12 @@ public static class OutboxMessagingBuilderExtensions
     /// services.AddDbContext&lt;AppDbContext&gt;(o => o.UseSqlServer(connectionString));
     /// services.AddFoundatioMessaging(m => m.UseRedis(redis).UseOutbox&lt;AppDbContext&gt;());
     ///
-    /// var messages = outbox.For(db);
-    /// order.Status = OrderStatus.Submitted;
-    /// await messages.SendAsync(new ProcessOrder(order.Id));
-    /// await db.SaveChangesAsync();   // commits both, then the message is sent
+    /// using (outbox.Begin(db))
+    /// {
+    ///     order.Status = OrderStatus.Submitted;
+    ///     await messages.SendAsync(new ProcessOrder(order.Id));
+    ///     await db.SaveChangesAsync();   // commits both, then the message is sent
+    /// }
     /// </code>
     /// </example>
     public static FoundatioMessagingBuilder UseOutbox<TContext>(this FoundatioMessagingBuilder builder, Action<OutboxOptions>? configure = null) where TContext : DbContext
@@ -51,9 +54,8 @@ public static class OutboxMessagingBuilderExtensions
         services.AddSingleton<IHostedService, OutboxValidator<TContext>>();
         builder.UseOutbox(sp => sp.GetRequiredService<EntityFrameworkOutboxStore<TContext>>(), configure);
 
-        services.TryAddSingleton<MessageOutbox>();
-        // Created for each resolution, so the app's outgoing middleware runs in the scope it was resolved from.
-        services.TryAddTransient<IMessageOutbox>(sp => new MessageOutbox.Scoped(sp.GetRequiredService<MessageOutbox>(), sp));
+        services.TryAddSingleton<DbContextOutbox>();
+        services.TryAddSingleton<IOutbox>(sp => sp.GetRequiredService<DbContextOutbox>());
         services.TryAddSingleton<OutboxInterceptor>();
         services.ConfigureDbContext<TContext>((sp, options) => options.AddInterceptors(sp.GetRequiredService<OutboxInterceptor>()), ServiceLifetime.Singleton);
         return builder;

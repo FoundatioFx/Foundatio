@@ -39,7 +39,7 @@ public abstract class EntityFrameworkOutboxTestsBase : OutboxTestsBase
         var scope = services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
         var dbTransaction = transaction ? await db.Database.BeginTransactionAsync(TestCancellationToken) : null;
-        return new UnitOfWork(scope, db, dbTransaction, services.GetRequiredService<IMessageOutbox>().For(db));
+        return new UnitOfWork(services, scope, db, dbTransaction, services.GetRequiredService<IOutbox>());
     }
 
     protected override async Task ResetAsync(IServiceProvider services)
@@ -99,9 +99,11 @@ public abstract class EntityFrameworkOutboxTestsBase : OutboxTestsBase
         await using var host = await StartHostAsync();
         await using var scope = host.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
-        var messages = host.Services.GetRequiredService<IMessageOutbox>().For(db);
+        var outbox = host.Services.GetRequiredService<IOutbox>();
+        var messages = host.Services.GetRequiredService<IMessageClient>();
 
         using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        using (outbox.Begin(db))
         {
             await messages.SendAsync(new OutboxCommand { Value = 1 }, cancellationToken: TestCancellationToken);
             await db.SaveChangesAsync(TestCancellationToken);
@@ -109,6 +111,7 @@ public abstract class EntityFrameworkOutboxTestsBase : OutboxTestsBase
 
         db.ChangeTracker.Clear();
         using (var transaction = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        using (outbox.Begin(db))
         {
             await messages.SendAsync(new OutboxCommand { Value = 2 }, cancellationToken: TestCancellationToken);
             await db.SaveChangesAsync(TestCancellationToken);
@@ -164,11 +167,11 @@ public abstract class EntityFrameworkOutboxTestsBase : OutboxTestsBase
         Assert.Equal(id, Assert.Single(host.Transport.Sends).Message.MessageId);
     }
 
-    protected sealed class UnitOfWork(AsyncServiceScope scope, TestDbContext db, IDbContextTransaction? transaction, IMessageClient messages) : OutboxUnitOfWork
+    protected sealed class UnitOfWork(IServiceProvider services, AsyncServiceScope scope, TestDbContext db, IDbContextTransaction? transaction, IOutbox outbox) : OutboxUnitOfWork(services)
     {
         public TestDbContext Db => db;
 
-        public override IMessageClient Messages => messages;
+        public override TransactionalScope BeginScope() => outbox.Begin(db);
 
         public override Task SaveAsync() => db.SaveChangesAsync();
 

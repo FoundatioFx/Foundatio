@@ -28,19 +28,13 @@ internal sealed class MessageClient : IMessageClient
     private readonly ConcurrentDictionary<string, byte> _reportedUnsupportedOptions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Type, byte> _checkedSends = new();
     private readonly ConcurrentDictionary<Type, byte> _checkedPublishes = new();
-    private readonly bool _stages;
 
     /// <param name="runtime">The runtime it sends on.</param>
     /// <param name="handlers">This app's registered handlers, to warn when a message is sent to the wrong kind of handler.</param>
-    /// <param name="stages">
-    /// Hands each message to the <see cref="OutboxStaging.CurrentWriter"/> of the call instead of the transport:
-    /// the innermost client of the outbox's decorator chain.
-    /// </param>
-    public MessageClient(MessagingRuntime runtime, IReadOnlyList<MessageHandlerRegistration>? handlers = null, bool stages = false)
+    public MessageClient(MessagingRuntime runtime, IReadOnlyList<MessageHandlerRegistration>? handlers = null)
     {
         _runtime = runtime;
         _handlers = handlers ?? [];
-        _stages = stages;
         _logger = runtime.LoggerFactory.CreateLogger<MessageClient>();
         _queueSystem = MessagingInstruments.GetSystemName(runtime.QueueTransport);
         _topicSystem = ReferenceEquals(runtime.TopicTransport, runtime.QueueTransport) ? _queueSystem : MessagingInstruments.GetSystemName(runtime.TopicTransport);
@@ -119,6 +113,9 @@ internal sealed class MessageClient : IMessageClient
 
         var transport = _runtime.GetTransport(kind);
         var capabilities = transport.Capabilities;
+        var scope = TransactionalScope.Current;
+        var writer = scope?.OutboxWriter;
+        var deferTo = scope is not null && writer is null ? GetDeferral(scope, transport, kind, items[0].GetType()) : null;
         if (anyGroupKey || anyDeduplicationId)
             CheckUnsupportedOptions(anyGroupKey, anyDeduplicationId, transport, items);
 
@@ -156,13 +153,13 @@ internal sealed class MessageClient : IMessageClient
         // One message, the usual case, goes to its route's destination without grouping the batch by destination.
         if (items.Count == 1)
         {
-            await SendGroupAsync(kind, GetDestinationName(kind, items[0], destinationOverride), batch, FirstIndex, transport, cancellationToken).AnyContext();
+            await SendGroupAsync(kind, GetDestinationName(kind, items[0], destinationOverride), batch, FirstIndex, transport, writer, deferTo, cancellationToken).AnyContext();
             return result;
         }
 
         var groups = Enumerable.Range(0, items.Count).GroupBy(i => GetDestinationName(kind, items[i], destinationOverride));
         foreach (var group in groups)
-            await SendGroupAsync(kind, group.Key, batch, group.ToList(), transport, cancellationToken).AnyContext();
+            await SendGroupAsync(kind, group.Key, batch, group.ToList(), transport, writer, deferTo, cancellationToken).AnyContext();
 
         return result;
     }
@@ -178,18 +175,47 @@ internal sealed class MessageClient : IMessageClient
     }
 
     /// <summary>
+    /// The scope that holds a send on <paramref name="transport"/> until its transaction commits, or null when the
+    /// transport writes in the scope's transaction itself.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The send can neither join the scope's transaction nor wait for its commit.</exception>
+    private static TransactionalScope? GetDeferral(TransactionalScope scope, IMessageTransport transport, MessageDestinationKind kind, Type messageType)
+    {
+        if (transport is ITransactionalScopeParticipant participant && participant.CanJoin(scope))
+            return null;
+
+        string operation = kind == MessageDestinationKind.Topic ? "publish" : "send";
+        string name = MessagingInstruments.GetSystemName(transport);
+        if (transport is InMemoryMessageTransport)
+        {
+            if (scope.ReportsOutcome)
+                return scope;
+
+            throw new InvalidOperationException($"Can't {operation} {messageType.Name} in the open {scope.GetType().Name}: the in-memory transport can hold it until the transaction "
+                + "commits only for a scope that reports when it commits, such as SqlServerTransactionScope.Begin(connection), or one that stages in an outbox, such as IOutbox.Begin(db).");
+        }
+
+        throw new InvalidOperationException($"Can't {operation} {messageType.Name} in the open {scope.GetType().Name}: the {name} transport doesn't join its transaction, so the "
+            + $"message would go out even if the transaction rolled back. {Char.ToUpperInvariant(operation[0])}{operation[1..]} it after the commit, or stage it in the outbox "
+            + "(Foundatio.EntityFrameworkCore's IOutbox.Begin(db)), which works on every transport.");
+    }
+
+    /// <summary>
     /// Sends the messages of <paramref name="batch"/> at <paramref name="indices"/>, which share a destination. Messages of
-    /// the same type in one call share their headers, which are the same for each and which transports only read.
+    /// the same type in one call share their headers, which are the same for each and which transports only read. With
+    /// <paramref name="writer"/>, they are staged in its unit of work instead; with <paramref name="deferTo"/>, sent once
+    /// its transaction commits.
     /// </summary>
     private async Task SendGroupAsync<T>(MessageDestinationKind kind, string destinationName, SendBatch<T> batch, IReadOnlyList<int> indices,
-        IMessageTransport transport, CancellationToken cancellationToken) where T : class
+        IMessageTransport transport, IOutboxWriter? writer, TransactionalScope? deferTo, CancellationToken cancellationToken) where T : class
     {
+        bool stages = writer is not null;
         var capabilities = transport.Capabilities;
         var destination = kind == MessageDestinationKind.Queue ? MessageDestination.Queue(destinationName) : MessageDestination.Topic(destinationName);
         string operation = kind == MessageDestinationKind.Queue ? "send" : "publish";
         string system = kind == MessageDestinationKind.Queue ? _queueSystem : _topicSystem;
         var source = FoundatioDiagnostics.ActivitySource;
-        using var activity = source.HasListeners() ? source.StartActivity(String.Concat(_stages ? "create" : operation, " ", destinationName), ActivityKind.Producer) : null;
+        using var activity = source.HasListeners() ? source.StartActivity(String.Concat(stages ? "create" : operation, " ", destinationName), ActivityKind.Producer) : null;
         var current = activity ?? Activity.Current;
         string? traceParent = current?.Id;
         string? traceState = current?.TraceStateString;
@@ -215,7 +241,7 @@ internal sealed class MessageClient : IMessageClient
             string? deduplicationId = batch.Keys?[index].DeduplicationId ?? options?.DeduplicationId;
             // A dispatcher that crashes after sending sends the message again; on a transport that deduplicates, the
             // message id makes that copy a duplicate.
-            if (_stages && deduplicationId is null && capabilities.Deduplication)
+            if (stages && deduplicationId is null && capabilities.Deduplication)
                 deduplicationId = messageId;
 
             if (capabilities.MaxMessageSize is { } maxSize)
@@ -237,14 +263,31 @@ internal sealed class MessageClient : IMessageClient
         }
 
         if (activity is { IsAllDataRequested: true })
-            TagProducerActivity(activity, system, _stages ? "create" : "send", operation, destinationName, outgoing, headersRoute, batch.HeaderValues.CorrelationId);
+            TagProducerActivity(activity, system, stages ? "create" : "send", operation, destinationName, outgoing, headersRoute, batch.HeaderValues.CorrelationId);
 
-        if (_stages)
+        if (writer is not null)
         {
-            await StageAsync(destination, batch, outgoing, cancellationToken).AnyContext();
+            await StageAsync(writer, destination, batch, outgoing, cancellationToken).AnyContext();
             return;
         }
 
+        if (deferTo is not null)
+        {
+            if (!deferTo.TryAfterCommit(() => SendToTransportAsync(transport, destination, system, operation, outgoing, batch, indices, null, CancellationToken.None)))
+                throw new InvalidOperationException($"The {deferTo.GetType().Name} ended before the {operation} to {destinationName}.");
+
+            return;
+        }
+
+        await SendToTransportAsync(transport, destination, system, operation, outgoing, batch, indices, activity, cancellationToken).AnyContext();
+    }
+
+    /// <summary>Hands <paramref name="outgoing"/> to the transport, in batches it takes, and records the send.</summary>
+    private async Task SendToTransportAsync<T>(IMessageTransport transport, MessageDestination destination, string system, string operation, List<OutgoingMessage> outgoing,
+        SendBatch<T> batch, IReadOnlyList<int> indices, Activity? activity, CancellationToken cancellationToken) where T : class
+    {
+        var capabilities = transport.Capabilities;
+        string destinationName = destination.Name;
         int batchSize = Math.Max(1, capabilities.MaxSendBatchSize);
         int sent = 0;
         try
@@ -325,12 +368,10 @@ internal sealed class MessageClient : IMessageClient
             activity.SetTag(MessagingInstruments.ConversationId, correlationId);
     }
 
-    /// <summary>Gives the messages of one destination to the outbox writer of this call, to be sent when its unit of work commits.</summary>
-    private static async Task StageAsync<T>(MessageDestination destination, SendBatch<T> batch, List<OutgoingMessage> outgoing, CancellationToken cancellationToken) where T : class
+    /// <summary>Gives the messages of one destination to the open scope's outbox writer, to be sent when its unit of work commits.</summary>
+    private static async Task StageAsync<T>(IOutboxWriter writer, MessageDestination destination, SendBatch<T> batch, List<OutgoingMessage> outgoing, CancellationToken cancellationToken) where T : class
     {
-        var writer = OutboxStaging.CurrentWriter
-            ?? throw new InvalidOperationException("This client stages messages in an outbox, but the call did not come through the outbox's client. A client decorator must call its inner client in the same async flow.");
-
+        string target = destination.ToString();
         var createdAt = batch.SentAt;
         var expiresAt = batch.Options?.TimeToLive is { } ttl ? createdAt.Add(ttl) : (DateTimeOffset?)null;
         var staged = new StagedMessage[outgoing.Count];
@@ -340,7 +381,7 @@ internal sealed class MessageClient : IMessageClient
             staged[i] = new StagedMessage
             {
                 Id = message.MessageId,
-                Destination = destination,
+                Destination = target,
                 MessageType = message.Headers[KnownHeaders.MessageType],
                 Body = message.Body,
                 Headers = message.Headers,

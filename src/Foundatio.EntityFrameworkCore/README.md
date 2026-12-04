@@ -21,14 +21,17 @@ modelBuilder.AddFoundatioOutbox();
 services.AddDbContext<AppDbContext>(o => o.UseSqlServer(connectionString));
 services.AddFoundatioMessaging(m => m.UseRedis(redis).UseOutbox<AppDbContext>());
 
-// A unit of work
-var messages = outbox.For(db);                       // IMessageOutbox, injected
-order.Status = OrderStatus.Submitted;
-await messages.PublishAsync(new OrderSubmitted(order.Id));
-await db.SaveChangesAsync();                         // the change and the event commit together
+// A unit of work: IOutbox, IMessageClient and IJobClient injected
+using (outbox.Begin(db))
+{
+    order.Status = OrderStatus.Submitted;
+    await messages.PublishAsync(new OrderSubmitted(order.Id));
+    await jobs.EnqueueAsync(new SendReceipt(order.Id));
+    await db.SaveChangesAsync();                     // the change, the event and the job commit together
+}
 ```
 
-Every process that calls `UseOutbox` sends committed messages: at once after a commit in that process, and by polling every second for the rest. Messages are claimed with row locks that skip other dispatchers' rows, on the database's clock; each is sent with the id it was staged with, retried with backoff when the send fails, and parked when the transport can never take it. See the [Transactional Outbox guide](https://foundatio.dev/guide/outbox).
+Every process that calls `UseOutbox` sends committed messages, and creates committed jobs, on any transport and job store: at once after a commit in that process, and by polling every second for the rest. Messages are claimed with row locks that skip other dispatchers' rows, on the database's clock; each is sent with the id it was staged with, retried with backoff when the send fails, and parked when the transport can never take it. See the [Transactional Outbox guide](https://foundatio.dev/guide/outbox).
 
 ## Tests
 

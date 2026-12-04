@@ -6,9 +6,11 @@ using Foundatio.Messaging.Transport;
 namespace Foundatio.Messaging.Outbox;
 
 /// <summary>
-/// A message an <see cref="IOutboxStore"/> keeps until it is dispatched: what <see cref="IMessageClient"/> would have
-/// handed the transport when it was sent through the outbox, validated, routed, serialized, with its headers (message
-/// type, correlation id, trace context, and any a client decorator added) captured at that moment.
+/// A message, or a job enqueue, an <see cref="IOutboxStore"/> keeps until it is dispatched: what <see cref="IMessageClient"/>
+/// would have handed the transport, or <c>IJobClient</c> the job store, when it was written in a
+/// <see cref="TransactionalScope"/>, validated, routed, serialized, with its headers (message type, correlation id,
+/// trace context, and any a client decorator added) captured at that moment. A store keeps every property as it was
+/// given and returns it unchanged; only Foundatio's dispatcher interprets them.
 /// </summary>
 [Experimental(ProviderApi.DiagnosticId, UrlFormat = ProviderApi.UrlFormat)]
 public sealed record StagedMessage
@@ -16,13 +18,16 @@ public sealed record StagedMessage
     /// <summary>The message id, at most <see cref="OutgoingMessage.MaxIdLength"/> characters; sent unchanged every time the message is dispatched.</summary>
     public required string Id { get; init; }
 
-    /// <summary>The queue the message is sent to or the topic it is published to.</summary>
-    public required MessageDestination Destination { get; init; }
+    /// <summary>
+    /// Where it goes: <c>queue:name</c> for a send, <c>topic:name</c> for a publish, <c>job:name</c>
+    /// for a job enqueue.
+    /// </summary>
+    public required string Destination { get; init; }
 
-    /// <summary>The message's type name, as <see cref="KnownHeaders.MessageType"/> carries it; for diagnostics.</summary>
+    /// <summary>The message's type name, as <see cref="KnownHeaders.MessageType"/> carries it, or the job's name; for diagnostics.</summary>
     public required string MessageType { get; init; }
 
-    /// <summary>The serialized message.</summary>
+    /// <summary>The serialized message, or the job's serialized arguments.</summary>
     public required ReadOnlyMemory<byte> Body { get; init; }
 
     /// <summary>The headers to send, including the ones Foundatio sets.</summary>

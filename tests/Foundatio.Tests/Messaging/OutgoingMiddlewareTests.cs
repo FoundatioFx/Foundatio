@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Jobs;
 using Foundatio.Messaging;
+using Foundatio.Messaging.Outbox;
 using Foundatio.Testing;
 using Foundatio.Xunit;
 using Microsoft.Extensions.DependencyInjection;
@@ -50,6 +51,68 @@ public class OutgoingMiddlewareTests : TestWithLoggingBase
             "subscriber 1: acme", "subscriber 2: globex"
         ], seen.Order(StringComparer.Ordinal));
         Assert.All(harness.JobRuns, run => Assert.Equal(JobState.Succeeded, run.State));
+    }
+
+    /// <summary>
+    /// A send and an enqueue inside a <see cref="TransactionalScope"/> get the tenant stamped before the scope holds or
+    /// stages them: held by the harness's in-memory transport and job store until the commit, or staged in an outbox.
+    /// A rolled-back request's writes never happen.
+    /// </summary>
+    [Theory]
+    [InlineData("held")]
+    [InlineData("outbox")]
+    public async Task UseOutgoingMiddleware_TenantExample_InATransactionalScope_StampsTheWritesItHoldsOrStages(string kind)
+    {
+        var seen = new ConcurrentQueue<string>();
+        var outbox = new InMemoryOutboxStore();
+        var harness = await StartAsync(seen, m =>
+        {
+            m.UseOutgoingMiddleware<TenantHeaderMiddleware>();
+            if (kind == "outbox")
+                m.UseOutbox(_ => outbox);
+        });
+
+        await Task.WhenAll(PlaceOrderInTransactionAsync(kind, outbox, "acme", 1, commit: true), PlaceOrderInTransactionAsync(kind, outbox, "globex", 2, commit: false));
+        await harness.WaitForIdleAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+
+        Assert.Equal([
+            "consumer 1: acme", "job 1: acme", "job notification 1: acme", "request job 1: acme", "singleton notification 1: acme", "subscriber 1: acme"
+        ], seen.Order(StringComparer.Ordinal));
+        if (kind == "outbox")
+            Assert.All(outbox.Committed, staged => Assert.Equal("acme", staged.Headers[TenantHeader]));
+    }
+
+    private async Task PlaceOrderInTransactionAsync(string kind, InMemoryOutboxStore outbox, string tenant, int orderId, bool commit)
+    {
+        await using var request = _host!.Services.CreateAsyncScope();
+        request.ServiceProvider.GetRequiredService<TenantContext>().TenantId = tenant;
+        var messages = request.ServiceProvider.GetRequiredService<IMessageClient>();
+        var jobs = request.ServiceProvider.GetRequiredService<IJobClient>();
+        if (kind == "outbox")
+        {
+            await using var work = new InMemoryUnitOfWork(_host.Services, outbox, transaction: true);
+            using (work.BeginScope())
+            {
+                await messages.SendAsync(new PlaceOrder(orderId), cancellationToken: TestCancellationToken);
+                await jobs.EnqueueAsync(new RecordTenant("request job", orderId), cancellationToken: TestCancellationToken);
+            }
+
+            await work.SaveAsync();
+            await (commit ? work.CommitAsync() : work.RollbackAsync());
+            return;
+        }
+
+        using var transaction = new CommittingScope();
+        await messages.SendAsync(new PlaceOrder(orderId), cancellationToken: TestCancellationToken);
+        await jobs.EnqueueAsync(new RecordTenant("request job", orderId), cancellationToken: TestCancellationToken);
+        if (commit)
+            await transaction.CommitAsync();
+    }
+
+    /// <summary>A transaction that reports when it commits, as <c>SqlServerTransactionScope.Begin</c>'s does; disposed uncommitted, it rolls back.</summary>
+    private sealed class CommittingScope() : TransactionalScope(reportsOutcome: true)
+    {
+        public Task CommitAsync() => OnCommittedAsync();
     }
 
     [Fact]
