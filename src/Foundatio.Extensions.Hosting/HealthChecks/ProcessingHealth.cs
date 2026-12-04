@@ -8,12 +8,17 @@ namespace Foundatio.Extensions.Hosting.HealthChecks;
 
 /// <summary>
 /// Turns processing statuses into a health result. Errors that are being retried are Degraded; only a stopped loop, or
-/// one that has failed continuously for longer than the threshold, reports the registration's failure status.
+/// one that has failed continuously for longer than the threshold, reports the registration's failure status. Failing
+/// sends or enqueues (the <c>outgoing</c> status) are only ever Degraded: every instance shares the broker or store, so
+/// taking them all out of rotation would stop the work that doesn't need it, such as reads.
 /// </summary>
 internal static class ProcessingHealth
 {
-    public static HealthCheckResult Evaluate(IReadOnlyList<ProcessingStatus> statuses, string noneDescription, DateTimeOffset now, TimeSpan unhealthyAfter, HealthStatus failureStatus)
+    public static HealthCheckResult Evaluate(IReadOnlyList<ProcessingStatus> statuses, string noneDescription, DateTimeOffset now, TimeSpan unhealthyAfter, HealthStatus failureStatus,
+        ProcessingStatus? outgoing = null)
     {
+        if (outgoing is not null)
+            statuses = [.. statuses, outgoing];
         if (statuses.Count == 0)
             return HealthCheckResult.Healthy(noneDescription);
 
@@ -23,7 +28,7 @@ internal static class ProcessingHealth
 
         foreach (var status in statuses)
         {
-            var (componentHealth, problem) = Evaluate(status, now, unhealthyAfter, failureStatus);
+            var (componentHealth, problem) = Evaluate(status, now, ReferenceEquals(status, outgoing) ? TimeSpan.MaxValue : unhealthyAfter, failureStatus);
             if (componentHealth < health)
                 health = componentHealth;
             if (problem is not null)
@@ -49,6 +54,9 @@ internal static class ProcessingHealth
 
         var failingFor = now - since;
         string duration = TimeSpan.FromSeconds(Math.Max(0, Math.Floor(failingFor.TotalSeconds))).ToString("c");
+        if (unhealthyAfter == TimeSpan.MaxValue)
+            return (HealthStatus.Degraded, $"failing for {duration} ({status.LastError})");
+
         return failingFor >= unhealthyAfter
             ? (failureStatus, $"failing for {duration} ({status.LastError})")
             : (HealthStatus.Degraded, $"retrying after errors for {duration} ({status.LastError})");

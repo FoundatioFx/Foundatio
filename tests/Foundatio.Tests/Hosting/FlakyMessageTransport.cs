@@ -30,8 +30,11 @@ public sealed class FlakyMessageTransport(TimeProvider timeProvider) : IMessageT
 
     public TransportCapabilities Capabilities => _inner.Capabilities;
 
+    /// <summary>Makes sends throw, as when the broker can't be reached.</summary>
+    public bool FailSend { get; set; }
+
     public Task SendAsync(MessageDestination destination, IReadOnlyList<OutgoingMessage> messages, CancellationToken cancellationToken = default)
-        => _inner.SendAsync(destination, messages, cancellationToken);
+        => FailSend ? throw new InvalidOperationException("The broker is unreachable") : _inner.SendAsync(destination, messages, cancellationToken);
 
     public async Task<IMessageReceiver> CreateReceiverAsync(MessageSource source, ReceiverOptions options, CancellationToken cancellationToken = default)
     {

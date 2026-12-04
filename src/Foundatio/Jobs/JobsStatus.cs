@@ -49,6 +49,14 @@ public sealed class JobsStatus
     }
 
     /// <summary>
+    /// <c>enqueues</c>, while this process's enqueues through <see cref="IJobClient"/> are failing: from the first
+    /// that throws until the next that succeeds, with its <see cref="ProcessingStatus.FailingSince"/> and
+    /// <see cref="ProcessingStatus.LastError"/>. Null while they succeed, or before any. It lets a process that only
+    /// enqueues, which has no worker, report a store it can't reach; the health check reports it as Degraded.
+    /// </summary>
+    public ProcessingStatus? GetEnqueueStatus() => _runtime.Enqueues.GetStatus();
+
+    /// <summary>
     /// Every CRON schedule registered in this process, ordered by name, with when it is next due and whether this
     /// process schedules it: one that <see cref="FoundatioJobsBuilder.RunJobsWhere"/> left out is listed too, so a
     /// process that runs no schedules, such as a web app's admin page, can show them all. Read nothing from the job

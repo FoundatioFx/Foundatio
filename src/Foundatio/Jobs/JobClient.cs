@@ -196,9 +196,22 @@ internal sealed class JobClient : IJobClient, IDisposable
         };
 
         // An immediate or delayed job is timed by the store's clock; this process's may be off it.
-        string? id = runAt is not null
-            ? await _runtime.Store.CreateAsync(job, cancellationToken).AnyContext()
-            : await _runtime.Store.CreateAsync(job, availableAfter, cancellationToken).AnyContext();
+        string? id;
+        try
+        {
+            id = runAt is not null
+                ? await _runtime.Store.CreateAsync(job, cancellationToken).AnyContext()
+                : await _runtime.Store.CreateAsync(job, availableAfter, cancellationToken).AnyContext();
+        }
+        // The scheduler's enqueues are reported by its own status.
+        catch (Exception ex) when (scheduleName is null && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        {
+            _runtime.Enqueues.OnFailed(ex);
+            throw;
+        }
+
+        if (scheduleName is null)
+            _runtime.Enqueues.OnSucceeded();
         if (id is null && options?.JobId is null)
             throw new InvalidOperationException($"A job with the generated id {job.Id} already exists.");
 

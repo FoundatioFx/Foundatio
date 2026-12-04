@@ -52,4 +52,12 @@ public sealed class MessagingStatus
 
         return result;
     }
+
+    /// <summary>
+    /// <c>sends</c>, while this process's sends and publishes through <see cref="IMessageClient"/> are failing: from
+    /// the first that throws until the next that succeeds, with its <see cref="ProcessingStatus.FailingSince"/> and
+    /// <see cref="ProcessingStatus.LastError"/>. Null while they succeed, or before any. It lets a process that only
+    /// sends, which has no processors, report a broker it can't reach; the health check reports it as Degraded.
+    /// </summary>
+    public ProcessingStatus? GetSendStatus() => _runtime.Sends.GetStatus();
 }

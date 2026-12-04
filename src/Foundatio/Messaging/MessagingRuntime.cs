@@ -38,7 +38,11 @@ internal sealed class MessagingRuntime : IAsyncDisposable, IDisposable
         ServiceName = MessageTypeRegistry.NormalizeName(serviceName);
         ServiceNameIsDefault = serviceNameIsDefault;
         _logger = loggerFactory.CreateLogger<MessagingRuntime>();
+        Sends = new OutgoingHealth("sends", timeProvider);
     }
+
+    /// <summary>Whether the client's sends and publishes are failing, for <see cref="MessagingStatus.GetSendStatus"/>.</summary>
+    public OutgoingHealth Sends { get; }
 
     /// <summary>Carries queues: sends, consumers, their dead letters and delays.</summary>
     public IMessageTransport QueueTransport { get; }

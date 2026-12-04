@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 
 namespace Foundatio.Extensions.Hosting.HealthChecks;
 
-/// <summary>Reports the message processors of this process, one data entry per source.</summary>
+/// <summary>Reports the message processors of this process, one data entry per source, and its sends while they fail.</summary>
 internal sealed class MessagingHealthCheck : IHealthCheck
 {
     private readonly IServiceProvider _services;
@@ -26,6 +26,6 @@ internal sealed class MessagingHealthCheck : IHealthCheck
             return Task.FromResult(new HealthCheckResult(context.Registration.FailureStatus, "Messaging is not configured: call AddFoundatioMessaging."));
 
         var now = (_services.GetService<IOptions<MessagingOptions>>()?.Value.TimeProvider ?? _services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
-        return Task.FromResult(ProcessingHealth.Evaluate(status.GetProcessors(), "No message handlers are registered", now, _unhealthyAfter, context.Registration.FailureStatus));
+        return Task.FromResult(ProcessingHealth.Evaluate(status.GetProcessors(), "No message handlers are registered", now, _unhealthyAfter, context.Registration.FailureStatus, status.GetSendStatus()));
     }
 }

@@ -34,7 +34,11 @@ internal sealed class JobsRuntime
         TimeProvider = timeProvider;
         WorkerId = options.WorkerId ?? $"{Environment.MachineName}:{Environment.ProcessId}:{Guid.NewGuid().ToString("N")[..6]}";
         CreatedAt = timeProvider.GetUtcNow();
+        Enqueues = new OutgoingHealth("enqueues", timeProvider);
     }
+
+    /// <summary>Whether the client's enqueues are failing, for <see cref="JobsStatus.GetEnqueueStatus"/>.</summary>
+    public OutgoingHealth Enqueues { get; }
 
     /// <summary>When this process set up its jobs, usually as the host started: its CRON schedules are known to it from then.</summary>
     public DateTimeOffset CreatedAt { get; }

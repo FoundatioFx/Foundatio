@@ -261,6 +261,9 @@ internal sealed class MessageClient : IMessageClient
         }
         catch (Exception ex)
         {
+            if (ex is not MessageTooLargeException && !(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+                _runtime.Sends.OnFailed(ex);
+
             string errorType = ex.GetType().FullName ?? ex.GetType().Name;
             if (activity is not null)
             {
@@ -274,6 +277,7 @@ internal sealed class MessageClient : IMessageClient
             throw;
         }
 
+        _runtime.Sends.OnSucceeded();
         RecordSent(system, operation, destinationName, outgoing.Count, null);
 
         if (_runtime.Observer is { } observer)

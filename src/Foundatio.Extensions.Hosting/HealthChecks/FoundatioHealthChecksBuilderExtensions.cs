@@ -18,7 +18,9 @@ public static class FoundatioHealthChecksBuilderExtensions
     /// Reports this process's message handlers, with one data entry per source they receive from. Healthy while starting
     /// (waiting for startup actions) and running; Degraded while receive or dead-letter errors are retried, with the last
     /// error in the description; <paramref name="failureStatus"/> when a processor stopped unexpectedly, startup failed,
-    /// or errors have continued for <paramref name="unhealthyAfter"/>. The host fails to start if messaging is not configured.
+    /// or errors have continued for <paramref name="unhealthyAfter"/>. Degraded, never worse, from a send or publish that
+    /// throws until the next that succeeds, so a process that only sends reports a broker it can't reach (see
+    /// <see cref="MessagingStatus.GetSendStatus"/>). The host fails to start if messaging is not configured.
     /// </summary>
     /// <remarks>
     /// Long-running errors are usually a broker outage, which restarting the process does not fix. Use the check for
@@ -51,7 +53,9 @@ public static class FoundatioHealthChecksBuilderExtensions
     /// and running; Degraded while claim or scheduling errors are retried, with the last error in the description;
     /// <paramref name="failureStatus"/> when the worker stopped unexpectedly, startup failed, or errors have continued
     /// for <paramref name="unhealthyAfter"/>. A job that throws is the job's failure, not the worker's, and does not
-    /// affect health. The host fails to start if jobs are not configured.
+    /// affect health. Degraded, never worse, from an enqueue that throws until the next that succeeds, so a process that
+    /// only enqueues reports a store it can't reach (see <see cref="JobsStatus.GetEnqueueStatus"/>). The host fails to
+    /// start if jobs are not configured.
     /// </summary>
     /// <remarks>
     /// Long-running errors are usually a job store outage, which restarting the process does not fix. Use the check for

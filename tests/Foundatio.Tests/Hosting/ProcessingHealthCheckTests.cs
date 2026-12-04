@@ -215,6 +215,58 @@ public class ProcessingHealthCheckTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task AddFoundatioMessaging_InAProcessThatOnlySends_ReportsDegradedFromAFailedSendUntilOneSucceeds()
+    {
+        // Arrange
+        await StartAsync(messaging: _ => { });
+        _gate.Open(true);
+        var client = _provider!.GetRequiredService<IMessageClient>();
+        _transport.FailSend = true;
+
+        // Act
+        await Assert.ThrowsAnyAsync<Exception>(() => client.SendAsync(new Ping(), cancellationToken: TestCancellationToken));
+        var failing = await CheckAsync(Messaging);
+        _time.Advance(UnhealthyAfter + TimeSpan.FromMinutes(1));
+        var stillFailing = await CheckAsync(Messaging);
+        _transport.FailSend = false;
+        await client.SendAsync(new Ping(), cancellationToken: TestCancellationToken);
+        var recovered = await CheckAsync(Messaging);
+
+        // Assert
+        Assert.Equal(HealthStatus.Degraded, failing.Status);
+        Assert.Equal("sends: failing for 00:00:00 (InvalidOperationException: The broker is unreachable)", failing.Description);
+        Assert.Equal(_time.GetUtcNow() - UnhealthyAfter - TimeSpan.FromMinutes(1), Detail(failing, "sends", "failingSince"));
+        Assert.Equal(HealthStatus.Degraded, stillFailing.Status);
+        Assert.Equal(HealthStatus.Healthy, recovered.Status);
+        Assert.Equal("No message handlers are registered", recovered.Description);
+        Assert.Null(_provider!.GetRequiredService<MessagingStatus>().GetSendStatus());
+    }
+
+    [Fact]
+    public async Task AddFoundatioJobs_InAProcessThatOnlyEnqueues_ReportsDegradedFromAFailedEnqueueUntilOneSucceeds()
+    {
+        // Arrange
+        await StartAsync(jobs: _ => { });
+        _gate.Open(true);
+        var client = _provider!.GetRequiredService<IJobClient>();
+        _store.FailCreate = true;
+
+        // Act
+        await Assert.ThrowsAnyAsync<Exception>(() => client.EnqueueAsync(new Work(), cancellationToken: TestCancellationToken));
+        var failing = await CheckAsync(Jobs);
+        _store.FailCreate = false;
+        await client.EnqueueAsync(new Work(), cancellationToken: TestCancellationToken);
+        var recovered = await CheckAsync(Jobs);
+
+        // Assert
+        Assert.Equal(HealthStatus.Degraded, failing.Status);
+        Assert.StartsWith("enqueues: failing for 00:00:00 (", failing.Description);
+        Assert.Contains("The job store is read-only", failing.Description);
+        Assert.Equal(HealthStatus.Healthy, recovered.Status);
+        Assert.Null(_provider!.GetRequiredService<JobsStatus>().GetEnqueueStatus());
+    }
+
+    [Fact]
     public async Task AddFoundatioJobsHealthCheck_WithoutAddFoundatioJobs_FailsAtStartup()
     {
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync(messaging: _ => { }, health: h => h.AddFoundatioMessaging().AddFoundatioJobs()));
