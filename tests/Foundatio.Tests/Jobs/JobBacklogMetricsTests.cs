@@ -51,7 +51,7 @@ public class JobBacklogMetricsTests : TestWithLoggingBase
             await jobs.EnqueueAsync<MetricsBlockingJob>(cancellationToken: TestCancellationToken);
         await jobs.EnqueueAsync<MetricsFailingJob>(cancellationToken: TestCancellationToken);
         await jobs.EnqueueAsync<MetricsLeftOutJob>(cancellationToken: TestCancellationToken);
-        await jobs.EnqueueAsync("metrics.enqueued-only", cancellationToken: TestCancellationToken);
+        await jobs.EnqueueByNameAsync("metrics.enqueued-only", cancellationToken: TestCancellationToken);
         await jobs.EnqueueAsync(new MetricsEnqueuedOnly(), cancellationToken: TestCancellationToken);
 
         // Assert
