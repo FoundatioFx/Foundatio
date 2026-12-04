@@ -233,10 +233,11 @@ public abstract class JobWorkerTestsBase : TestWithLoggingBase
         Assert.Equal(["cron:worker-suite.tick:20260101T000000Z", "cron:worker-suite.tick:20260101T000500Z"], jobs.Select(j => j.Id).Order(StringComparer.Ordinal));
         Assert.All(jobs, j => Assert.Equal("worker-suite.tick", j.ScheduleName));
 
+        // Starting the host starts its scheduler too, which may catch up the schedule's latest real occurrence as a third job.
         await first.StartWorkersAsync(TestCancellationToken);
         foreach (var job in jobs)
             Assert.Equal((JobState.Succeeded, 1), await StateAndAttemptAsync(new JobHandle(job.Id, first.Jobs)));
-        Assert.Equal(2, _probe.Ticks);
+        Assert.InRange(_probe.Ticks, 2, 3);
     }
 
     private async Task<(JobState State, int Attempt)> StateAndAttemptAsync(JobHandle handle)
