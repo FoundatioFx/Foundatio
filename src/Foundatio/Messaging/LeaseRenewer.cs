@@ -18,61 +18,56 @@ namespace Foundatio.Messaging;
 /// before it ends is marked lost, as the job worker does with a job's lease: its handler is cancelled and it is never
 /// settled, since the broker may already have given it to another consumer.
 /// </summary>
-internal sealed class LeaseRenewer : IDisposable
+internal sealed class LeaseRenewer : LeaseTracker<MessageDelivery, LeaseRenewer.Outcome>
 {
     private static readonly TimeSpan OwnershipCheckInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan FirstRetryDelay = TimeSpan.FromMilliseconds(50);
-    private static readonly TimeSpan MinRenewTimeout = TimeSpan.FromMilliseconds(500);
-    private static readonly TimeSpan MaxRenewTimeout = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan TimerResolution = TimeSpan.FromMilliseconds(5);
-    private static readonly TimeSpan MaxLeaseMargin = TimeSpan.FromSeconds(5);
 
-    private readonly TimeSpan _leaseDuration;
-    private readonly TimeSpan _interval;
-    private readonly TimeSpan _margin;
+    private readonly long _leaseDuration;
+    private readonly long _interval;
+    private readonly long _margin;
+    private readonly long _ownershipCheckInterval;
+    private readonly long _firstRetryDelay;
     private readonly bool _leaseExpiration;
-    private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
-    private readonly object _lock = new();
-    private readonly HashSet<MessageDelivery> _deliveries = [];
-    private readonly ITimer _timer;
-    private DateTimeOffset? _timerDueAt;
-    private bool _disposed;
 
     public LeaseRenewer(TimeSpan leaseDuration, bool leaseExpiration, TimeProvider timeProvider, ILogger logger)
+        : base(timeProvider, leaseExpiration, wallClock: true, renewalTimeoutClock: System.TimeProvider.System)
     {
-        _leaseDuration = leaseDuration;
         _leaseExpiration = leaseExpiration;
-        _timeProvider = timeProvider;
         _logger = logger;
+        _leaseDuration = ToUnits(leaseDuration);
+        _ownershipCheckInterval = ToUnits(OwnershipCheckInterval);
+        _firstRetryDelay = ToUnits(FirstRetryDelay);
 
         // A third of the way through the lease leaves two thirds to retry a renewal that failed.
-        _interval = TimeSpan.FromTicks(Math.Max(1, leaseDuration.Ticks / 3));
+        _interval = Math.Max(1, _leaseDuration / 3);
 
         // How long before its end a lease that could not be renewed counts as lost, as for jobs.
-        _margin = TimeSpan.FromTicks(Math.Min(leaseDuration.Ticks / 4, MaxLeaseMargin.Ticks));
+        _margin = ToUnits(GetLeaseMargin(leaseDuration));
 
         // Without lease expiration, renewing only asks whether the delivery is still ours (a revoked Kafka partition), so ask often.
-        if (!leaseExpiration && _interval > OwnershipCheckInterval)
-            _interval = OwnershipCheckInterval;
+        if (!leaseExpiration && _interval > _ownershipCheckInterval)
+            _interval = _ownershipCheckInterval;
+    }
 
-        // Renewals must not run in the context (activity, message context) of whoever created the processor.
-        if (ExecutionContext.IsFlowSuppressed())
-        {
-            _timer = CreateTimer();
-        }
-        else
-        {
-            using (ExecutionContext.SuppressFlow())
-                _timer = CreateTimer();
-        }
+    /// <summary>What a renewal returned.</summary>
+    internal struct Outcome
+    {
+        /// <summary>The broker no longer leases the message to this consumer.</summary>
+        public bool Lost;
+
+        /// <summary>Why the renewal failed, to be retried after <see cref="RetryIn"/>.</summary>
+        public Exception? Error;
+
+        public TimeSpan RetryIn;
     }
 
     /// <summary>Starts renewing deliveries that were just received.</summary>
     public void Track(IReadOnlyList<MessageDelivery> deliveries)
     {
-        var now = _timeProvider.GetUtcNow();
-        lock (_lock)
+        long now = Now();
+        lock (Sync)
         {
             foreach (var delivery in deliveries)
                 TrackLocked(delivery, now, renewNow: false);
@@ -82,32 +77,9 @@ internal sealed class LeaseRenewer : IDisposable
     /// <summary>Starts renewing a delivery again; with <paramref name="renewNow"/>, the first renewal is due at once.</summary>
     public void Track(MessageDelivery delivery, bool renewNow)
     {
-        var now = _timeProvider.GetUtcNow();
-        lock (_lock)
+        long now = Now();
+        lock (Sync)
             TrackLocked(delivery, now, renewNow);
-    }
-
-    /// <summary>Stops renewing a delivery, cancelling and waiting for a renewal in flight.</summary>
-    public async Task UntrackAsync(MessageDelivery delivery)
-    {
-        Task? renewal;
-        CancellationTokenSource? cancellation;
-        lock (_lock)
-        {
-            if (!delivery.Tracked)
-                return;
-
-            delivery.Tracked = false;
-            _deliveries.Remove(delivery);
-            renewal = delivery.Renewal;
-            cancellation = delivery.RenewalCancellation;
-        }
-
-        if (renewal is null)
-            return;
-
-        TryCancel(cancellation);
-        await renewal.AnyContext();
     }
 
     /// <summary>
@@ -123,19 +95,17 @@ internal sealed class LeaseRenewer : IDisposable
         if (!_leaseExpiration)
             return false;
 
-        var now = _timeProvider.GetUtcNow();
-        if (now.UtcTicks < delivery.LostAtTicks)
+        long now = Now();
+        if (now < delivery.LostAt)
             return false;
 
         CancellationTokenSource? renewal;
-        lock (_lock)
+        lock (Sync)
         {
             if (!delivery.Tracked || delivery.LostAt > now)
                 return delivery.IsLeaseLost;
 
-            delivery.Tracked = false;
-            _deliveries.Remove(delivery);
-            renewal = delivery.RenewalCancellation;
+            renewal = RemoveLocked(delivery);
         }
 
         delivery.MarkLeaseLost();
@@ -151,9 +121,9 @@ internal sealed class LeaseRenewer : IDisposable
     {
         List<MessageDelivery>? lost = null;
         List<CancellationTokenSource>? renewals = null;
-        lock (_lock)
+        lock (Sync)
         {
-            foreach (var delivery in _deliveries)
+            foreach (var delivery in LeasesLocked)
             {
                 if (delivery.Receiver == receiver)
                     (lost ??= []).Add(delivery);
@@ -164,9 +134,7 @@ internal sealed class LeaseRenewer : IDisposable
 
             foreach (var delivery in lost)
             {
-                delivery.Tracked = false;
-                _deliveries.Remove(delivery);
-                if (delivery.RenewalCancellation is { } cancellation)
+                if (RemoveLocked(delivery) is { } cancellation)
                     (renewals ??= []).Add(cancellation);
             }
         }
@@ -181,248 +149,108 @@ internal sealed class LeaseRenewer : IDisposable
         }
     }
 
-    public void Dispose()
+    protected override async Task<Outcome> RenewCoreAsync(MessageDelivery delivery, CancellationToken cancellationToken)
     {
-        List<CancellationTokenSource> renewals = [];
-        lock (_lock)
-        {
-            if (_disposed)
-                return;
-
-            _disposed = true;
-            foreach (var delivery in _deliveries)
-            {
-                delivery.Tracked = false;
-                if (delivery.RenewalCancellation is { } cancellation)
-                    renewals.Add(cancellation);
-            }
-
-            _deliveries.Clear();
-        }
-
-        _timer.Dispose();
-        foreach (var cancellation in renewals)
-            TryCancel(cancellation);
-    }
-
-    private void TrackLocked(MessageDelivery delivery, DateTimeOffset now, bool renewNow)
-    {
-        if (_disposed || delivery.Tracked || delivery.IsLeaseLost)
-            return;
-
-        if (!renewNow)
-            SetLease(delivery, delivery.Message.LeaseExpiresAt ?? now + _leaseDuration, now);
-
-        delivery.RenewAt = renewNow ? now : now + GetRenewInterval(delivery, now);
-        delivery.RenewalFailures = 0;
-        delivery.Tracked = true;
-        _deliveries.Add(delivery);
-        ScheduleLocked(delivery.RenewAt, now);
-    }
-
-    private void OnTimer()
-    {
-        List<MessageDelivery>? expired = null;
-        List<CancellationTokenSource>? renewals = null;
-        lock (_lock)
-        {
-            _timerDueAt = null;
-            if (_disposed)
-                return;
-
-            var now = _timeProvider.GetUtcNow();
-            List<MessageDelivery>? due = null;
-            DateTimeOffset? next = null;
-            foreach (var delivery in _deliveries)
-            {
-                if (_leaseExpiration)
-                {
-                    if (delivery.LostAt <= now + TimerResolution)
-                    {
-                        (expired ??= []).Add(delivery);
-                        continue;
-                    }
-
-                    if (next is null || delivery.LostAt < next)
-                        next = delivery.LostAt;
-                }
-
-                if (delivery.Renewal is not null)
-                    continue;
-
-                if (delivery.RenewAt <= now + TimerResolution)
-                    (due ??= []).Add(delivery);
-                else if (next is null || delivery.RenewAt < next)
-                    next = delivery.RenewAt;
-            }
-
-            if (expired is not null)
-            {
-                foreach (var delivery in expired)
-                {
-                    delivery.Tracked = false;
-                    _deliveries.Remove(delivery);
-                    if (delivery.RenewalCancellation is { } cancellation)
-                        (renewals ??= []).Add(cancellation);
-                }
-            }
-
-            if (due is not null)
-            {
-                foreach (var delivery in due)
-                {
-                    var cancellation = new CancellationTokenSource();
-                    delivery.RenewalCancellation = cancellation;
-                    delivery.Renewal = Task.Run(() => RenewAsync(delivery, cancellation), CancellationToken.None);
-                }
-            }
-
-            if (next is { } at)
-                ScheduleLocked(at, now);
-        }
-
-        if (expired is null)
-            return;
-
-        foreach (var delivery in expired)
-        {
-            _logger.LogWarning("Could not renew the lease on message {MessageId} before it ran out; cancelling its handler, and another consumer may receive it",
-                delivery.Message.MessageId);
-            delivery.MarkLeaseLost();
-        }
-
-        // A renewal still in flight finds its delivery untracked and leaves it lost.
-        if (renewals is not null)
-        {
-            foreach (var cancellation in renewals)
-                TryCancel(cancellation);
-        }
-    }
-
-    private async Task RenewAsync(MessageDelivery delivery, CancellationTokenSource cancellation)
-    {
-        // Half the time left before the delivery counts as lost, so a call that hangs times out with room to retry it.
-        var started = _timeProvider.GetUtcNow();
-        cancellation.CancelAfter(Clamp(TimeSpan.FromTicks((delivery.LostAt - started).Ticks / 2), MinRenewTimeout, MaxRenewTimeout));
-
-        bool lost = false;
-        Exception? error = null;
         try
         {
-            await delivery.Receiver.RenewAsync(delivery.Message, cancellation.Token).AnyContext();
+            await delivery.Receiver.RenewAsync(delivery.Message, cancellationToken).AnyContext();
+            return default;
         }
         catch (Exception ex) when (ex is MessageLeaseLostException or ObjectDisposedException)
         {
             // A disposed receiver or transport has released the message, so it may already be with another consumer.
-            lost = true;
+            return new Outcome { Lost = true };
         }
         catch (Exception ex)
         {
-            error = ex;
+            return new Outcome { Error = ex };
         }
+    }
 
-        bool tracked;
-        var retryIn = TimeSpan.Zero;
-        lock (_lock)
+    protected override bool OnRenewedLocked(MessageDelivery delivery, ref Outcome outcome, long started, long now)
+    {
+        if (outcome.Lost)
+            return false;
+
+        if (outcome.Error is null)
         {
-            delivery.Renewal = null;
-            delivery.RenewalCancellation = null;
-            tracked = delivery.Tracked;
-            if (tracked)
-            {
-                var now = _timeProvider.GetUtcNow();
-                if (lost)
-                {
-                    delivery.Tracked = false;
-                    _deliveries.Remove(delivery);
-                }
-                else if (error is null)
-                {
-                    SetLease(delivery, delivery.Message.LeaseExpiresAt ?? started + _leaseDuration, started);
-                    delivery.RenewalFailures = 0;
-                    delivery.RenewAt = now + GetRenewInterval(delivery, now);
-                    ScheduleLocked(delivery.RenewAt, now);
-                }
-                else
-                {
-                    retryIn = GetRetryDelay(++delivery.RenewalFailures, delivery.LeaseExpiresAt - now);
-                    delivery.RenewAt = now + retryIn;
-                    ScheduleLocked(delivery.RenewAt, now);
-                }
-            }
+            SetLease(delivery, GetLeaseEnd(delivery, started + _leaseDuration), started);
+            delivery.RenewalFailures = 0;
+            delivery.RenewAt = now + GetRenewInterval(delivery, now);
+            return true;
         }
 
-        cancellation.Dispose();
-        if (!tracked)
+        long retryIn = GetRetryDelay(++delivery.RenewalFailures, delivery.LeaseExpiresAt - now);
+        outcome.RetryIn = ToTimeSpan(retryIn);
+        delivery.RenewAt = now + retryIn;
+        return true;
+    }
+
+    protected override void OnRenewed(MessageDelivery delivery, in Outcome outcome)
+    {
+        if (outcome.Lost)
+            delivery.MarkLeaseLost();
+        else if (outcome.Error is not null)
+            _logger.LogWarning(outcome.Error, "Could not renew the lease on message {MessageId}; retrying in {Delay}", delivery.Message.MessageId, outcome.RetryIn);
+    }
+
+    protected override void OnLeaseExpired(MessageDelivery delivery)
+    {
+        _logger.LogWarning("Could not renew the lease on message {MessageId} before it ran out; cancelling its handler, and another consumer may receive it",
+            delivery.Message.MessageId);
+        delivery.MarkLeaseLost();
+    }
+
+    private void TrackLocked(MessageDelivery delivery, long now, bool renewNow)
+    {
+        if (IsDisposedLocked || delivery.Tracked || delivery.IsLeaseLost)
             return;
 
-        if (lost)
-            delivery.MarkLeaseLost();
-        else if (error is not null)
-            _logger.LogWarning(error, "Could not renew the lease on message {MessageId}; retrying in {Delay}", delivery.Message.MessageId, retryIn);
+        if (!renewNow)
+            SetLease(delivery, GetLeaseEnd(delivery, now + _leaseDuration), now);
+
+        delivery.RenewAt = renewNow ? now : now + GetRenewInterval(delivery, now);
+        delivery.RenewalFailures = 0;
+        TrackLocked(delivery, now);
     }
+
+    /// <summary>The broker's own lease end when the transport reports it; otherwise <paramref name="requested"/>.</summary>
+    private static long GetLeaseEnd(MessageDelivery delivery, long requested) => delivery.Message.LeaseExpiresAt?.UtcTicks ?? requested;
 
     /// <summary>
     /// Records the end of a lease the broker granted at <paramref name="grantedAt"/> or later, and when it counts as lost
     /// without a renewal: <see cref="_margin"/> before its end, and at most a quarter of its length.
     /// </summary>
-    private void SetLease(MessageDelivery delivery, DateTimeOffset expiresAt, DateTimeOffset grantedAt)
+    private void SetLease(MessageDelivery delivery, long expiresAt, long grantedAt)
     {
-        long length = Math.Max(0, (expiresAt - grantedAt).Ticks);
+        long length = Math.Max(0, expiresAt - grantedAt);
         delivery.LeaseExpiresAt = expiresAt;
-        delivery.LostAt = expiresAt - TimeSpan.FromTicks(Math.Min(_margin.Ticks, length / 4));
+        delivery.LostAt = expiresAt - Math.Min(_margin, length / 4);
     }
 
     /// <summary>
     /// A third of the requested lease or, when the broker decides the lease, a third of what is left of it, never less
     /// than <see cref="FirstRetryDelay"/>. Without lease expiration, at most <see cref="OwnershipCheckInterval"/>.
     /// </summary>
-    private TimeSpan GetRenewInterval(MessageDelivery delivery, DateTimeOffset now)
+    private long GetRenewInterval(MessageDelivery delivery, long now)
     {
         if (delivery.Message.LeaseExpiresAt is null)
             return _interval;
 
-        var interval = TimeSpan.FromTicks((delivery.LeaseExpiresAt - now).Ticks / 3);
-        if (!_leaseExpiration && interval > OwnershipCheckInterval)
-            interval = OwnershipCheckInterval;
+        long interval = (delivery.LeaseExpiresAt - now) / 3;
+        if (!_leaseExpiration && interval > _ownershipCheckInterval)
+            interval = _ownershipCheckInterval;
 
-        return interval < FirstRetryDelay ? FirstRetryDelay : interval;
+        return interval < _firstRetryDelay ? _firstRetryDelay : interval;
     }
 
     /// <summary>Backs off from <see cref="FirstRetryDelay"/>, at most to the renewal interval, and to half of what is left of the lease.</summary>
-    private TimeSpan GetRetryDelay(int failures, TimeSpan remaining)
+    private long GetRetryDelay(int failures, long remaining)
     {
-        var delay = TimeSpan.FromTicks(Math.Min(FirstRetryDelay.Ticks * (1L << Math.Min(failures - 1, 20)), _interval.Ticks));
-        if (remaining > TimeSpan.Zero && delay.Ticks > remaining.Ticks / 2)
-            delay = TimeSpan.FromTicks(remaining.Ticks / 2);
+        long delay = Math.Min(_firstRetryDelay * (1L << Math.Min(failures - 1, 20)), _interval);
+        if (remaining > 0 && delay > remaining / 2)
+            delay = remaining / 2;
 
-        return delay < FirstRetryDelay ? FirstRetryDelay : delay;
-    }
-
-    private void ScheduleLocked(DateTimeOffset at, DateTimeOffset now)
-    {
-        if (_disposed || _timerDueAt is { } dueAt && dueAt <= at)
-            return;
-
-        _timerDueAt = at;
-        var delay = at - now;
-
-        // Never zero: a fake time provider fires a due timer synchronously, inside this lock.
-        _timer.Change(delay < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : delay, Timeout.InfiniteTimeSpan);
-    }
-
-    private ITimer CreateTimer() => _timeProvider.CreateTimer(static state => ((LeaseRenewer)state!).OnTimer(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-
-    private static TimeSpan Clamp(TimeSpan value, TimeSpan min, TimeSpan max) => value < min ? min : value > max ? max : value;
-
-    private static void TryCancel(CancellationTokenSource? cancellation)
-    {
-        try
-        {
-            cancellation?.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
+        return delay < _firstRetryDelay ? _firstRetryDelay : delay;
     }
 }

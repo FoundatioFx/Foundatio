@@ -12,7 +12,7 @@ namespace Foundatio.Messaging;
 /// One received message and its lease. The processor's <see cref="LeaseRenewer"/> renews the lease from the moment the
 /// message is received until it is settled, whether it is being handled or waiting behind an earlier message of its group.
 /// </summary>
-internal sealed class MessageDelivery
+internal sealed class MessageDelivery : TrackedLease
 {
     /// <summary>How long a settlement may take. Settlement never uses the handler's token.</summary>
     public static readonly TimeSpan SettleTimeout = TimeSpan.FromSeconds(15);
@@ -23,7 +23,6 @@ internal sealed class MessageDelivery
     private readonly TimeProvider? _slotClock;
     private CancellationTokenSource? _handlerCancellation;
     private int _leaseLost;
-    private long _lostAtTicks;
     private int _settling;
 
     /// <param name="receiver">The receiver that received it.</param>
@@ -59,21 +58,11 @@ internal sealed class MessageDelivery
     public bool IsSettling => Volatile.Read(ref _settling) == 1;
 
     // Renewal state, read and written only under the renewer's lock.
-    internal bool Tracked { get; set; }
-    internal DateTimeOffset LeaseExpiresAt { get; set; }
-    internal DateTimeOffset LostAt
-    {
-        get => new(Volatile.Read(ref _lostAtTicks), TimeSpan.Zero);
-        set => Volatile.Write(ref _lostAtTicks, value.UtcTicks);
-    }
 
-    /// <summary><see cref="LostAt"/> in UTC ticks, readable without the renewer's lock.</summary>
-    internal long LostAtTicks => Volatile.Read(ref _lostAtTicks);
+    /// <summary>When the lease ends, in UTC ticks.</summary>
+    internal long LeaseExpiresAt { get; set; }
 
-    internal DateTimeOffset RenewAt { get; set; }
     internal int RenewalFailures { get; set; }
-    internal Task? Renewal { get; set; }
-    internal CancellationTokenSource? RenewalCancellation { get; set; }
 
     /// <summary>
     /// Set by the processor before the delivery is handled: the handler slots its sequence still holds, its own and one
