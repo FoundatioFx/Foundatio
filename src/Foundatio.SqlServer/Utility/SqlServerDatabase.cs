@@ -35,14 +35,16 @@ internal sealed class SqlServerDatabase
         ValidateSchema(schema);
         try
         {
-            ConnectionString = new SqlConnectionStringBuilder(connectionString);
+            // The component's own connections never join an ambient System.Transactions transaction: only writes through a
+            // SqlServerTransactionScope take part in the caller's transaction.
+            ConnectionString = new SqlConnectionStringBuilder(connectionString) { Enlist = false };
         }
         catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException)
         {
             throw new ArgumentException($"The SQL Server connection string is not valid: {ex.Message}", nameof(connectionString), ex);
         }
 
-        _connectionString = connectionString;
+        _connectionString = ConnectionString.ConnectionString;
         _component = component;
         _schemaScript = schemaScript;
         Schema = schema;
@@ -131,7 +133,7 @@ internal sealed class SqlServerDatabase
         lock (_lock)
         {
             if (_ready is null || _ready.IsFaulted || _ready.IsCanceled)
-                _ready = CreateSchemaAsync();
+                _ready = RunDetached(CreateSchemaAsync);
 
             return _ready.IsCompletedSuccessfully ? Task.CompletedTask : _ready.WaitAsync(cancellationToken);
         }
@@ -155,6 +157,20 @@ internal sealed class SqlServerDatabase
         }
 
         await transaction.CommitAsync().AnyContext();
+    }
+
+    /// <summary>
+    /// Starts <paramref name="work"/> on the thread pool without the caller's execution context, so a loop or the schema
+    /// creation started from inside an app's <c>TransactionScope</c>, <see cref="SqlServerTransactionScope"/> or
+    /// activity doesn't inherit it.
+    /// </summary>
+    public static Task RunDetached(Func<Task> work)
+    {
+        if (ExecutionContext.IsFlowSuppressed())
+            return Task.Run(work);
+
+        using (ExecutionContext.SuppressFlow())
+            return Task.Run(work);
     }
 
     /// <summary>Quotes an identifier with brackets.</summary>

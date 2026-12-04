@@ -92,6 +92,21 @@ public class SqlServerLockTests(ITestOutputHelper output) : LockTestBase(output)
     }
 
     [Fact]
+    public async Task AcquireAsync_InsideAnAmbientTransactionScopeThatRollsBack_StillHoldsTheLock()
+    {
+        var provider = GetLockProvider();
+        string resource = System.Guid.NewGuid().ToString("N");
+        ILock? held;
+        using (new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled))
+            held = await provider.AcquireAsync(resource, System.TimeSpan.FromMinutes(1), cancellationToken: TestCancellationToken);
+
+        Assert.True(await provider.IsLockedAsync(resource));
+        Assert.Null(await GetLockProvider().TryAcquireAsync(resource, cancellationToken: new System.Threading.CancellationToken(true)));
+        await held.ReleaseAsync();
+        Assert.False(await provider.IsLockedAsync(resource));
+    }
+
+    [Fact]
     public async Task GetSchemaScript_CreatesTheLocksTable()
     {
         string schema = "locks_" + System.Guid.NewGuid().ToString("N")[..8];

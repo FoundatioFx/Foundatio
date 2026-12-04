@@ -1239,6 +1239,37 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
         Assert.Null(await Store.CreateAsync(succeeded, TestCancellationToken));
     }
 
+    /// <summary>
+    /// A store's own writes never join an ambient <see cref="System.Transactions.TransactionScope"/>: a job created
+    /// inside one that rolls back, as the store's first call, is still stored, and a scope that completes is not broken
+    /// by the store's work.
+    /// </summary>
+    [Fact]
+    public async Task Operations_InsideAnAmbientTransactionScope_AreNotPartOfIt()
+    {
+        string name = NewName();
+        var rolledBack = NewJob(name);
+        var completed = NewJob(name) with { AvailableAt = rolledBack.AvailableAt.AddSeconds(1) };
+        using (new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled))
+        {
+            Assert.Equal(rolledBack.Id, await Store.CreateAsync(rolledBack, TestCancellationToken));
+            Assert.Equal(rolledBack.Id, (await Store.GetAsync(rolledBack.Id, TestCancellationToken))?.Id);
+        }
+
+        using (var scope = new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled))
+        {
+            Assert.Equal(completed.Id, await Store.CreateAsync(completed, TimeSpan.Zero, TestCancellationToken));
+            Assert.Equal(2, await Store.CountAsync(JobState.Queued, name, TestCancellationToken));
+            Assert.Equal(2, (await Store.QueryAsync(new JobQuery { Name = name }, TestCancellationToken)).Jobs.Count);
+            scope.Complete();
+        }
+
+        var claimed = await Store.ClaimBatchAsync(Claim(name), 10, TestCancellationToken);
+        Assert.Equal(new[] { rolledBack.Id, completed.Id }.Order(StringComparer.Ordinal), claimed.Select(j => j.Id).Order(StringComparer.Ordinal));
+        foreach (var job in claimed)
+            Assert.True(await Store.CompleteAsync(job.Id, job.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromMinutes(1)), TestCancellationToken));
+    }
+
     /// <summary>A job name no other test uses.</summary>
     protected static string NewName() => $"job-{Guid.NewGuid():N}"[..16];
 

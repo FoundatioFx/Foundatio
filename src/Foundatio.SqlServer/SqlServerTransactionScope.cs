@@ -13,7 +13,8 @@ namespace Foundatio.SqlServer;
 /// <para>
 /// The scope flows with the async call: code awaited inside it, such as <c>IMessageClient.SendAsync</c> or
 /// <c>IJobClient.EnqueueAsync</c>, writes on <see cref="Connection"/> in <see cref="Transaction"/>. Only those writes join
-/// it; receiving, claiming and everything else uses the store's or transport's own connections. The connection must be
+/// it; receiving, claiming and everything else uses the store's or transport's own connections, which never join an
+/// ambient <c>System.Transactions.TransactionScope</c>. The connection must be
 /// open, and to the database the store or transport uses: a write through a connection to another database throws
 /// <see cref="InvalidOperationException"/>. Don't use the connection for anything else concurrently while a send is in
 /// flight; SqlClient connections are not thread safe.

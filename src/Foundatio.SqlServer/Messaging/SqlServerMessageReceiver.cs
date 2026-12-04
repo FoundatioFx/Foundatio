@@ -101,7 +101,7 @@ internal sealed class SqlServerMessageReceiver : IMessageReceiver
             """;
 
         if (source.Kind == MessageSourceKind.InstanceSubscription)
-            _heartbeat = Task.Run(HeartbeatAsync);
+            _heartbeat = SqlServerDatabase.RunDetached(HeartbeatAsync);
     }
 
     public MessageSource Source { get; }

@@ -81,6 +81,29 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
     }
 
     [Fact]
+    public async Task Create_ThroughAConnectionOpenedInAnAmbientTransactionScope_JoinsIt()
+    {
+        var committed = NewJob();
+        var rolledBack = NewJob(committed.Name);
+        foreach (var (job, complete) in new[] { (committed, true), (rolledBack, false) })
+        {
+            using var ambient = new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled);
+            await using (var connection = new SqlConnection(ConnectionString))
+            {
+                await connection.OpenAsync(TestCancellationToken);
+                using (new SqlServerTransactionScope(connection))
+                    Assert.Equal(job.Id, await Store.CreateAsync(job, TestCancellationToken));
+            }
+
+            if (complete)
+                ambient.Complete();
+        }
+
+        Assert.Equal(committed.Id, (await Store.GetAsync(committed.Id, TestCancellationToken))?.Id);
+        Assert.Null(await Store.GetAsync(rolledBack.Id, TestCancellationToken));
+    }
+
+    [Fact]
     public async Task Create_InsideATransactionScopeOnAnotherDatabase_Throws()
     {
         string other = await SqlServerTestDatabase.GetAsync("_other");

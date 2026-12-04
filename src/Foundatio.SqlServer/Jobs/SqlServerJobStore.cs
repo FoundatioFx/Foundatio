@@ -903,7 +903,7 @@ public sealed class SqlServerJobStore : IJobStore
                 return;
 
             _nextSweep = Environment.TickCount64 + SweepIntervalMilliseconds;
-            _sweep = Task.Run(SweepAsync);
+            _sweep = SqlServerDatabase.RunDetached(SweepAsync);
         }
 
         _sweep.ContinueWith(static sweep => _ = sweep.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);

@@ -493,7 +493,7 @@ public sealed class SqlServerMessageTransport : IMessageTransport
             return;
 
         lock (_pruneLock)
-            _pruning ??= Task.Run(PruneLoopAsync);
+            _pruning ??= SqlServerDatabase.RunDetached(PruneLoopAsync);
     }
 
     private async Task PruneLoopAsync()

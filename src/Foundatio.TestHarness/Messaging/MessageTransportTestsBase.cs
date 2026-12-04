@@ -2128,6 +2128,46 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
         Assert.Equal([$"{name}-0", $"{name}-1", $"{name}-2", $"{name}-5"], remaining.Select(d => d.MessageId).Order());
     }
 
+    /// <summary>
+    /// A transport used for the first time inside an ambient <see cref="System.Transactions.TransactionScope"/>, one
+    /// that rolls back and then one that completes, doesn't break either scope or itself: the completing scope commits,
+    /// and the transport keeps sending and receiving afterwards. Whether a send inside a rolled-back scope is delivered
+    /// is the transport's choice.
+    /// </summary>
+    [Fact]
+    public async Task SendAndReceive_InsideAnAmbientTransactionScope_LeaveTheScopeAndTheTransportWorking()
+    {
+        var source = MessageSource.Queue(NewName("ambient"));
+        DeleteAfterTest(source);
+        using (new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled))
+            await Transport.SendAsync(MessageDestination.Queue(source.Name), [Message("rolled-back", "rolled-back")], TestCancellationToken);
+
+        using (var scope = new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await Transport.SendAsync(MessageDestination.Queue(source.Name), [Message("completed", "completed")], TestCancellationToken);
+            scope.Complete();
+        }
+
+        await using var receiver = await CreateReceiverAsync(source);
+        await Transport.SendAsync(MessageDestination.Queue(source.Name), [Message("after", "after")], TestCancellationToken);
+        var received = new List<string>();
+        var deadline = DateTime.UtcNow + DeliveryTimeout;
+        while (!received.Contains("after") && DateTime.UtcNow < deadline)
+        {
+            using var scope = new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled);
+            foreach (var message in await receiver.ReceiveAsync(10, TimeSpan.FromSeconds(1), TestCancellationToken))
+            {
+                received.Add(message.MessageId);
+                await receiver.CompleteAsync(message, TestCancellationToken);
+            }
+
+            scope.Complete();
+        }
+
+        Assert.Contains("completed", received);
+        Assert.Contains("after", received);
+    }
+
     /// <summary>Deletes the sources the test created, then disposes every transport it tracked.</summary>
     public override async ValueTask DisposeAsync()
     {

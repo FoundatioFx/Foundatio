@@ -74,6 +74,39 @@ public class SqlServerMessageTransportTests(ITestOutputHelper output) : MessageT
     }
 
     [Fact]
+    public async Task Send_ThroughAConnectionOpenedInAnAmbientTransactionScope_JoinsIt()
+    {
+        // Arrange: a transport whose schema is created by the first send, inside the ambient transaction.
+        var options = CreateOptions() with { Schema = "amb_" + Guid.NewGuid().ToString("N")[..8] };
+        await using var transport = new SqlServerMessageTransport(ConnectionString, options);
+        IMessageTransport sender = transport;
+        var queue = MessageSource.Queue("ambient-" + Guid.NewGuid().ToString("N")[..8]);
+
+        // Act
+        foreach (var (id, complete) in new[] { ("rolled-back", false), ("committed", true) })
+        {
+            using var ambient = new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled);
+            await using (var connection = new SqlConnection(ConnectionString))
+            {
+                await connection.OpenAsync(TestCancellationToken);
+                using (new SqlServerTransactionScope(connection))
+                    await sender.SendAsync(MessageDestination.Queue(queue.Name), [Outgoing(id)], TestCancellationToken);
+            }
+
+            if (complete)
+                ambient.Complete();
+        }
+
+        using (new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled))
+            await sender.SendAsync(MessageDestination.Queue(queue.Name), [Outgoing("not-enlisted")], TestCancellationToken);
+        await sender.SendAsync(MessageDestination.Queue(queue.Name), [Outgoing("canary")], TestCancellationToken);
+
+        // Assert: only the transport's own connections stay out of the ambient transaction.
+        await using var receiver = await sender.CreateReceiverAsync(queue, new ReceiverOptions(), TestCancellationToken);
+        Assert.Equal(["committed", "not-enlisted", "canary"], await ReceiveIdsAsync(receiver, "canary"));
+    }
+
+    [Fact]
     public async Task InstanceSubscription_WhoseHeartbeatLapsed_GetsNoMoreCopies()
     {
         // Arrange
@@ -111,9 +144,11 @@ public class SqlServerMessageTransportTests(ITestOutputHelper output) : MessageT
             SELECT 0;
             """);
 
-        // Act: a transport starts pruning when it is first used.
+        // Act: a transport starts pruning when it is first used, here inside an ambient transaction that rolls back, which
+        // the loop must not inherit.
         await using var transport = new SqlServerMessageTransport(ConnectionString, CreateOptions());
-        await ((IMessageTransport)transport).SendAsync(MessageDestination.Queue("prune-trigger"), [Outgoing("trigger")], TestCancellationToken);
+        using (new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled))
+            await ((IMessageTransport)transport).SendAsync(MessageDestination.Queue("prune-trigger"), [Outgoing("trigger")], TestCancellationToken);
 
         // Assert
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
