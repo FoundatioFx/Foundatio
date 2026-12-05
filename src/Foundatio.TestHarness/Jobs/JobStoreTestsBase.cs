@@ -1264,7 +1264,7 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
             scope.Complete();
         }
 
-        var claimed = await Store.ClaimBatchAsync(Claim(name), 10, TestCancellationToken);
+        var claimed = await Store.ClaimAsync(Claim(name), 10, TestCancellationToken);
         Assert.Equal(new[] { rolledBack.Id, completed.Id }.Order(StringComparer.Ordinal), claimed.Select(j => j.Id).Order(StringComparer.Ordinal));
         foreach (var job in claimed)
             Assert.True(await Store.CompleteAsync(job.Id, job.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromMinutes(1)), TestCancellationToken));

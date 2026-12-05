@@ -133,8 +133,8 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
             .Append(store.CreateAsync(NewJob("in-tx") with { DeduplicationKey = "key-z-" + suffix }, TestCancellationToken));
         var created = await Task.WhenAll(others).WaitAsync(TimeSpan.FromSeconds(5), TestCancellationToken);
         Assert.All(created, Assert.NotNull);
-        var claimed = await store.ClaimAsync(Claim(due.Name), TestCancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestCancellationToken);
-        Assert.Equal(due.Id, claimed?.Id);
+        var claimed = await store.ClaimAsync(Claim(due.Name), 1, TestCancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestCancellationToken);
+        Assert.Equal(due.Id, Assert.Single(claimed).Id);
         await transaction.CommitAsync(TestCancellationToken);
     }
 
@@ -182,7 +182,7 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
         var timeout = TimeSpan.FromSeconds(3);
 
         // Act and assert: the uncommitted job isn't there yet, and nothing waits for its transaction.
-        var claimed = await Store.ClaimBatchAsync(Claim(keyed, plain), 10, TestCancellationToken).WaitAsync(timeout, TestCancellationToken);
+        var claimed = await Store.ClaimAsync(Claim(keyed, plain), 10, TestCancellationToken).WaitAsync(timeout, TestCancellationToken);
         Assert.Equal(new[] { next.Id, other.Id }.Order(StringComparer.Ordinal), claimed.Select(j => j.Id).Order(StringComparer.Ordinal));
         Assert.Equal(1, await Store.CountAsync(JobState.Running, keyed, TestCancellationToken).WaitAsync(timeout, TestCancellationToken));
         Assert.Equal(0, await Store.CountAsync(JobState.Queued, keyed, TestCancellationToken).WaitAsync(timeout, TestCancellationToken));
@@ -216,7 +216,7 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
             var claim = Claim(name) with { WorkerId = $"worker-{worker}" };
             while (Volatile.Read(ref completed) < Keys * PerKey && DateTime.UtcNow < deadline)
             {
-                var jobs = await Store.ClaimBatchAsync(claim, 10, TestCancellationToken);
+                var jobs = await Store.ClaimAsync(claim, 10, TestCancellationToken);
                 foreach (var job in jobs)
                 {
                     Assert.True(await Store.CompleteAsync(job.Id, job.ClaimToken!, JobCompletion.Succeeded(TimeSpan.Zero), TestCancellationToken));
