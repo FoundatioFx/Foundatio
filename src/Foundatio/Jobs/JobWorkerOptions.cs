@@ -62,7 +62,7 @@ public sealed class JobWorkerOptions
     public static TimeProvider ResolveTimeProvider(IServiceProvider services)
     {
         ArgumentNullException.ThrowIfNull(services);
-        return services.GetService<IOptions<JobWorkerOptions>>()?.Value.TimeProvider ?? services.GetService<TimeProvider>() ?? System.TimeProvider.System;
+        return RuntimeDefaults.GetTimeProvider(services.GetService<IOptions<JobWorkerOptions>>()?.Value.TimeProvider, services);
     }
 
     internal void Validate()

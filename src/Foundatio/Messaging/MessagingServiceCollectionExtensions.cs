@@ -5,12 +5,9 @@ using Foundatio;
 using Foundatio.Messaging;
 using Foundatio.Messaging.Transport;
 using Foundatio.Monitoring;
-using Foundatio.Serializer;
 using Foundatio.Testing;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Microsoft.Extensions.DependencyInjection;
@@ -114,10 +111,10 @@ public static class MessagingServiceCollectionExtensions
             ?? "foundatio";
 
         var runtime = new MessagingRuntime(transport, topicTransport, options, types,
-            options.Serializer ?? services.GetService<ISerializer>() ?? DefaultSerializer.Instance,
+            RuntimeDefaults.GetSerializer(options.Serializer, services),
             services.GetRequiredService<IServiceScopeFactory>(),
-            services.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance,
-            options.TimeProvider ?? services.GetService<TimeProvider>() ?? TimeProvider.System,
+            RuntimeDefaults.GetLoggerFactory(services),
+            RuntimeDefaults.GetTimeProvider(options.TimeProvider, services),
             serviceName, serviceNameIsDefault: options.ServiceName is null)
         {
             Observer = services.GetService<IMessagingObserver>(),

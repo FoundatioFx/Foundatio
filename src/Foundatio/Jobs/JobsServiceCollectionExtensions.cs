@@ -5,12 +5,10 @@ using Foundatio;
 using Foundatio.Jobs;
 using Foundatio.Jobs.Store;
 using Foundatio.Monitoring;
-using Foundatio.Serializer;
 using Foundatio.Testing;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Microsoft.Extensions.DependencyInjection;
@@ -76,7 +74,7 @@ public static class JobsServiceCollectionExtensions
             job.UseMiddleware(registrations.Middleware);
         }
 
-        var loggerFactory = services.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance;
+        var loggerFactory = RuntimeDefaults.GetLoggerFactory(services);
         if (jobs.Count > 0)
         {
             var logger = loggerFactory.CreateLogger<JobsRuntime>();
@@ -88,10 +86,10 @@ public static class JobsServiceCollectionExtensions
         }
 
         return new JobsRuntime(store, options, registrations,
-            options.Serializer ?? services.GetService<ISerializer>() ?? DefaultSerializer.Instance,
+            RuntimeDefaults.GetSerializer(options.Serializer, services),
             services.GetRequiredService<IServiceScopeFactory>(),
             loggerFactory,
-            options.TimeProvider ?? services.GetService<TimeProvider>() ?? TimeProvider.System)
+            RuntimeDefaults.GetTimeProvider(options.TimeProvider, services))
         {
             Jobs = jobs,
             Schedules = schedules,

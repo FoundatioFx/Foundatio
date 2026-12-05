@@ -67,7 +67,7 @@ public sealed class MessagingOptions
     public static TimeProvider ResolveTimeProvider(IServiceProvider services)
     {
         ArgumentNullException.ThrowIfNull(services);
-        return services.GetService<IOptions<MessagingOptions>>()?.Value.TimeProvider ?? services.GetService<TimeProvider>() ?? System.TimeProvider.System;
+        return RuntimeDefaults.GetTimeProvider(services.GetService<IOptions<MessagingOptions>>()?.Value.TimeProvider, services);
     }
 
     internal void Validate()
