@@ -70,12 +70,12 @@ internal sealed class WorkTracker
 
     /// <summary>
     /// The clock monitoring uses in <paramref name="services"/>, so work is timed on the clock it runs on:
-    /// <see cref="MessagingOptions.TimeProvider"/>, then <see cref="JobWorkerOptions.TimeProvider"/>, the registered one, or the system clock.
+    /// <see cref="MessagingOptions.TimeProvider"/>, then <see cref="JobsOptions.TimeProvider"/>, the registered one, or the system clock.
     /// </summary>
     public static TimeProvider ResolveTimeProvider(IServiceProvider services)
     {
         return services.GetService<IOptions<MessagingOptions>>()?.Value.TimeProvider
-            ?? services.GetService<IOptions<JobWorkerOptions>>()?.Value.TimeProvider
+            ?? services.GetService<IOptions<JobsOptions>>()?.Value.TimeProvider
             ?? services.GetService<TimeProvider>()
             ?? TimeProvider.System;
     }

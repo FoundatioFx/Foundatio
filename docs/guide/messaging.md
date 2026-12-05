@@ -731,7 +731,7 @@ The harness runs messaging, jobs, its transport and its store on the system cloc
 
 - `o.RetryDelay` replaces the delay of every retry policy: the defaults and each handler's and job's own, and the delay a handler asks for with `context.Retry(delay)`, so a retried message or job runs again after that delay instead of its production backoff. Attempts and `ShouldRetry` are kept.
 - `o.TimeProvider = fakeTimeProvider` runs them on a clock the test moves instead: advance it to make delayed messages, delayed jobs and retries due.
-- Outside the harness, `MessagingOptions.TimeProvider` and `JobWorkerOptions.TimeProvider` (set with `m.Configure(...)` and `j.Configure(...)`) do the same for the app: they default to the registered `TimeProvider`.
+- Outside the harness, `MessagingOptions.TimeProvider` and `JobsOptions.TimeProvider` (set with `m.Configure(...)` and `j.Configure(...)`) do the same for the app: they default to the registered `TimeProvider`.
 
 ### Running work step by step
 

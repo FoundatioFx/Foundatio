@@ -41,7 +41,7 @@ Check these first; work that depends on them stays on the original APIs for now:
 4. Move scheduled jobs: convert each to `IJobHandler` and replace `services.AddCronJob<T>(...)` with `j.AddCronJob<T>(...)`, or schedule it unchanged with `j.AddCronJob<LegacyJob<T>>(...)`. Give each job a stable `[Job(Name = "...")]`. Leave jobs that run continuously on `services.AddJob<T>()`. Check what changes for each schedule in [Moving CRON jobs](#moving-cron-jobs).
 5. Move work items: make each work item record the arguments of an `IJobHandler<TArgs>`, and enqueue with `IJobClient`.
 
-Check concurrency as you move each queue. A `QueueJobBase<T>` handled one entry at a time per process; a handler handles up to `Environment.ProcessorCount` messages at once unless you set `HandlerOptions.MaxConcurrency`, and durable jobs share `JobWorkerOptions.MaxConcurrency` (also the processor count) unless the job type sets its own `MaxConcurrency`. Set `MaxConcurrency = 1` where the old job relied on running alone.
+Check concurrency as you move each queue. A `QueueJobBase<T>` handled one entry at a time per process; a handler handles up to `Environment.ProcessorCount` messages at once unless you set `HandlerOptions.MaxConcurrency`, and durable jobs share `JobsOptions.MaxConcurrency` (also the processor count) unless the job type sets its own `MaxConcurrency`. Set `MaxConcurrency = 1` where the old job relied on running alone.
 
 Message and job names default to the type's full name. Set stable names before your first deployment so later renames are safe.
 

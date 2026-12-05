@@ -84,7 +84,7 @@ public interface IJobStore
     /// Calls <paramref name="onWorkAvailable"/> when a job of one of <paramref name="names"/> may have become claimable,
     /// in any process using the store: created due now, retried at once, released, or freed from waiting for its
     /// <see cref="JobInfo.ConcurrencyKey"/>. Workers wait for it, as well as for their next poll, after a claim finds
-    /// nothing, so a job enqueued by another process starts without waiting up to <c>JobWorkerOptions.PollInterval</c>.
+    /// nothing, so a job enqueued by another process starts without waiting up to <c>JobsOptions.PollInterval</c>.
     /// </summary>
     /// <remarks>
     /// The callback may run on any thread and must return at once. Calls may be spurious, and one that is lost only

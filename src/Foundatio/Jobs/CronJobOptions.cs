@@ -26,8 +26,8 @@ public sealed record CronJobOptions
     /// How long the schedule's jobs are kept after they succeed. Each occurrence's job is kept at least until the
     /// occurrence after next is due, plus a minute, whatever this is: so it runs once, and the newest success stays
     /// visible to the CRON health check until a newer one could have replaced it. Zero keeps none for longer. Use it for schedules that run every few seconds, which would otherwise keep a record of
-    /// every run for <see cref="JobWorkerOptions.RetainSucceededFor"/>. Defaults to the job type's
-    /// <see cref="JobTypeOptions.RetainSucceededFor"/>, then <see cref="JobWorkerOptions.RetainSucceededFor"/>. Applied by
+    /// every run for <see cref="JobsOptions.RetainSucceededFor"/>. Defaults to the job type's
+    /// <see cref="JobTypeOptions.RetainSucceededFor"/>, then <see cref="JobsOptions.RetainSucceededFor"/>. Applied by
     /// the processes that register the schedule and run its job, as <c>AddCronJob&lt;TJob&gt;</c> does.
     /// </summary>
     public TimeSpan? RetainSucceededFor { get; init; }

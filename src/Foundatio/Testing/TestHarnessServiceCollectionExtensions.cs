@@ -51,7 +51,7 @@ public static class TestHarnessServiceCollectionExtensions
         services.RemoveAll<TestHarnessRegistration>();
         services.AddSingleton(_ => new TestHarnessRegistration(options));
         services.PostConfigure<MessagingOptions>(o => o.TimeProvider = timeProvider);
-        services.PostConfigure<JobWorkerOptions>(o => o.TimeProvider = timeProvider);
+        services.PostConfigure<JobsOptions>(o => o.TimeProvider = timeProvider);
         if (options.RetryDelay is { } retryDelay)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(retryDelay, TimeSpan.Zero, nameof(options.RetryDelay));
@@ -61,7 +61,7 @@ public static class TestHarnessServiceCollectionExtensions
                 o.TestRetryDelay = retryDelay;
                 o.DefaultRetryPolicy = o.DefaultRetryPolicy with { Delay = delay };
             });
-            services.PostConfigure<JobWorkerOptions>(o =>
+            services.PostConfigure<JobsOptions>(o =>
             {
                 o.TestRetryDelay = retryDelay;
                 o.DefaultRetryPolicy = o.DefaultRetryPolicy with { Delay = delay };

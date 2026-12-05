@@ -60,7 +60,7 @@ public static class JobsServiceCollectionExtensions
 
     private static JobsRuntime CreateRuntime(IServiceProvider services, JobsRegistrations registrations)
     {
-        var options = services.GetRequiredService<IOptions<JobWorkerOptions>>().Value;
+        var options = services.GetRequiredService<IOptions<JobsOptions>>().Value;
         options.Validate();
 
         var store = services.GetService<TestHarnessRegistration>()?.Store

@@ -28,7 +28,7 @@ public sealed class FoundatioJobsBuilder
     /// <summary>Stores jobs in memory. They are lost when the process stops, and are not shared between processes.</summary>
     public FoundatioJobsBuilder UseInMemory()
     {
-        UseStore(sp => new InMemoryJobStore(JobWorkerOptions.ResolveTimeProvider(sp)));
+        UseStore(sp => new InMemoryJobStore(JobsOptions.ResolveTimeProvider(sp)));
         if (!TestHarnessRegistration.IsRegistered(Services))
             Services.AddSingleton<ProcessLocalJobStore>();
 
@@ -63,11 +63,11 @@ public sealed class FoundatioJobsBuilder
     }
 
     /// <summary>
-    /// Changes <see cref="JobWorkerOptions"/>. The same as <c>services.Configure&lt;JobWorkerOptions&gt;(configure)</c>:
+    /// Changes <see cref="JobsOptions"/>. The same as <c>services.Configure&lt;JobsOptions&gt;(configure)</c>:
     /// callbacks from both, and options bound from configuration, run in the order they were added when jobs are
     /// first resolved.
     /// </summary>
-    public FoundatioJobsBuilder Configure(Action<JobWorkerOptions> configure)
+    public FoundatioJobsBuilder Configure(Action<JobsOptions> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
         Services.Configure(configure);
@@ -147,7 +147,7 @@ public sealed class FoundatioJobsBuilder
     /// out, of the jobs its CRON schedules enqueue, and those <paramref name="configure"/> adds, every
     /// <see cref="JobBacklogMetricsOptions.Interval"/> while the host runs, from the job store; the gauge reports the
     /// latest counts. <c>queued</c> includes jobs waiting for a delay or a retry; <c>failed</c> counts failed jobs the
-    /// store still keeps (<see cref="JobWorkerOptions.RetainFailedFor"/>). Every process that adds it reports the same
+    /// store still keeps (<see cref="JobsOptions.RetainFailedFor"/>). Every process that adds it reports the same
     /// counts, so aggregate them with <c>max</c>, not <c>sum</c>. A name whose count fails is logged as a warning and
     /// reports nothing until its next count.
     /// </remarks>

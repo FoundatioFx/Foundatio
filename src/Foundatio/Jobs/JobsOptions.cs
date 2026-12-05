@@ -12,7 +12,7 @@ namespace Foundatio.Jobs;
 /// <see cref="TimeProvider"/>, which also apply where jobs are only enqueued, such as a web process that runs none.
 /// Set them with <c>AddFoundatioJobs(j =&gt; j.Configure(o =&gt; ...))</c>.
 /// </summary>
-public sealed class JobWorkerOptions
+public sealed class JobsOptions
 {
     /// <summary>How many jobs this instance runs at once. Defaults to the processor count.</summary>
     public int MaxConcurrency { get; set; } = Environment.ProcessorCount;
@@ -67,7 +67,7 @@ public sealed class JobWorkerOptions
     public static TimeProvider ResolveTimeProvider(IServiceProvider services)
     {
         ArgumentNullException.ThrowIfNull(services);
-        return RuntimeDefaults.GetTimeProvider(services.GetService<IOptions<JobWorkerOptions>>()?.Value.TimeProvider, services);
+        return RuntimeDefaults.GetTimeProvider(services.GetService<IOptions<JobsOptions>>()?.Value.TimeProvider, services);
     }
 
     internal void Validate()

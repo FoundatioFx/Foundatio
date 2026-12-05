@@ -20,7 +20,7 @@ internal sealed class JobsRuntime
     private volatile JobWorker? _worker;
     private volatile JobScheduler? _scheduler;
 
-    public JobsRuntime(IJobStore store, JobWorkerOptions options, JobsRegistrations registrations, ISerializer serializer,
+    public JobsRuntime(IJobStore store, JobsOptions options, JobsRegistrations registrations, ISerializer serializer,
         IServiceScopeFactory scopeFactory, ILoggerFactory loggerFactory, TimeProvider timeProvider)
     {
         Store = store;
@@ -44,7 +44,7 @@ internal sealed class JobsRuntime
     public DateTimeOffset CreatedAt { get; }
 
     public IJobStore Store { get; }
-    public JobWorkerOptions Options { get; }
+    public JobsOptions Options { get; }
     /// <summary>Every job and CRON schedule registered in this process, including those <see cref="FoundatioJobsBuilder.RunJobsWhere"/> left out.</summary>
     public JobsRegistrations Registrations { get; }
 

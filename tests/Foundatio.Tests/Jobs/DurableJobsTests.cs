@@ -1607,9 +1607,9 @@ public class DurableJobsTests : TestWithLoggingBase
     }
 
     [Fact]
-    public async Task ServicesConfigure_OfJobWorkerOptions_IsApplied()
+    public async Task ServicesConfigure_OfJobsOptions_IsApplied()
     {
-        await using var host = await StartAsync(j => j.AddJob<FlakyJob>(), s => s.Configure<JobWorkerOptions>(o => o.DefaultRetryPolicy = RetryPolicy.None));
+        await using var host = await StartAsync(j => j.AddJob<FlakyJob>(), s => s.Configure<JobsOptions>(o => o.DefaultRetryPolicy = RetryPolicy.None));
 
         var handle = await host.Jobs.EnqueueAsync(new Flaky(FailTimes: 10), cancellationToken: TestCancellationToken);
 
@@ -1619,7 +1619,7 @@ public class DurableJobsTests : TestWithLoggingBase
     }
 
     [Fact]
-    public async Task JobWorkerOptionsTimeProvider_RunsJobsOnItInsteadOfTheRegisteredClock()
+    public async Task JobsOptionsTimeProvider_RunsJobsOnItInsteadOfTheRegisteredClock()
     {
         var registered = new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(-30));
         await using var host = await StartAsync(j => j.UseInMemory().Configure(o => o.TimeProvider = TimeProvider.System).AddJob<ResizeImageJob>(),

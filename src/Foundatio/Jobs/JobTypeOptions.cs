@@ -7,17 +7,17 @@ namespace Foundatio.Jobs;
 public sealed record JobTypeOptions
 {
     /// <summary>
-    /// Defaults to <see cref="JobWorkerOptions.DefaultRetryPolicy"/>, except for a <see cref="LegacyJob{TJob}"/>, which
+    /// Defaults to <see cref="JobsOptions.DefaultRetryPolicy"/>, except for a <see cref="LegacyJob{TJob}"/>, which
     /// defaults to <see cref="Resilience.RetryPolicy.None"/>: a legacy <see cref="IJob"/> was never retried.
     /// </summary>
     public RetryPolicy? RetryPolicy { get; init; }
 
-    /// <summary>How many jobs of this type one instance runs at once. Limited by <see cref="JobWorkerOptions.MaxConcurrency"/>.</summary>
+    /// <summary>How many jobs of this type one instance runs at once. Limited by <see cref="JobsOptions.MaxConcurrency"/>.</summary>
     public int? MaxConcurrency { get; init; }
 
     /// <summary>
     /// How long jobs of this type are kept after they succeed, without their arguments. Zero stops reads returning a
-    /// job as soon as it succeeds. Defaults to <see cref="JobWorkerOptions.RetainSucceededFor"/>; a CRON schedule's
+    /// job as soon as it succeeds. Defaults to <see cref="JobsOptions.RetainSucceededFor"/>; a CRON schedule's
     /// <see cref="CronJobOptions.RetainSucceededFor"/> overrides it for the jobs it creates.
     /// </summary>
     public TimeSpan? RetainSucceededFor { get; init; }

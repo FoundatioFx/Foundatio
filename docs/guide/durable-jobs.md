@@ -70,7 +70,7 @@ builder.Services.AddFoundatioJobs(j => j
 - `UseRedis()` uses the `IConnectionMultiplexer` registered in DI, and the host fails to start without one. To use another connection, call `UseRedis(connection, options)`; to build the options from configuration, pass a `Func<IServiceProvider, RedisJobStoreOptions>`. The connection stays yours. `UseRedis(builder.Configuration.GetConnectionString("Redis")!)` connects and registers the connection for you instead, shared with a messaging `UseRedis` given the same string.
 - `RedisJobStoreOptions` is in `Foundatio.Jobs.Store`. Every process that enqueues or runs the same jobs must use the same `Prefix` and `Database`.
 - The prefix is the store's hash tag, so on a cluster the whole store lives on one shard. Give each application its own prefix.
-- Workers hear of jobs enqueued, retried or released by other processes over Redis pub/sub (sharded on a cluster), so an idle worker starts one within a few milliseconds. Polling every `JobWorkerOptions.PollInterval` (a second) is the fallback for a lost wake-up and finds delayed jobs as they come due.
+- Workers hear of jobs enqueued, retried or released by other processes over Redis pub/sub (sharded on a cluster), so an idle worker starts one within a few milliseconds. Polling every `JobsOptions.PollInterval` (a second) is the fallback for a lost wake-up and finds delayed jobs as they come due.
 
 ### Sharing Redis with a cache
 
@@ -102,7 +102,7 @@ j.UseSqlServer(sp => new SqlServerJobStoreOptions
 - Jobs are rows of a `jobs` table (plus `job_keys` for held concurrency keys) in the `foundatio` schema. The store creates them on first use, which needs permission to create tables. To create them in your migrations instead, set `CreateSchema = false` and run `SqlServerJobStore.GetSchemaScript(options)`, for example `migrationBuilder.Sql(SqlServerJobStore.GetSchemaScript())` in an EF Core migration. Every process that enqueues or runs the same jobs must use the same database and `Schema`.
 - Times come from the database's clock (`SYSUTCDATETIME()`). Claims read due jobs with `UPDLOCK, READPAST`, so workers never wait for each other, and work the same with `READ_COMMITTED_SNAPSHOT` on, as Azure SQL has it.
 - Ids are at most 450 characters, job names 200 and keys 400, and they compare case-sensitively whatever the database's collation.
-- Workers poll the table (`JobWorkerOptions.PollInterval`, a second) for jobs enqueued by other processes; a job enqueued in the same process wakes its worker at once.
+- Workers poll the table (`JobsOptions.PollInterval`, a second) for jobs enqueued by other processes; a job enqueued in the same process wakes its worker at once.
 - Expired jobs are deleted in the background, a few thousand a second at most. Each retained job is a row; keep retention short for high-volume jobs, as with Redis.
 
 To enqueue a job in your own transaction, so it exists only if your changes commit, open a `SqlServerTransactionScope` (or, with EF Core on any job store, the [outbox](./outbox)'s scope):
@@ -121,7 +121,7 @@ Workers in this process are woken when it commits, others see the job at their n
 - **Return** to succeed. **Throw** to fail; the job is retried by its `RetryPolicy` (5 attempts with backoff by default).
 - `IJobContext` gives the job its `JobId`, `Attempt`, `CorrelationId`, `Headers` and `ScheduledFor` (when it was first due, the same on every attempt), and `ReportProgressAsync` to [report progress](#reporting-progress) and a result message.
 - The cancellation token fires when someone calls `CancelAsync`: at once when the job runs in the process that cancels it, otherwise once the worker running it next renews its lease (within about 5 seconds). The job ends as `Cancelled`. If it finishes anyway, the result counts.
-- Stopping the host doesn't cancel running jobs at once. As soon as the host begins stopping, the worker stops claiming and the scheduler stops creating occurrences (message handlers stop receiving at the same moment). The worker then waits up to `JobWorkerOptions.ShutdownTimeout` (20 seconds, set with `j.Configure(o => o.ShutdownTimeout = ...)`) for running jobs to finish, then fires their cancellation token and gives them 5 more seconds. A job interrupted by shutdown is run again later and the interrupted attempt is not counted. Jobs and messages drain at the same time, so keep each `ShutdownTimeout` plus 5 seconds under the host's `HostOptions.ShutdownTimeout` (30 seconds by default) and your orchestrator's grace period.
+- Stopping the host doesn't cancel running jobs at once. As soon as the host begins stopping, the worker stops claiming and the scheduler stops creating occurrences (message handlers stop receiving at the same moment). The worker then waits up to `JobsOptions.ShutdownTimeout` (20 seconds, set with `j.Configure(o => o.ShutdownTimeout = ...)`) for running jobs to finish, then fires their cancellation token and gives them 5 more seconds. A job interrupted by shutdown is run again later and the interrupted attempt is not counted. Jobs and messages drain at the same time, so keep each `ShutdownTimeout` plus 5 seconds under the host's `HostOptions.ShutdownTimeout` (30 seconds by default) and your orchestrator's grace period.
 - The token also fires when the worker can no longer renew the job's lease, shortly before another worker could take it. If the job finishes anyway before another worker claims it, its result is recorded; otherwise it isn't, and the job runs again. A job that stops because of this token runs again at once, using an attempt.
 - Jobs run at least once. Make them safe to repeat.
 - A job is identified by the runtime type of its arguments, so arguments passed as `object` or a base type run the job for their actual type.
@@ -137,7 +137,7 @@ j.AddJob<GenerateReportJob>(new JobTypeOptions
 j.AddJob<GenerateReportJob>(sp => new JobTypeOptions { MaxConcurrency = sp.GetRequiredService<IOptions<ReportSettings>>().Value.Workers });
 ```
 
-Set a job's options once. Registering a job again is fine, and options given later replace the defaults of a registration without them, such as the one `AddCronJob<TJob>` adds; two different sets of options for one job throw. `JobWorkerOptions`, which `j.Configure(...)` changes, is a standard options class, so `services.Configure<JobWorkerOptions>(...)` and configuration binding work too. Job classes are registered in DI as scoped services unless you register them yourself, so `ValidateOnBuild` (on in Development) fails host build when a job needs a service that isn't registered.
+Set a job's options once. Registering a job again is fine, and options given later replace the defaults of a registration without them, such as the one `AddCronJob<TJob>` adds; two different sets of options for one job throw. `JobsOptions`, which `j.Configure(...)` changes, is a standard options class, so `services.Configure<JobsOptions>(...)` and configuration binding work too. Job classes are registered in DI as scoped services unless you register them yourself, so `ValidateOnBuild` (on in Development) fails host build when a job needs a service that isn't registered.
 
 ## Reporting progress
 
@@ -234,7 +234,7 @@ if (await jobs.GetAsync(id) is { State: JobState.Failed } failed && failed.GetAr
     await jobs.EnqueueAsync(arguments);
 ```
 
-Arguments and job names are serialized with `JobWorkerOptions.Serializer`, or the `ISerializer` registered in DI, or a JSON serializer when neither is set. Every process that shares a store must use compatible serializers.
+Arguments and job names are serialized with `JobsOptions.Serializer`, or the `ISerializer` registered in DI, or a JSON serializer when neither is set. Every process that shares a store must use compatible serializers.
 
 ## Tracing and correlation
 
@@ -361,11 +361,11 @@ j.AddCronJob<LegacyJob<NightlyReportJob>>("0 2 * * *");   // runs on a schedule
 await jobs.EnqueueAsync<LegacyJob<QueueStatsJob>>();
 ```
 
-`LegacyJob<T>` is named after `T`: its `[Job(Name = "...")]`, or else `T`'s full name (`MyApp.Jobs.CleanupJob`, not the hosted runner's "Cleanup"), so moving `T` to another namespace renames it. Job names allow only letters, digits, `.`, `_` and `-`, so registering a job with `[Job(Name = "Cleanup Data")]` throws; rename it, which a hosted job doesn't mind. A successful `JobResult`'s message becomes the job's message; a failed result fails the job, without a retry, since an `IJob` was never retried (`JobWorkerOptions.DefaultRetryPolicy` doesn't apply; to retry it, set `RetryPolicy` in `AddLegacyJob<T>(new JobTypeOptions { ... })` or `CronJobOptions.JobTypeOptions`); a cancelled result ends the job as cancelled when it was cancelled, and otherwise (a `JobWithLockBase` whose lock is held elsewhere returns one) succeeds with its message without a retry, as the hosted job runner treats it. A legacy job can't reach `IJobContext`, so [convert it](./migrating-to-messaging#converting-an-ijob-or-jobbase) when you can. A job that should run continuously rather than when enqueued stays on `services.AddJob<T>()` from Foundatio.Extensions.Hosting.
+`LegacyJob<T>` is named after `T`: its `[Job(Name = "...")]`, or else `T`'s full name (`MyApp.Jobs.CleanupJob`, not the hosted runner's "Cleanup"), so moving `T` to another namespace renames it. Job names allow only letters, digits, `.`, `_` and `-`, so registering a job with `[Job(Name = "Cleanup Data")]` throws; rename it, which a hosted job doesn't mind. A successful `JobResult`'s message becomes the job's message; a failed result fails the job, without a retry, since an `IJob` was never retried (`JobsOptions.DefaultRetryPolicy` doesn't apply; to retry it, set `RetryPolicy` in `AddLegacyJob<T>(new JobTypeOptions { ... })` or `CronJobOptions.JobTypeOptions`); a cancelled result ends the job as cancelled when it was cancelled, and otherwise (a `JobWithLockBase` whose lock is held elsewhere returns one) succeeds with its message without a retry, as the hosted job runner treats it. A legacy job can't reach `IJobContext`, so [convert it](./migrating-to-messaging#converting-an-ijob-or-jobbase) when you can. A job that should run continuously rather than when enqueued stays on `services.AddJob<T>()` from Foundatio.Extensions.Hosting.
 
 ## Retention and memory
 
-Finished jobs stay in the store so you can read their results: succeeded jobs for `JobWorkerOptions.RetainSucceededFor` (1 day by default), failed and cancelled jobs for `RetainFailedFor` (7 days). A succeeded job's arguments are dropped when it finishes; failed and cancelled jobs keep theirs so you can see what they were given.
+Finished jobs stay in the store so you can read their results: succeeded jobs for `JobsOptions.RetainSucceededFor` (1 day by default), failed and cancelled jobs for `RetainFailedFor` (7 days). A succeeded job's arguments are dropped when it finishes; failed and cancelled jobs keep theirs so you can see what they were given.
 
 A job type's `JobTypeOptions.RetainSucceededFor` overrides the worker's for its jobs, and a schedule's `CronJobOptions.RetainSucceededFor` overrides both for the jobs it creates. Zero stops reads returning a job once it succeeds, so `WaitForCompletionAsync` can't see the result; use it for jobs nobody reads back. They apply in the process that runs the job, so a schedule's `RetainSucceededFor` takes effect where the schedule is also registered, as `AddCronJob<TJob>` does.
 

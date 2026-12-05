@@ -44,7 +44,7 @@ internal sealed class JobRegistration
     }
 
     /// <summary>
-    /// The job type's retry policy, or null to use <see cref="JobWorkerOptions.DefaultRetryPolicy"/>. A
+    /// The job type's retry policy, or null to use <see cref="JobsOptions.DefaultRetryPolicy"/>. A
     /// <see cref="LegacyJob{TJob}"/> without one doesn't retry, as an <see cref="IJob"/> never was.
     /// </summary>
     public Resilience.RetryPolicy? RetryPolicy => Options.RetryPolicy ?? (IsLegacyJob ? Resilience.RetryPolicy.None : null);

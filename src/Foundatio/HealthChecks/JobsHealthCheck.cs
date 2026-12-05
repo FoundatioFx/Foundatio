@@ -24,7 +24,7 @@ internal sealed class JobsHealthCheck : IHealthCheck
         if (_services.GetService<JobsStatus>() is not { } status)
             return Task.FromResult(new HealthCheckResult(context.Registration.FailureStatus, "Jobs are not configured: call AddFoundatioJobs."));
 
-        var now = JobWorkerOptions.ResolveTimeProvider(_services).GetUtcNow();
+        var now = JobsOptions.ResolveTimeProvider(_services).GetUtcNow();
         return Task.FromResult(ProcessingHealth.Evaluate(status.GetComponents(), "No jobs or CRON schedules are registered", now, _unhealthyAfter, context.Registration.FailureStatus, status.GetEnqueueStatus()));
     }
 }
