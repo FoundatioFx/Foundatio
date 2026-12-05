@@ -120,7 +120,7 @@ On SQS, an empty transport `Prefix` shares queue names with `SQSQueue<T>` and `S
 
 ## Mixing IMessageBus and IMessageClient
 
-While you migrate, `IMessagePublisher`/`IMessageSubscriber` code you can't change yet, such as Foundatio.Repositories' `EntityChanged` notifications, can talk to `IMessageClient` code, when the bus is `m.AddLegacyMessageBus()` on the same transport. For a message type messaging knows, `IMessageBus.PublishAsync` also reaches `AddSubscriber` handlers and `IMessageClient.SubscribeAsync` subscribers, and `IMessageClient.PublishAsync` also reaches `IMessageBus.SubscribeAsync` subscribers. Each subscriber on either API receives a publish once.
+While you migrate, `IMessagePublisher`/`IMessageSubscriber` code you can't change yet, such as Foundatio.Repositories' `EntityChanged` notifications, can talk to `IMessageClient` code, when the bus is `m.AddLegacyMessageBus()` on the same transport. For a message type messaging knows, `IMessageBus.PublishAsync` also reaches `AddSubscriber` handlers and `IEventSubscriber.SubscribeAsync` subscribers, and `IMessageClient.PublishAsync` also reaches `IMessageBus.SubscribeAsync` subscribers. Each subscriber on either API receives a publish once.
 
 Messaging knows a type when it is mapped with `m.MapMessage<T>("name")`, marked with `[Message("name")]`, or handled by a handler you register with `AddSubscriber`/`AddConsumer`. Other types, such as `HybridCacheClient`'s invalidations, stay on the legacy bus and cost nothing extra.
 
