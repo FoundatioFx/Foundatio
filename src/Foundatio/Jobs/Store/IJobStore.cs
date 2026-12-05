@@ -81,6 +81,23 @@ public interface IJobStore
     Task<IReadOnlyList<JobInfo>> ClaimAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Calls <paramref name="onWorkAvailable"/> when a job of one of <paramref name="names"/> may have become claimable,
+    /// in any process using the store: created due now, retried at once, released, or freed from waiting for its
+    /// <see cref="JobInfo.ConcurrencyKey"/>. Workers wait for it, as well as for their next poll, after a claim finds
+    /// nothing, so a job enqueued by another process starts without waiting up to <c>JobWorkerOptions.PollInterval</c>.
+    /// </summary>
+    /// <remarks>
+    /// The callback may run on any thread and must return at once. Calls may be spurious, and one that is lost only
+    /// delays a job until the next poll, so a store may signal more than it needs to, and need not signal for delayed
+    /// jobs coming due or expired leases, which polls find. A store with no way to notify returns null, and workers poll it.
+    /// </remarks>
+    /// <param name="names">The job names the caller claims.</param>
+    /// <param name="onWorkAvailable">Called when a job of one of <paramref name="names"/> may have become claimable.</param>
+    /// <param name="cancellationToken">Cancels subscribing.</param>
+    /// <returns>A subscription that stops the calls when disposed, or null when the store can't notify.</returns>
+    Task<IAsyncDisposable?> SubscribeToWorkAsync(IReadOnlyCollection<string> names, Action onWorkAvailable, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Extends the lease of a running job if <paramref name="claimToken"/> still holds it, including after the lease
     /// expired as long as no other worker has claimed the job since.
     /// </summary>

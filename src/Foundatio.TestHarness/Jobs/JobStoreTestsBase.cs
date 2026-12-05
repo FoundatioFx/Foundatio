@@ -47,6 +47,37 @@ public abstract class JobStoreTestsBase : TestWithLoggingBase
     /// <summary>How long tests poll for a lease or retention to run out on the store's clock before failing.</summary>
     protected virtual TimeSpan ExpiryTimeout => TimeSpan.FromSeconds(15);
 
+    /// <summary>
+    /// A store that notifies calls back when a job of a subscribed name becomes claimable: created due now, or retried at
+    /// once. A store that returns no subscription is polled instead, and passes.
+    /// </summary>
+    [Fact]
+    public async Task SubscribeToWork_WhenAJobOfTheNameBecomesClaimable_CallsBackUntilDisposed()
+    {
+        string name = NewName();
+        using var signal = new SemaphoreSlim(0);
+        var subscription = await Store.SubscribeToWorkAsync([name], () => signal.Release(), TestCancellationToken);
+        if (subscription is null)
+            return;
+
+        await using (subscription)
+        {
+            await Store.CreateAsync(NewJob(name), TimeSpan.Zero, TestCancellationToken);
+            Assert.True(await signal.WaitAsync(TimeSpan.FromSeconds(5), TestCancellationToken), "No call when a job was created due now.");
+
+            var claimed = (await Store.ClaimOneAsync(Claim(name), TestCancellationToken))!;
+            while (signal.CurrentCount > 0)
+                await signal.WaitAsync(TestCancellationToken);
+            Assert.True(await Store.CompleteAsync(claimed.Id, claimed.ClaimToken!, JobCompletion.Retry(TimeSpan.Zero, "again"), TestCancellationToken));
+            Assert.True(await signal.WaitAsync(TimeSpan.FromSeconds(5), TestCancellationToken), "No call when a job was retried at once.");
+        }
+
+        while (signal.CurrentCount > 0)
+            await signal.WaitAsync(TestCancellationToken);
+        await Store.CreateAsync(NewJob(name), TimeSpan.Zero, TestCancellationToken);
+        Assert.False(await signal.WaitAsync(TimeSpan.FromMilliseconds(250), TestCancellationToken), "A call after the subscription was disposed.");
+    }
+
     /// <summary>A created job reads back queued with attempt 0 and its fields as given; an unknown id reads as null.</summary>
     [Fact]
     public async Task Create_ThenGet_ReturnsTheJob()

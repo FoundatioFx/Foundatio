@@ -676,6 +676,10 @@ public sealed class SqlServerJobStore : IJobStore
         }
     }
 
+    /// <summary>SQL Server has no cheap way to tell other processes that a job was created, so workers poll.</summary>
+    Task<IAsyncDisposable?> IJobStore.SubscribeToWorkAsync(IReadOnlyCollection<string> names, Action onWorkAvailable, CancellationToken cancellationToken)
+        => Task.FromResult<IAsyncDisposable?>(null);
+
     /// <inheritdoc />
     async Task<JobLeaseStatus> IJobStore.RenewAsync(string jobId, string claimToken, TimeSpan leaseDuration, CancellationToken cancellationToken)
     {

@@ -167,6 +167,8 @@ It has the same overloads as the transport: `UseRedis()`, `UseRedis(sp => option
 
 Every process that enqueues or runs the same jobs must use the same `Prefix` and `Database`.
 
+A job enqueued, retried at once or released by any process wakes the idle workers for its name over pub/sub (`SPUBLISH` on a cluster of Redis 7 or later, on the store's slot; `PUBLISH` otherwise), so it starts within a few milliseconds. Workers still poll every `JobWorkerOptions.PollInterval` as the fallback for a lost wake-up and for delayed jobs coming due. Workers complete the jobs that finish at the same time in one script, and a succeeded job with no retention is deleted on completion rather than by the sweep.
+
 Job keys have no TTL and must not be evicted: use `maxmemory-policy noeviction`, or `volatile-*` with a TTL on every other key, plus persistence. The store logs a warning the first time it is used when a primary has a `maxmemory` limit and an `allkeys-*` policy, which can evict any key. A separate `Database` doesn't help, since the memory limit and policy are the server's. See [Sharing Redis with a cache](https://foundatio.dev/guide/durable-jobs#sharing-redis-with-a-cache).
 
 ## 📦 Provider Implementations

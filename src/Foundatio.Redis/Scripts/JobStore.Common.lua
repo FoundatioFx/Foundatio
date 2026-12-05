@@ -10,3 +10,11 @@ end
 local function isExpired(expiresAt)
     return expiresAt and tonumber(expiresAt) <= now
 end
+
+-- Tells the workers waiting for jobs of the name that one may have become claimable. publish is the command (PUBLISH,
+-- or SPUBLISH on a cluster, where the channel shares the store's hash tag), or '' when nothing listens.
+local function wake(publish, channelPrefix, name)
+    if publish ~= '' then
+        redis.call(publish, channelPrefix .. name, '')
+    end
+end

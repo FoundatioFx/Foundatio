@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Extensions;
 using Foundatio.Messaging.Transport;
+using Foundatio.Redis;
 using Foundatio.Redis.Utility;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -33,6 +34,9 @@ public sealed class RedisJobStore : IJobStore
     private const int ClaimCandidates = 8;
     private const int MaxClaimRounds = 10;
     private const int MaxClaimBatch = 100;
+    private const int MaxCompletionBatch = 100;
+    private const int CompletionKeys = 13;
+    private const int CompletionValues = 11;
     // A claim token is this many random characters and the claim's number in 8 hex digits (TokenNameOffset in all), then the job's name.
     private const int ClaimTokenPrefixLength = 24;
     private const int MaxRetries = 3;
@@ -73,9 +77,12 @@ public sealed class RedisJobStore : IJobStore
     private readonly RedisKey[] _statusIndexKeys;
     private readonly ConcurrentDictionary<string, NameKeys> _nameKeys = new(StringComparer.Ordinal);
     private readonly object _sweepLock = new();
+    private readonly string _wakeChannelPrefix;
+    private readonly SettlementBatcher<Completion> _completions;
     private Task _sweep = Task.CompletedTask;
     private long _nextSweep;
     private int _evictionPolicyChecked;
+    private int _shardedChannels = -1;
 
     /// <summary>Creates a store on <paramref name="connection"/>, which the caller owns and disposes.</summary>
     /// <exception cref="ArgumentException"><see cref="RedisJobStoreOptions.Prefix"/> is empty or contains '{' or '}'.</exception>
@@ -93,6 +100,8 @@ public sealed class RedisJobStore : IJobStore
         _indexKey = _prefix + "index";
         ExpiringKey = _prefix + "expiring";
         _statusIndexKeys = Enum.GetValues<JobState>().Select(state => (RedisKey)$"{_prefix}index:status:{Status(state)}").ToArray();
+        _wakeChannelPrefix = _prefix + "wake:";
+        _completions = new SettlementBatcher<Completion>(MaxCompletionBatch, CompleteBatchAsync);
     }
 
     private IDatabase Database => _connection.GetDatabase(_options.Database);
@@ -111,6 +120,7 @@ public sealed class RedisJobStore : IJobStore
         var values = availableAfter is { } after
             ? new List<RedisValue> { job.Id, job.Name, ToMicroseconds(after), "1", member, deduplicationKey, concurrencyKey }
             : [job.Id, job.Name, ToMicroseconds(job.AvailableAt), "0", member, deduplicationKey, concurrencyKey];
+        values.AddRange([PublishCommand, _wakeChannelPrefix]);
         values.AddRange(["payload", job.Payload, "created", ToMicroseconds(job.CreatedAt)]);
         AddIfPresent(values, "ckey", job.ConcurrencyKey);
         AddIfPresent(values, "dkey", job.DeduplicationKey);
@@ -328,6 +338,72 @@ public sealed class RedisJobStore : IJobStore
     }
 
     /// <inheritdoc />
+    async Task<IAsyncDisposable?> IJobStore.SubscribeToWorkAsync(IReadOnlyCollection<string> names, Action onWorkAvailable, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        ArgumentNullException.ThrowIfNull(onWorkAvailable);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var subscriber = _connection.GetSubscriber();
+        var channels = names.Distinct(StringComparer.Ordinal).Select(name => ShardedChannels ? RedisChannel.Sharded(_wakeChannelPrefix + name) : RedisChannel.Literal(_wakeChannelPrefix + name)).ToList();
+        Action<RedisChannel, RedisValue> handler = (_, _) => onWorkAvailable();
+        var subscribed = new List<RedisChannel>(channels.Count);
+        try
+        {
+            foreach (var channel in channels)
+            {
+                await subscriber.SubscribeAsync(channel, handler).AnyContext();
+                subscribed.Add(channel);
+            }
+        }
+        catch (Exception ex) when (RedisMessageTransport.IsRedisFailure(ex))
+        {
+            await UnsubscribeAsync(subscriber, subscribed, handler).AnyContext();
+            throw Failure("subscribe to job wake-ups", ex);
+        }
+
+        return new WakeSubscription(() => UnsubscribeAsync(subscriber, subscribed, handler));
+    }
+
+    private static async Task UnsubscribeAsync(ISubscriber subscriber, IReadOnlyList<RedisChannel> channels, Action<RedisChannel, RedisValue> handler)
+    {
+        foreach (var channel in channels)
+        {
+            try
+            {
+                await subscriber.UnsubscribeAsync(channel, handler).AnyContext();
+            }
+            catch (Exception ex) when (RedisMessageTransport.IsRedisFailure(ex))
+            {
+                // The connection is gone, and its subscriptions with it.
+            }
+        }
+    }
+
+    /// <summary>The command scripts publish wake-ups with: sharded on Redis Cluster, so only the store's shard sends them.</summary>
+    private string PublishCommand => ShardedChannels ? "SPUBLISH" : "PUBLISH";
+
+    // Like the message transport, sharded channels on a cluster of Redis 7 or later and classic ones otherwise. Decided
+    // once a server is connected, since a disconnected multiplexer cannot tell.
+    private bool ShardedChannels
+    {
+        get
+        {
+            int sharded = Volatile.Read(ref _shardedChannels);
+            if (sharded >= 0)
+                return sharded == 1;
+
+            var servers = _connection.GetServers().Where(s => s.IsConnected).ToList();
+            if (servers.Count == 0)
+                return false;
+
+            bool shardedPubSub = _connection.IsCluster() && servers.All(s => s.Version.Major >= 7);
+            Volatile.Write(ref _shardedChannels, shardedPubSub ? 1 : 0);
+            return shardedPubSub;
+        }
+    }
+
+    /// <inheritdoc />
     async Task<JobLeaseStatus> IJobStore.RenewAsync(string jobId, string claimToken, TimeSpan leaseDuration, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(jobId);
@@ -385,22 +461,66 @@ public sealed class RedisJobStore : IJobStore
             if (await GetClaimedNameAsync(jobId, claimToken).AnyContext() is not { } name)
                 return false;
 
-            RedisKey[] keys =
-            [
-                JobKey(jobId), RunningKey(name), QueuedKey(name), ExpiringKey, IndexKey(JobState.Running, null), IndexKey(JobState.Running, name),
-                IndexKey(completion.State, null), IndexKey(completion.State, name), HoldersKey(name), WaitingKey(name), ConcurrencyKeysKey(name)
-            ];
-
-            return await EvaluateAsync(CompleteScript, keys, [
-                jobId, claimToken, Status(completion.State), ToMicroseconds(completion.RetryDelay), completion.RefundAttempt ? 1 : 0,
-                ToMicroseconds(completion.RetainFor), completion.Message is not null ? 1 : 0, completion.Message ?? String.Empty,
-                completion.Error is not null ? 1 : 0, completion.Error ?? String.Empty, name
-            ]).AnyContext() == 1;
+            await _completions.SendAsync(new Completion(jobId, claimToken, name, completion), cancellationToken).AnyContext();
+            return true;
+        }
+        catch (FencedException)
+        {
+            return false;
         }
         catch (Exception ex) when (RedisMessageTransport.IsRedisFailure(ex))
         {
             throw Failure($"complete job {jobId}", ex);
         }
+    }
+
+    /// <summary>
+    /// Completes the runs workers finish at the same time in one script: a completion is sent at once when none is in
+    /// flight, and otherwise with the others waiting when the one in flight returns.
+    /// </summary>
+    private async Task<IReadOnlyList<Exception?>?> CompleteBatchAsync(IReadOnlyList<Completion> completions, CancellationToken cancellationToken)
+    {
+        var keys = new RedisKey[CompletionKeys * completions.Count];
+        var values = new RedisValue[2 + CompletionValues * completions.Count];
+        values[0] = PublishCommand;
+        values[1] = _wakeChannelPrefix;
+        for (int i = 0; i < completions.Count; i++)
+        {
+            var (jobId, claimToken, name, completion) = completions[i];
+            int k = i * CompletionKeys;
+            keys[k] = JobKey(jobId);
+            keys[k + 1] = RunningKey(name);
+            keys[k + 2] = QueuedKey(name);
+            keys[k + 3] = ExpiringKey;
+            keys[k + 4] = IndexKey(JobState.Running, null);
+            keys[k + 5] = IndexKey(JobState.Running, name);
+            keys[k + 6] = IndexKey(completion.State, null);
+            keys[k + 7] = IndexKey(completion.State, name);
+            keys[k + 8] = HoldersKey(name);
+            keys[k + 9] = WaitingKey(name);
+            keys[k + 10] = ConcurrencyKeysKey(name);
+            keys[k + 11] = IndexKey(null, null);
+            keys[k + 12] = IndexKey(null, name);
+
+            int v = 2 + i * CompletionValues;
+            values[v] = jobId;
+            values[v + 1] = claimToken;
+            values[v + 2] = Status(completion.State);
+            values[v + 3] = ToMicroseconds(completion.RetryDelay);
+            values[v + 4] = completion.RefundAttempt ? 1 : 0;
+            values[v + 5] = ToMicroseconds(completion.RetainFor);
+            values[v + 6] = completion.Message is not null ? 1 : 0;
+            values[v + 7] = completion.Message ?? String.Empty;
+            values[v + 8] = completion.Error is not null ? 1 : 0;
+            values[v + 9] = completion.Error ?? String.Empty;
+            values[v + 10] = name;
+        }
+
+        var results = (long[])(await EvaluateScriptAsync(CompleteScript, keys, values).AnyContext())!;
+        if (Array.TrueForAll(results, completed => completed == 1))
+            return null;
+
+        return results.Select(completed => completed == 1 ? null : (Exception)new FencedException()).ToList();
     }
 
     /// <inheritdoc />
@@ -723,6 +843,22 @@ public sealed class RedisJobStore : IJobStore
             ClaimToken = Text("token"),
             LeaseExpiresAt = Time("lease")
         };
+    }
+
+    private readonly record struct Completion(string JobId, string ClaimToken, string Name, JobCompletion Result);
+
+    /// <summary>A completion whose claim token no longer holds the job.</summary>
+    private sealed class FencedException : Exception;
+
+    private sealed class WakeSubscription(Func<Task> unsubscribe) : IAsyncDisposable
+    {
+        private int _disposed;
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                await unsubscribe().AnyContext();
+        }
     }
 
     private static string? NullIfEmpty(string? value) => String.IsNullOrEmpty(value) ? null : value;

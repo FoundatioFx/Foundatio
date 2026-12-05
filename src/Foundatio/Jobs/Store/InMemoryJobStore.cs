@@ -26,6 +26,7 @@ public sealed class InMemoryJobStore : IJobStore
     private readonly Dictionary<(string Name, string Key), Entry> _pending = new();
     private readonly TimeProvider _timeProvider;
     private readonly object _lock = new();
+    private WorkSubscription[] _subscriptions = [];
     private long _sequence;
 
     /// <summary>Creates an empty store that reads "now" from <paramref name="timeProvider"/>, or the system clock when null.</summary>
@@ -41,6 +42,7 @@ public sealed class InMemoryJobStore : IJobStore
         ArgumentException.ThrowIfNullOrWhiteSpace(job.Id);
         ArgumentException.ThrowIfNullOrWhiteSpace(job.Name);
 
+        bool due;
         lock (_lock)
         {
             var now = RemoveExpired();
@@ -71,7 +73,39 @@ public sealed class InMemoryJobStore : IJobStore
             if (job.DeduplicationKey is { } key)
                 _pending.Add((job.Name, key), entry);
 
-            return Task.FromResult<string?>(job.Id);
+            due = entry.Job.AvailableAt <= now;
+        }
+
+        if (due)
+            WakeSubscribers(job.Name);
+        return Task.FromResult<string?>(job.Id);
+    }
+
+    /// <inheritdoc />
+    Task<IAsyncDisposable?> IJobStore.SubscribeToWorkAsync(IReadOnlyCollection<string> names, Action onWorkAvailable, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        ArgumentNullException.ThrowIfNull(onWorkAvailable);
+
+        var subscription = new WorkSubscription(this, names.ToHashSet(StringComparer.Ordinal), onWorkAvailable);
+        lock (_lock)
+            _subscriptions = [.. _subscriptions, subscription];
+        return Task.FromResult<IAsyncDisposable?>(subscription);
+    }
+
+    private void Unsubscribe(WorkSubscription subscription)
+    {
+        lock (_lock)
+            _subscriptions = _subscriptions.Where(s => s != subscription).ToArray();
+    }
+
+    /// <summary>Tells the workers claiming <paramref name="name"/> that one of its jobs may have become claimable. Call it without holding the lock.</summary>
+    private void WakeSubscribers(string name)
+    {
+        foreach (var subscription in Volatile.Read(ref _subscriptions))
+        {
+            if (subscription.Names.Contains(name))
+                subscription.OnWorkAvailable();
         }
     }
 
@@ -264,23 +298,27 @@ public sealed class InMemoryJobStore : IJobStore
         return null;
     }
 
-    /// <summary>Releases the job's concurrency key if it holds it, and makes the job waiting longest for the key claimable.</summary>
-    private void ReleaseConcurrencyKey(Entry entry)
+    /// <summary>
+    /// Releases the job's concurrency key if it holds it, and makes the job waiting longest for the key claimable.
+    /// Returns whether a job was waiting for it.
+    /// </summary>
+    private bool ReleaseConcurrencyKey(Entry entry)
     {
         if (entry.Job.ConcurrencyKey is not { } key || !_keyHolders.TryGetValue((entry.Job.Name, key), out var holder) || holder != entry)
-            return;
+            return false;
 
         _keyHolders.Remove((entry.Job.Name, key));
-        ScheduleNextWaiting(entry.Job.Name, key);
+        return ScheduleNextWaiting(entry.Job.Name, key);
     }
 
-    private void ScheduleNextWaiting(string name, string key)
+    private bool ScheduleNextWaiting(string name, string key)
     {
         if (!_waiting.TryGetValue((name, key), out var waiting) || waiting.Min is not { } next)
-            return;
+            return false;
 
         RemoveWaiting(next);
         Schedule(next, new DateTimeOffset(next.DueTicks, TimeSpan.Zero));
+        return true;
     }
 
     private void RemoveWaiting(Entry entry)
@@ -357,6 +395,8 @@ public sealed class InMemoryJobStore : IJobStore
         if (completion.State == JobState.Running)
             throw new ArgumentException("A run cannot complete as Running.", nameof(completion));
 
+        bool claimable;
+        string name;
         lock (_lock)
         {
             var now = RemoveExpired();
@@ -365,10 +405,12 @@ public sealed class InMemoryJobStore : IJobStore
                 return Task.FromResult(false);
 
             Unschedule(entry);
-            ReleaseConcurrencyKey(entry);
+            claimable = ReleaseConcurrencyKey(entry);
             var job = entry.Job;
+            name = job.Name;
             if (completion.State == JobState.Queued)
             {
+                claimable |= completion.RetryDelay <= TimeSpan.Zero;
                 Update(entry, job with
                 {
                     ClaimToken = null,
@@ -399,9 +441,11 @@ public sealed class InMemoryJobStore : IJobStore
                 });
                 Expire(entry, RetainedUntil(entry, now.Add(completion.RetainFor)));
             }
-
-            return Task.FromResult(true);
         }
+
+        if (claimable)
+            WakeSubscribers(name);
+        return Task.FromResult(true);
     }
 
     /// <inheritdoc />
@@ -551,6 +595,19 @@ public sealed class InMemoryJobStore : IJobStore
     {
         if (_indexes.TryGetValue(key, out var index) && index.Remove(entry) && index.Count == 0)
             _indexes.Remove(key);
+    }
+
+    private sealed class WorkSubscription(InMemoryJobStore store, HashSet<string> names, Action onWorkAvailable) : IAsyncDisposable
+    {
+        public HashSet<string> Names { get; } = names;
+
+        public Action OnWorkAvailable { get; } = onWorkAvailable;
+
+        public ValueTask DisposeAsync()
+        {
+            store.Unsubscribe(this);
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class Entry

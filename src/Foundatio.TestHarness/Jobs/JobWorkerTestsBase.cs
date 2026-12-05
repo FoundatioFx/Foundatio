@@ -56,6 +56,31 @@ public abstract class JobWorkerTestsBase : TestWithLoggingBase
         Assert.Null(job.GetArguments<Report>());
     }
 
+    /// <summary>
+    /// On a store that notifies, an idle worker starts a job another process enqueues without waiting for its next poll.
+    /// A store that returns no subscription from <see cref="IJobStore.SubscribeToWorkAsync"/> is polled, and passes.
+    /// </summary>
+    [Fact]
+    public async Task EnqueueFromAnotherProcess_WhenTheStoreNotifies_StartsWithoutWaitingForAPoll()
+    {
+        var probe = await Store.SubscribeToWorkAsync([JobNames.Of<ReportJob>()], () => { }, TestCancellationToken);
+        if (probe is null)
+            return;
+        await probe.DisposeAsync();
+
+        await using var worker = await StartAsync(j => j.Configure(o => o.PollInterval = TimeSpan.FromMinutes(1)).AddJob<ReportJob>());
+        await using var producer = await StartAsync(j => j.AddJob<ReportJob>(), startWorkers: false);
+        // Long enough for the idle worker's wait between polls to have grown to seconds.
+        await Task.Delay(TimeSpan.FromSeconds(3), TestCancellationToken);
+
+        var enqueued = DateTimeOffset.UtcNow;
+        var handle = await producer.Jobs.EnqueueAsync(new Report("orders"), cancellationToken: TestCancellationToken);
+        var job = await handle.WaitForCompletionAsync(CompletionTimeout, TestCancellationToken);
+
+        Assert.Equal(JobState.Succeeded, job.State);
+        Assert.True(job.StartedAt - enqueued < TimeSpan.FromSeconds(1), $"The job started {job.StartedAt - enqueued} after it was enqueued.");
+    }
+
     /// <summary>A failing job is retried with the type's policy until its attempts run out, then fails with the last error.</summary>
     [Fact]
     public async Task FailingJob_IsRetriedThenFails()

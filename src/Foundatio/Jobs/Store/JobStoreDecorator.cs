@@ -53,6 +53,9 @@ public abstract class JobStoreDecorator : IJobStore
     public virtual Task<IReadOnlyList<JobInfo>> ClaimAsync(JobClaimRequest request, int maxCount, CancellationToken cancellationToken = default) => Inner.ClaimAsync(request, maxCount, cancellationToken);
 
     /// <inheritdoc />
+    public virtual Task<IAsyncDisposable?> SubscribeToWorkAsync(IReadOnlyCollection<string> names, Action onWorkAvailable, CancellationToken cancellationToken = default) => Inner.SubscribeToWorkAsync(names, onWorkAvailable, cancellationToken);
+
+    /// <inheritdoc />
     public virtual Task<JobLeaseStatus> RenewAsync(string jobId, string claimToken, TimeSpan leaseDuration, CancellationToken cancellationToken = default) => Inner.RenewAsync(jobId, claimToken, leaseDuration, cancellationToken);
 
     /// <inheritdoc />

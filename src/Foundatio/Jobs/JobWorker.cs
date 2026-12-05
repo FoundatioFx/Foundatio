@@ -27,6 +27,8 @@ internal sealed class JobWorker
     private static readonly TimeSpan PartialBatchWait = TimeSpan.FromMilliseconds(5);
     private const int MaxClaimBatch = 100;
     private const int MaxBatchFill = 8;
+    // With enough slots, a second claim loop claims for the slots that free while the first one's claim is in flight.
+    private const int MinConcurrencyForOverlappingClaims = 8;
 
     private readonly JobsRuntime _runtime;
     private readonly ILogger _logger;
@@ -40,7 +42,13 @@ internal sealed class JobWorker
     private readonly CancellationTokenSource _stopClaiming = new();
     private readonly JobLeaseRenewer _renewer;
     private readonly int _batchFill;
+    private readonly int _claimLoops;
+    // The jobs of each limited name that claims in flight may take, so concurrent claims don't exceed the limit together.
+    private readonly Dictionary<string, int> _claimingByName = new(StringComparer.Ordinal);
     private Task _loop = Task.CompletedTask;
+    private IAsyncDisposable? _wakeSubscription;
+    private int _wakeState;
+    private long _nextWakeSubscribe;
     private int _running;
 
     public JobWorker(JobsRuntime runtime)
@@ -55,6 +63,7 @@ internal sealed class JobWorker
         _limitsByName = runtime.Jobs.Values.Any(j => j.Options.MaxConcurrency is not null);
         _renewer = new JobLeaseRenewer(runtime.Store, runtime.Options.LeaseDuration, runtime.TimeProvider, _logger);
         _batchFill = Math.Clamp(runtime.Options.MaxConcurrency / 4, 1, MaxBatchFill);
+        _claimLoops = runtime.Options.MaxConcurrency >= MinConcurrencyForOverlappingClaims ? 2 : 1;
     }
 
     /// <summary>Read by health checks. Claim errors are recorded here; they never stop the worker.</summary>
@@ -76,7 +85,7 @@ internal sealed class JobWorker
         _logger.LogInformation("Job worker {WorkerId} running {Jobs} (concurrency {MaxConcurrency})", _runtime.WorkerId, String.Join(", ", _runtime.Jobs.Keys), _runtime.Options.MaxConcurrency);
         WarnAboutIgnoredJobAttributeProperties();
         Status.MarkRunning();
-        _loop = Task.Run(RunClaimLoopAsync, CancellationToken.None);
+        _loop = Task.Run(RunClaimLoopsAsync, CancellationToken.None);
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
@@ -84,6 +93,17 @@ internal sealed class JobWorker
         Status.MarkStopped();
         _stopClaiming.Cancel();
         await _loop.AnyContext();
+        if (Interlocked.Exchange(ref _wakeSubscription, null) is { } subscription)
+        {
+            try
+            {
+                await subscription.DisposeAsync().AnyContext();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Error ending the job store wake-up subscription");
+            }
+        }
 
         if (!await WaitForRunningAsync(_runtime.Options.ShutdownTimeout, cancellationToken).AnyContext())
         {
@@ -93,16 +113,60 @@ internal sealed class JobWorker
         }
     }
 
-    private async Task RunClaimLoopAsync()
+    private async Task RunClaimLoopsAsync()
+    {
+        await SubscribeToWorkAsync().AnyContext();
+        var loops = new Task[_claimLoops];
+        for (int i = 0; i < loops.Length; i++)
+            loops[i] = RunClaimLoopAsync(polls: i == 0);
+
+        await Task.WhenAll(loops).AnyContext();
+    }
+
+    private async Task RunClaimLoopAsync(bool polls)
     {
         try
         {
-            await ClaimLoopAsync().AnyContext();
+            await ClaimLoopAsync(polls).AnyContext();
         }
         catch (Exception ex)
         {
             Status.MarkFaulted(ex);
             _logger.LogCritical(ex, "Job worker {WorkerId} stopped claiming jobs after an unexpected error", _runtime.WorkerId);
+            _stopClaiming.Cancel();
+        }
+    }
+
+    /// <summary>
+    /// Asks the store to say when another process makes a job claimable, so an idle worker claims it without waiting
+    /// for its next poll. A store that can't is polled; a failed subscription is tried again at most once a poll interval.
+    /// </summary>
+    private async Task SubscribeToWorkAsync()
+    {
+        if (Volatile.Read(ref _wakeState) != 0 || Stopwatch.GetTimestamp() < Volatile.Read(ref _nextWakeSubscribe) || Interlocked.CompareExchange(ref _wakeState, 1, 0) != 0)
+            return;
+
+        try
+        {
+            var subscription = await _runtime.Store.SubscribeToWorkAsync(_allNames, _runtime.SignalWorkAvailable, _stopClaiming.Token).AnyContext();
+            if (subscription is not null && _stopClaiming.IsCancellationRequested)
+            {
+                await subscription.DisposeAsync().AnyContext();
+                return;
+            }
+
+            _wakeSubscription = subscription;
+            Volatile.Write(ref _wakeState, 2);
+        }
+        catch (Exception ex) when (!_stopClaiming.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Could not subscribe to job wake-ups; polling for jobs every {PollInterval} until it can", _runtime.Options.PollInterval);
+            Volatile.Write(ref _nextWakeSubscribe, Stopwatch.GetTimestamp() + (long)(_runtime.Options.PollInterval.TotalSeconds * Stopwatch.Frequency));
+            Volatile.Write(ref _wakeState, 0);
+        }
+        catch (Exception)
+        {
+            Volatile.Write(ref _wakeState, 0);
         }
     }
 
@@ -111,8 +175,12 @@ internal sealed class JobWorker
     /// limited to one job per round trip to the store. While a backlog drains (the last batch was full), it waits a
     /// moment for a few slots to free before claiming, so claims take several jobs rather than one per finished job.
     /// After a partial batch the store has nothing more due, so it waits a moment for work before asking again.
+    /// With enough slots a second loop does the same, so one loop's claim can be in flight while the other's jobs start.
+    /// Only the first polls the store when it finds nothing; the second waits for a job enqueued here, a store's
+    /// wake-up, or the first loop finding a backlog.
     /// </summary>
-    private async Task ClaimLoopAsync()
+    /// <param name="polls">Whether to ask the store again after a while when a claim finds nothing.</param>
+    private async Task ClaimLoopAsync(bool polls)
     {
         var token = _stopClaiming.Token;
         var idle = MinPollInterval;
@@ -137,9 +205,9 @@ internal sealed class JobWorker
                 slots += await WaitForSlotsAsync(_batchFill - slots, token).AnyContext();
 
             var names = _allNames;
-            Dictionary<string, int>? maxPerName = null;
+            Dictionary<string, int>? maxPerName = null, reserved = null;
             if (_limitsByName)
-                (names, maxPerName) = GetClaimableNames(slots);
+                (names, maxPerName, reserved) = ReserveClaimableNames(slots);
 
             IReadOnlyList<JobInfo> jobs = [];
             var workAvailable = _runtime.WorkAvailable;
@@ -156,6 +224,7 @@ internal sealed class JobWorker
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
+                Unreserve(reserved);
                 _slots.Release(slots);
                 break;
             }
@@ -172,6 +241,14 @@ internal sealed class JobWorker
             lastBatchFull = jobs.Count == slots;
             if (jobs.Count == 0)
             {
+                Unreserve(reserved);
+                if (!polls)
+                {
+                    await WaitForWorkAsync(workAvailable, Timeout.InfiniteTimeSpan, _runtime.TimeProvider, token).AnyContext();
+                    continue;
+                }
+
+                await SubscribeToWorkAsync().AnyContext();
                 await WaitForWorkAsync(workAvailable, idle, _runtime.TimeProvider, token).AnyContext();
                 idle = TimeSpan.FromTicks(Math.Min(idle.Ticks * 2, _runtime.Options.PollInterval.Ticks));
                 continue;
@@ -179,6 +256,7 @@ internal sealed class JobWorker
 
             if (token.IsCancellationRequested)
             {
+                Unreserve(reserved);
                 // Shutdown began while the claim was in flight: hand the jobs back for another worker rather than start them now.
                 foreach (var job in jobs)
                     await CompleteAsync(job, JobCompletion.Release()).AnyContext();
@@ -192,9 +270,19 @@ internal sealed class JobWorker
             {
                 Interlocked.Increment(ref _running);
                 _runningByName.AddOrUpdate(job.Name, 1, (_, count) => count + 1);
+            }
+
+            // Counted as running now, so the next claim leaves room for them instead.
+            Unreserve(reserved);
+            foreach (var job in jobs)
+            {
                 // On the thread pool, as Task.Run would, without a task and delegate nobody awaits.
                 ThreadPool.QueueUserWorkItem(static state => _ = state.Worker.RunClaimedAsync(state.Job, state.ClaimSent), (Worker: this, Job: job, ClaimSent: claimSent), preferLocal: false);
             }
+
+            // A backlog: wake the loop that doesn't poll, if it is waiting, to claim alongside this one.
+            if (lastBatchFull && _claimLoops > 1)
+                _runtime.SignalWorkAvailable();
 
             // Claiming again at once would most likely find nothing; a job enqueued or a key freed here signals sooner.
             if (!lastBatchFull)
@@ -225,29 +313,52 @@ internal sealed class JobWorker
         return taken;
     }
 
-    /// <summary>The job names under their type's concurrency limit, and how many jobs of each limited one a claim may take.</summary>
-    private (List<string> Names, Dictionary<string, int>? MaxPerName) GetClaimableNames(int slots)
+    /// <summary>
+    /// The job names under their type's concurrency limit, counting the jobs running and those claims in flight may take,
+    /// and how many jobs of each limited one this claim may take. Reserves those, until <see cref="Unreserve"/>.
+    /// </summary>
+    private (List<string> Names, Dictionary<string, int>? MaxPerName, Dictionary<string, int>? Reserved) ReserveClaimableNames(int slots)
     {
         var names = new List<string>(_allNames.Count);
-        Dictionary<string, int>? maxPerName = null;
-        foreach (var registration in _runtime.Jobs.Values)
+        Dictionary<string, int>? maxPerName = null, reserved = null;
+        lock (_claimingByName)
         {
-            if (registration.Options.MaxConcurrency is not { } limit)
+            foreach (var registration in _runtime.Jobs.Values)
             {
+                if (registration.Options.MaxConcurrency is not { } limit)
+                {
+                    names.Add(registration.Name);
+                    continue;
+                }
+
+                int room = limit - _runningByName.GetValueOrDefault(registration.Name) - _claimingByName.GetValueOrDefault(registration.Name);
+                if (room <= 0)
+                    continue;
+
                 names.Add(registration.Name);
-                continue;
+                if (room < slots)
+                    (maxPerName ??= new Dictionary<string, int>(StringComparer.Ordinal))[registration.Name] = room;
+
+                int taking = Math.Min(room, slots);
+                (reserved ??= new Dictionary<string, int>(StringComparer.Ordinal))[registration.Name] = taking;
+                _claimingByName[registration.Name] = _claimingByName.GetValueOrDefault(registration.Name) + taking;
             }
-
-            int room = limit - _runningByName.GetValueOrDefault(registration.Name);
-            if (room <= 0)
-                continue;
-
-            names.Add(registration.Name);
-            if (room < slots)
-                (maxPerName ??= new Dictionary<string, int>(StringComparer.Ordinal))[registration.Name] = room;
         }
 
-        return (names, maxPerName);
+        return (names, maxPerName, reserved);
+    }
+
+    /// <summary>Gives back what <see cref="ReserveClaimableNames"/> reserved for a claim that has returned.</summary>
+    private void Unreserve(Dictionary<string, int>? reserved)
+    {
+        if (reserved is null)
+            return;
+
+        lock (_claimingByName)
+        {
+            foreach (var (name, taking) in reserved)
+                _claimingByName[name] -= taking;
+        }
     }
 
     private async Task RunClaimedAsync(JobInfo claimed, long claimSent)
@@ -264,118 +375,133 @@ internal sealed class JobWorker
         {
             _runningByName.AddOrUpdate(claimed.Name, 0, (_, count) => count - 1);
             Interlocked.Decrement(ref _running);
-            _slots.Release();
             // A limited job type has room again, or the job's concurrency key is free for the next job waiting for it.
             if (_runtime.Jobs[claimed.Name].Options.MaxConcurrency is not null || claimed.ConcurrencyKey is not null)
                 _runtime.SignalWorkAvailable();
         }
     }
 
+    /// <summary>
+    /// Runs the job and records its result. Frees its slot as soon as the job stops running, before the result is
+    /// recorded, so the next job starts without waiting for the store; the job still counts as running for shutdown
+    /// until its result is recorded.
+    /// </summary>
     /// <param name="job">The claimed job.</param>
     /// <param name="leaseStarted">A <see cref="TimeProvider"/> timestamp taken before the claim was sent; the lease runs from no earlier than this.</param>
     private async Task RunAsync(JobInfo job, long leaseStarted)
     {
-        var registration = _runtime.Jobs[job.Name];
-        var policy = registration.RetryPolicy ?? _runtime.Options.DefaultRetryPolicy;
-        using var logScope = _logger.BeginScope(new LogScopeState("job.id", job.Id, "job.name", job.Name));
-        var (counter, handler) = _tracking[job.Name];
-
-        if (job.CancellationRequested)
+        bool holdsSlot = true;
+        try
         {
-            await CompleteWithoutRunningAsync(job, counter, JobCompletion.Cancelled(_runtime.Options.RetainFailedFor, "Cancelled before it started")).AnyContext();
-            return;
-        }
+            var registration = _runtime.Jobs[job.Name];
+            var policy = registration.RetryPolicy ?? _runtime.Options.DefaultRetryPolicy;
+            using var logScope = _logger.BeginScope(new LogScopeState("job.id", job.Id, "job.name", job.Name));
+            var (counter, handler) = _tracking[job.Name];
 
-        if (job.Attempt > policy.MaxAttempts)
-        {
-            await CompleteWithoutRunningAsync(job, counter, JobCompletion.Failed(_runtime.Options.RetainFailedFor,
-                $"Gave up after {policy.MaxAttempts} attempts; the last attempt stopped without finishing (its worker crashed or lost the lease).")).AnyContext();
-            return;
-        }
+            if (job.CancellationRequested)
+            {
+                await CompleteWithoutRunningAsync(job, counter, JobCompletion.Cancelled(_runtime.Options.RetainFailedFor, "Cancelled before it started")).AnyContext();
+                return;
+            }
 
-        object? arguments = null;
-        if (registration.ArgumentsType is { } argumentsType)
-        {
+            if (job.Attempt > policy.MaxAttempts)
+            {
+                await CompleteWithoutRunningAsync(job, counter, JobCompletion.Failed(_runtime.Options.RetainFailedFor,
+                    $"Gave up after {policy.MaxAttempts} attempts; the last attempt stopped without finishing (its worker crashed or lost the lease).")).AnyContext();
+                return;
+            }
+
+            object? arguments = null;
+            if (registration.ArgumentsType is { } argumentsType)
+            {
+                try
+                {
+                    arguments = _runtime.Serializer.Deserialize(job.Payload, argumentsType) ?? throw new InvalidOperationException("The arguments deserialized to null.");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Could not deserialize the arguments of job {JobId}", job.Id);
+                    await CompleteWithoutRunningAsync(job, counter, JobCompletion.Failed(_runtime.Options.RetainFailedFor, $"Could not deserialize the arguments: {ex.Message}")).AnyContext();
+                    return;
+                }
+            }
+
+            var context = new JobRunContext(job, _runtime.Store, _runtime.TimeProvider, _logger);
+            using var activity = StartActivity(job);
+            long started = Stopwatch.GetTimestamp();
+
+            Exception? error = null;
+            var previous = JobRunContext.Current;
+            JobRunContext.Current = context;
+            _runtime.Tracker.Start(context, counter, handler);
+            using var running = _renewer.Track(job, leaseStarted);
             try
             {
-                arguments = _runtime.Serializer.Deserialize(job.Payload, argumentsType) ?? throw new InvalidOperationException("The arguments deserialized to null.");
+                await using var scope = _runtime.ScopeFactory.CreateAsyncScope();
+                context.Services = scope.ServiceProvider;
+                await registration.Pipeline(scope.ServiceProvider, arguments, context, running.Token).AnyContext();
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Could not deserialize the arguments of job {JobId}", job.Id);
-                await CompleteWithoutRunningAsync(job, counter, JobCompletion.Failed(_runtime.Options.RetainFailedFor, $"Could not deserialize the arguments: {ex.Message}")).AnyContext();
+                error = ex;
+            }
+            finally
+            {
+                JobRunContext.Current = previous;
+                _runtime.Tracker.Stop(context);
+            }
+
+            await _renewer.UntrackAsync(running).AnyContext();
+            _slots.Release();
+            holdsSlot = false;
+            if (running.IsRevoked)
+            {
+                RecordLost(job, context, error, started);
                 return;
             }
-        }
 
-        var context = new JobRunContext(job, _runtime.Store, _runtime.TimeProvider, _logger);
-        using var activity = StartActivity(job);
-        long started = Stopwatch.GetTimestamp();
+            try
+            {
+                await context.FlushAsync(CancellationToken.None).AnyContext();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not save the progress of job {JobId}", job.Id);
+            }
 
-        Exception? error = null;
-        var previous = JobRunContext.Current;
-        JobRunContext.Current = context;
-        _runtime.Tracker.Start(context, counter, handler);
-        using var running = _renewer.Track(job, leaseStarted);
-        try
-        {
-            await using var scope = _runtime.ScopeFactory.CreateAsyncScope();
-            context.Services = scope.ServiceProvider;
-            await registration.Pipeline(scope.ServiceProvider, arguments, context, running.Token).AnyContext();
-        }
-        catch (Exception ex)
-        {
-            error = ex;
+            JobCompletion completion;
+            if (error is null)
+            {
+                if (_logger.IsEnabled(LogLevel.Debug))
+                    _logger.LogDebug("Job {JobName} {JobId} succeeded", job.Name, job.Id);
+                completion = JobCompletion.Succeeded(GetRetainSucceededFor(job, registration));
+            }
+            else
+            {
+                completion = Decide(job, policy, error, running);
+            }
+
+            // A run that outlived the lease this worker could prove is recorded unless another worker has claimed the job since.
+            if (!await CompleteAsync(job, completion, context, logFenced: !running.IsLost).AnyContext() && running.IsLost)
+            {
+                RecordLost(job, context, error, started);
+                return;
+            }
+
+            if (JobsInstruments.Completed.Enabled || JobsInstruments.Duration.Enabled)
+                RecordRun(job, completion.State == JobState.Queued ? (completion.RefundAttempt ? "released" : "retry") : completion.State.ToString().ToLowerInvariant(), started);
+            _runtime.Tracker.Complete(context, ToWorkOutcome(completion), DescribeError(completion));
+            if (completion.State is JobState.Failed or JobState.Queued && !completion.RefundAttempt && activity is not null)
+            {
+                if (error is not null)
+                    activity.SetTag(MessagingInstruments.ErrorType, error.GetType().FullName ?? error.GetType().Name);
+                activity.SetErrorStatus(error, completion.Error);
+            }
         }
         finally
         {
-            JobRunContext.Current = previous;
-            _runtime.Tracker.Stop(context);
-        }
-
-        await _renewer.UntrackAsync(running).AnyContext();
-        if (running.IsRevoked)
-        {
-            RecordLost(job, context, error, started);
-            return;
-        }
-
-        try
-        {
-            await context.FlushAsync(CancellationToken.None).AnyContext();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not save the progress of job {JobId}", job.Id);
-        }
-
-        JobCompletion completion;
-        if (error is null)
-        {
-            if (_logger.IsEnabled(LogLevel.Debug))
-                _logger.LogDebug("Job {JobName} {JobId} succeeded", job.Name, job.Id);
-            completion = JobCompletion.Succeeded(GetRetainSucceededFor(job, registration));
-        }
-        else
-        {
-            completion = Decide(job, policy, error, running);
-        }
-
-        // A run that outlived the lease this worker could prove is recorded unless another worker has claimed the job since.
-        if (!await CompleteAsync(job, completion, context, logFenced: !running.IsLost).AnyContext() && running.IsLost)
-        {
-            RecordLost(job, context, error, started);
-            return;
-        }
-
-        if (JobsInstruments.Completed.Enabled || JobsInstruments.Duration.Enabled)
-            RecordRun(job, completion.State == JobState.Queued ? (completion.RefundAttempt ? "released" : "retry") : completion.State.ToString().ToLowerInvariant(), started);
-        _runtime.Tracker.Complete(context, ToWorkOutcome(completion), DescribeError(completion));
-        if (completion.State is JobState.Failed or JobState.Queued && !completion.RefundAttempt && activity is not null)
-        {
-            if (error is not null)
-                activity.SetTag(MessagingInstruments.ErrorType, error.GetType().FullName ?? error.GetType().Name);
-            activity.SetErrorStatus(error, completion.Error);
+            if (holdsSlot)
+                _slots.Release();
         }
     }
 

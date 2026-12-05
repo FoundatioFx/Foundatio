@@ -76,6 +76,7 @@ public static class EvictionPolicyConnection
             "get_" + nameof(IServer.IsConnected) => true,
             "get_" + nameof(IServer.IsReplica) => false,
             "get_" + nameof(IServer.EndPoint) => Server,
+            "get_" + nameof(IServer.Version) => new Version(7, 4),
             nameof(IServer.InfoAsync) => Task.FromResult(Memory.GroupBy(_ => "Memory").ToArray()),
             _ => throw new NotSupportedException(targetMethod.Name)
         };

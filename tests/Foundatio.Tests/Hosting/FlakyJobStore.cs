@@ -34,6 +34,7 @@ public sealed class FlakyJobStore(TimeProvider timeProvider) : IJobStore
         return await _inner.ClaimAsync(request, maxCount, cancellationToken);
     }
 
+    public Task<IAsyncDisposable?> SubscribeToWorkAsync(IReadOnlyCollection<string> names, Action onWorkAvailable, CancellationToken cancellationToken = default) => _inner.SubscribeToWorkAsync(names, onWorkAvailable, cancellationToken);
     public Task<JobInfo?> GetAsync(string jobId, CancellationToken cancellationToken = default) => _inner.GetAsync(jobId, cancellationToken);
     public Task<JobPage<JobInfo>> QueryAsync(JobQuery query, CancellationToken cancellationToken = default) => _inner.QueryAsync(query, cancellationToken);
     public Task<long> CountAsync(JobState? state = null, string? name = null, CancellationToken cancellationToken = default) => _inner.CountAsync(state, name, cancellationToken);

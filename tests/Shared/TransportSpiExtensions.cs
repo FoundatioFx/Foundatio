@@ -39,6 +39,7 @@ internal static class TransportSpiExtensions
     /// <summary>Claims the job due longest, or returns null when none is due.</summary>
     public static async Task<JobInfo?> ClaimOneAsync(this IJobStore store, JobClaimRequest request, CancellationToken cancellationToken = default)
         => (await store.ClaimAsync(request, 1, cancellationToken)) is [var job] ? job : null;
+    public static Task<IAsyncDisposable?> SubscribeToWorkAsync(this IJobStore store, IReadOnlyCollection<string> names, Action onWorkAvailable, CancellationToken cancellationToken = default) => store.SubscribeToWorkAsync(names, onWorkAvailable, cancellationToken);
     public static Task<JobLeaseStatus> RenewAsync(this IJobStore store, string jobId, string claimToken, TimeSpan leaseDuration, CancellationToken cancellationToken = default) => store.RenewAsync(jobId, claimToken, leaseDuration, cancellationToken);
     public static Task<bool> ReportProgressAsync(this IJobStore store, string jobId, string claimToken, int? percent, string? message, CancellationToken cancellationToken = default) => store.ReportProgressAsync(jobId, claimToken, percent, message, cancellationToken);
     public static Task<bool> CompleteAsync(this IJobStore store, string jobId, string claimToken, JobCompletion completion, CancellationToken cancellationToken = default) => store.CompleteAsync(jobId, claimToken, completion, cancellationToken);

@@ -70,6 +70,7 @@ builder.Services.AddFoundatioJobs(j => j
 - `UseRedis()` uses the `IConnectionMultiplexer` registered in DI, and the host fails to start without one. To use another connection, call `UseRedis(connection, options)`; to build the options from configuration, pass a `Func<IServiceProvider, RedisJobStoreOptions>`. The connection stays yours. `UseRedis(builder.Configuration.GetConnectionString("Redis")!)` connects and registers the connection for you instead, shared with a messaging `UseRedis` given the same string.
 - `RedisJobStoreOptions` is in `Foundatio.Jobs.Store`. Every process that enqueues or runs the same jobs must use the same `Prefix` and `Database`.
 - The prefix is the store's hash tag, so on a cluster the whole store lives on one shard. Give each application its own prefix.
+- Workers hear of jobs enqueued, retried or released by other processes over Redis pub/sub (sharded on a cluster), so an idle worker starts one within a few milliseconds. Polling every `JobWorkerOptions.PollInterval` (a second) is the fallback for a lost wake-up and finds delayed jobs as they come due.
 
 ### Sharing Redis with a cache
 

@@ -686,13 +686,16 @@ public class DurableJobsTests : TestWithLoggingBase
         Assert.InRange(soon.ScheduledFor, enqueued.AddSeconds(0.9), enqueued.AddSeconds(3));
     }
 
-    [Fact]
-    public async Task JobTypeMaxConcurrency_LimitsRunningJobsOfThatType()
+    /// <summary>With 32 slots the worker runs two claim loops whose claims overlap; together they still keep the type's limit.</summary>
+    [Theory]
+    [InlineData(4)]
+    [InlineData(32)]
+    public async Task JobTypeMaxConcurrency_LimitsRunningJobsOfThatType(int workerConcurrency)
     {
-        await using var host = await StartAsync(j => j.AddJob<SlowJob>(new JobTypeOptions { MaxConcurrency = 2 }));
+        await using var host = await StartAsync(j => j.Configure(o => o.MaxConcurrency = workerConcurrency).AddJob<SlowJob>(new JobTypeOptions { MaxConcurrency = 2 }));
 
         var handles = new List<JobHandle>();
-        for (int i = 0; i < 6; i++)
+        for (int i = 0; i < 12; i++)
             handles.Add(await host.Jobs.EnqueueAsync(new Slow(), cancellationToken: TestCancellationToken));
         foreach (var handle in handles)
             await handle.WaitForCompletionAsync(TimeSpan.FromSeconds(10), TestCancellationToken);

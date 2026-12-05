@@ -15,21 +15,26 @@ local function waitingMember(concurrencyKey, due, id)
 end
 
 -- Makes the job waiting longest for the concurrency key claimable again, by moving it back to the queued set.
+-- Returns whether a job was waiting.
 local function scheduleNextWaiting(waitingKey, queuedKey, concurrencyKey)
     local prefix = keyPrefix(concurrencyKey)
     local next = redis.call('ZRANGEBYLEX', waitingKey, '[' .. prefix, '(' .. prefix .. '\255', 'LIMIT', 0, 1)[1]
     if next then
         redis.call('ZREM', waitingKey, next)
         redis.call('ZADD', queuedKey, tonumber(string.sub(next, #prefix + 1, #prefix + 20)), string.sub(next, #prefix + 21))
+        return true
     end
+    return false
 end
 
--- Releases the concurrency key if the job holds it, and gives the next job waiting for it its turn.
+-- Releases the concurrency key if the job holds it, and gives the next job waiting for it its turn. Returns whether a
+-- job waiting for the key became claimable.
 local function releaseKey(holdersKey, waitingKey, queuedKey, concurrencyKey, id)
     if concurrencyKey and redis.call('HGET', holdersKey, concurrencyKey) == id then
         redis.call('HDEL', holdersKey, concurrencyKey)
-        scheduleNextWaiting(waitingKey, queuedKey, concurrencyKey)
+        return scheduleNextWaiting(waitingKey, queuedKey, concurrencyKey)
     end
+    return false
 end
 
 -- Forgets a queued job that leaves without being claimed: frees its deduplication key, and if it was waiting for its
