@@ -51,6 +51,7 @@ public sealed class SqlServerJobStore : IJobStore
     private const int SweepBatchSize = 500;
     private const int MaxSweepBatches = 10;
     private const string Columns = "id, name, state, payload, correlation_id, schedule_name, concurrency_key, deduplication_key, headers, attempt, created_at, available_at, scheduled_for, retain_until, updated_at, started_at, completed_at, progress, message, error, cancellation_requested, worker_id, claim_token, lease_expires_at";
+    private static readonly string AllStates = String.Join(", ", Enum.GetValues<JobState>().Select(s => (byte)s));
     private static readonly long SweepIntervalMilliseconds = (long)TimeSpan.FromSeconds(1).TotalMilliseconds;
     private static readonly TimeSpan SweepTimeBudget = TimeSpan.FromMilliseconds(500);
     private static readonly long SweepWarningIntervalMilliseconds = (long)TimeSpan.FromMinutes(1).TotalMilliseconds;
@@ -640,8 +641,11 @@ public sealed class SqlServerJobStore : IJobStore
     async Task<long> IJobStore.CountAsync(JobState? state, string? name, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // Listing every state when none is given lets a count by name seek IX_jobs_state_name_created once per state
+        // rather than scan all of it.
         string filter = " WHERE (expires_at IS NULL OR expires_at > SYSUTCDATETIME())"
-            + (state is null ? "" : " AND state = @state") + (name is null ? "" : " AND name = @name") + ";";
+            + (state is not null ? " AND state = @state" : name is not null ? $" AND state IN ({AllStates})" : "")
+            + (name is null ? "" : " AND name = @name") + ";";
 
         try
         {
