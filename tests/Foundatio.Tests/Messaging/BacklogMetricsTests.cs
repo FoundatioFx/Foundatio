@@ -1,0 +1,243 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
+using System.Linq;
+using System.Threading.Tasks;
+using Foundatio.Messaging;
+using Foundatio.Messaging.Transport;
+using Foundatio.Xunit;
+using Xunit;
+
+namespace Foundatio.Tests.Messaging;
+
+public class BacklogMetricsTests : TestWithLoggingBase
+{
+    public BacklogMetricsTests(ITestOutputHelper output) : base(output)
+    {
+    }
+
+    [Fact]
+    public async Task AddBacklogMetrics_WithHandledAndSentOnlyQueues_ReportsTheCountsOfBoth()
+    {
+        // Arrange
+        await using var transport = new InMemoryMessageTransport();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var host = await MessagingTestHost.StartAsync(transport, Log, "backlog", m => m
+            .MapMessage<BacklogWork>("backlog.work")
+            .MapMessage<BacklogExport>("backlog.export")
+            .AddConsumer<BacklogWork>((_, _, ct) => gate.Task.WaitAsync(ct), new HandlerOptions { MaxConcurrency = 1 })
+            .AddBacklogMetrics(b =>
+            {
+                b.Interval = TimeSpan.FromMilliseconds(50);
+                b.AddQueue<BacklogExport>();
+            }));
+
+        // Act
+        await host.Client.SendAsync(new BacklogWork(1), cancellationToken: TestCancellationToken);
+        await host.Client.SendAsync(new BacklogWork(2), cancellationToken: TestCancellationToken);
+        await host.Client.SendAsync(new BacklogWork(3), cancellationToken: TestCancellationToken);
+        await host.Client.SendAsync(new BacklogExport(1), cancellationToken: TestCancellationToken);
+        await host.Client.SendAsync(new BacklogExport(2), cancellationToken: TestCancellationToken);
+
+        // Assert
+        var observed = await ObserveUntilAsync(o => o.Count("backlog.export", "queued") == 2 && o.Count("backlog.work", "queued") + o.Count("backlog.work", "in_flight") == 3 && o.Count("backlog.work", "in_flight") >= 1);
+        Assert.Equal(0, observed.Count("backlog.export", "dead_lettered"));
+        Assert.Equal(0, observed.Count("backlog.export", "delayed"));
+        Assert.InRange(observed.Age("backlog.export")!.Value, 0, 60);
+        var tags = observed.Messages.First(m => m.Destination == "backlog.export").Tags;
+        Assert.Equal("inmemory", tags["messaging.system"]);
+        Assert.Equal("queue", tags["foundatio.source.kind"]);
+        gate.SetResult();
+    }
+
+    [Fact]
+    public async Task AddBacklogMetrics_WithHandlersRunHandlersWhereLeavesOut_ReportsTheirQueuesAndSubscriptions()
+    {
+        // Arrange
+        await using var transport = new InMemoryMessageTransport();
+        await using var host = await MessagingTestHost.StartAsync(transport, Log, "backlog", m => m
+            .MapMessage<BacklogWork>("backlog.left-out-work")
+            .MapMessage<BacklogEvent>("backlog.left-out-event")
+            .AddConsumer<BacklogWork>((_, _, _) => Task.CompletedTask)
+            .AddSubscriber<BacklogEvent>((_, _, _) => Task.CompletedTask)
+            .RunHandlersWhere((_, _) => false)
+            .AddBacklogMetrics(b => b.Interval = TimeSpan.FromMilliseconds(50)));
+
+        // Act
+        await host.Client.SendAsync(new BacklogWork(1), cancellationToken: TestCancellationToken);
+        await host.Client.SendAsync(new BacklogWork(2), cancellationToken: TestCancellationToken);
+
+        // Assert
+        var observed = await ObserveUntilAsync(o => o.Count("backlog.left-out-work", "queued") == 2 && o.Messages.Any(m => m.Destination == "backlog.left-out-event"));
+        Assert.Equal("subscription", observed.Messages.First(m => m.Destination == "backlog.left-out-event").Tags["foundatio.source.kind"]);
+    }
+
+    [Fact]
+    public async Task AddBacklogMetrics_WithAnEmptySubscription_ReportsZeroCountsAndAge()
+    {
+        // Arrange
+        await using var transport = new InMemoryMessageTransport();
+        await using var host = await MessagingTestHost.StartAsync(transport, Log, "backlog", m => m
+            .MapMessage<BacklogEvent>("backlog.event")
+            .AddBacklogMetrics(b =>
+            {
+                b.Interval = TimeSpan.FromMilliseconds(50);
+                b.AddSubscription<BacklogEvent>("billing");
+            }));
+
+        // Act
+        var observed = await ObserveUntilAsync(o => o.Messages.Any(m => m.Destination == "backlog.event"));
+
+        // Assert
+        var queued = observed.Messages.Single(m => m.Destination == "backlog.event" && m.State == "queued");
+        Assert.Equal(0, queued.Value);
+        Assert.Equal("billing", queued.Tags["messaging.destination.subscription.name"]);
+        Assert.Equal("subscription", queued.Tags["foundatio.source.kind"]);
+        Assert.Equal(0, observed.Age("backlog.event"));
+    }
+
+    [Fact]
+    public async Task AddBacklogMetrics_OnATransportThatCannotDateItsMessages_ReportsNoAgeEmptyOrNot()
+    {
+        // Arrange
+        await using var transport = new InMemoryMessageTransport(new TransportCapabilities { MaxDelay = null, ReportsOldestQueuedAt = false });
+        await using var host = await MessagingTestHost.StartAsync(transport, Log, "backlog", m => m
+            .MapMessage<BacklogUndated>("backlog.undated")
+            .MapMessage<BacklogEvent>("backlog.undated-event")
+            .AddBacklogMetrics(b =>
+            {
+                b.Interval = TimeSpan.FromMilliseconds(50);
+                b.AddQueue<BacklogUndated>();
+                b.AddSubscription<BacklogEvent>("billing");
+            }));
+
+        // Act
+        await host.Client.SendAsync(new BacklogUndated(1), cancellationToken: TestCancellationToken);
+        await host.Client.SendAsync(new BacklogUndated(2), cancellationToken: TestCancellationToken);
+
+        // Assert
+        var observed = await ObserveUntilAsync(o => o.Count("backlog.undated", "queued") == 2 && o.Messages.Any(m => m.Destination == "backlog.undated-event"));
+        Assert.Null(observed.Age("backlog.undated"));
+        Assert.Null(observed.Age("backlog.undated-event"));
+    }
+
+    [Fact]
+    public async Task AddBacklogMetrics_WithASourceThatCannotBeNamed_FailsToStart()
+    {
+        await using var transport = new InMemoryMessageTransport();
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => MessagingTestHost.StartAsync(transport, Log, "backlog", m => m
+            .UseMessageConventions(c => c.Queue = type => type == typeof(BacklogUndated) ? "not a name!" : null)
+            .AddBacklogMetrics(b => b.AddQueue<BacklogUndated>())));
+
+        Assert.Contains(nameof(BacklogUndated), error.Message);
+    }
+
+    [Fact]
+    public async Task AddBacklogMetrics_AfterTheHostStops_ReportsNothing()
+    {
+        // Arrange
+        await using var transport = new InMemoryMessageTransport();
+        await using (var host = await MessagingTestHost.StartAsync(transport, Log, "backlog", m => m
+            .MapMessage<BacklogStopped>("backlog.stopped")
+            .AddBacklogMetrics(b =>
+            {
+                b.Interval = TimeSpan.FromMilliseconds(50);
+                b.AddQueue<BacklogStopped>();
+            })))
+        {
+            await ObserveUntilAsync(o => o.Messages.Any(m => m.Destination == "backlog.stopped"));
+        }
+
+        // Act
+        var observed = Observe();
+
+        // Assert
+        Assert.DoesNotContain(observed.Messages, m => m.Destination == "backlog.stopped");
+        Assert.Null(observed.Age("backlog.stopped"));
+    }
+
+    [Fact]
+    public async Task AddBacklogMetrics_WithAnIntervalOfZero_FailsToStart()
+    {
+        await using var transport = new InMemoryMessageTransport();
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => MessagingTestHost.StartAsync(transport, Log, "backlog", m => m
+            .AddBacklogMetrics(b => b.Interval = TimeSpan.Zero)));
+    }
+
+    [Fact]
+    public void AddSource_WithAnInstanceSubscription_Throws()
+    {
+        var options = new BacklogMetricsOptions();
+
+        Assert.Throws<ArgumentException>(() => options.AddSource(MessageSource.InstanceSubscription("backlog.topic", "instance")));
+    }
+
+    private async Task<Observed> ObserveUntilAsync(Func<Observed, bool> condition)
+    {
+        var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 10;
+        while (true)
+        {
+            var observed = Observe();
+            if (condition(observed))
+                return observed;
+
+            Assert.True(Stopwatch.GetTimestamp() < deadline, $"The backlog gauges did not report the expected counts in time: {String.Join(", ", observed.Messages.Select(m => $"{m.Destination} {m.State}={m.Value}"))}.");
+            await Task.Delay(25, TestCancellationToken);
+        }
+    }
+
+    /// <summary>Observes the backlog gauges once.</summary>
+    private static Observed Observe()
+    {
+        var messages = new List<Measured>();
+        var ages = new List<(string Destination, double Value)>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, l) =>
+            {
+                if (instrument.Meter.Name == FoundatioDiagnostics.Meter.Name && instrument.Name.StartsWith("foundatio.messaging.source.", StringComparison.Ordinal))
+                    l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            var map = ToMap(tags);
+            messages.Add(new Measured(map["messaging.destination.name"]!, map["foundatio.message.state"]!, value, map));
+        });
+        listener.SetMeasurementEventCallback<double>((_, value, tags, _) => ages.Add((ToMap(tags)["messaging.destination.name"]!, value)));
+        listener.Start();
+        listener.RecordObservableInstruments();
+        return new Observed(messages, ages);
+
+        static Dictionary<string, string?> ToMap(ReadOnlySpan<KeyValuePair<string, object?>> tags)
+        {
+            var map = new Dictionary<string, string?>();
+            foreach (var tag in tags)
+                map[tag.Key] = tag.Value?.ToString();
+
+            return map;
+        }
+    }
+
+    private sealed record Measured(string Destination, string State, long Value, Dictionary<string, string?> Tags);
+
+    private sealed record Observed(List<Measured> Messages, List<(string Destination, double Value)> Ages)
+    {
+        public long Count(string destination, string state) => Messages.Where(m => m.Destination == destination && m.State == state).Sum(m => m.Value);
+
+        public double? Age(string destination) => Ages.Where(a => a.Destination == destination).Select(a => (double?)a.Value).FirstOrDefault();
+    }
+
+    private sealed record BacklogWork(int Id);
+
+    private sealed record BacklogExport(int Id);
+
+    private sealed record BacklogEvent(int Id);
+
+    private sealed record BacklogStopped(int Id);
+
+    private sealed record BacklogUndated(int Id);
+}

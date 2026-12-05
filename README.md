@@ -23,8 +23,10 @@ Pluggable foundation blocks for building loosely coupled distributed apps.
 | [**Caching**](https://foundatio.dev/guide/caching) | In-memory, Redis, and hybrid caching with automatic invalidation |
 | [**Queues**](https://foundatio.dev/guide/queues) | Reliable message queuing with Redis, Azure, AWS SQS |
 | [**Locks**](https://foundatio.dev/guide/locks) | Distributed locking and throttling |
-| [**Messaging**](https://foundatio.dev/guide/messaging) | Pub/sub with Redis, RabbitMQ, Kafka, Azure Service Bus |
+| [**Message Bus (legacy)**](https://foundatio.dev/guide/message-bus) | `IMessageBus` pub/sub with Redis, AWS SNS/SQS, RabbitMQ, Kafka, Azure Service Bus |
 | [**Jobs**](https://foundatio.dev/guide/jobs) | Background job processing with queue integration |
+| [**Messaging**](https://foundatio.dev/guide/messaging) | Send commands and publish events to DI handlers, with retries and dead letters |
+| [**Durable Jobs**](https://foundatio.dev/guide/durable-jobs) | Tracked background jobs with arguments, progress, cancellation and CRON |
 | [**File Storage**](https://foundatio.dev/guide/storage) | Unified file API for disk, S3, Azure Blob, and more |
 | [**Resilience**](https://foundatio.dev/guide/resilience) | Retry policies, circuit breakers, and timeouts |
 
@@ -65,6 +67,7 @@ await using var handle = await locker.AcquireAsync("resource-key");
 | [AWS (S3/SQS/SNS)](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.AWS) | | ✅ | ✅ | ✅ | |
 | [RabbitMQ](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.RabbitMQ) | | | ✅ | | |
 | [Kafka](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.Kafka) | | | ✅ | | |
+| [SQL Server](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.SqlServer) | | | ✅ | | ✅ |
 | [Aliyun](https://github.com/FoundatioFx/Foundatio.Aliyun) | | | | ✅ | |
 | [SFTP](https://github.com/FoundatioFx/Foundatio.Storage.SshNet) | | | | ✅ | |
 
@@ -78,7 +81,7 @@ await using var handle = await locker.AcquireAsync("resource-key");
 - [Caching](https://foundatio.dev/guide/caching) - In-memory, Redis, and hybrid caching with invalidation
 - [Queues](https://foundatio.dev/guide/queues) - FIFO message delivery with lock renewal and retry policies
 - [Locks](https://foundatio.dev/guide/locks) - Distributed locking with null handling patterns
-- [Messaging](https://foundatio.dev/guide/messaging) - Pub/sub with size limits and notification patterns
+- [Messaging](https://foundatio.dev/guide/messaging) - Commands, events, retries and dead letters; [Message Bus (legacy)](https://foundatio.dev/guide/message-bus) for `IMessageBus`
 - [File Storage](https://foundatio.dev/guide/storage) - Unified file API across providers
 - [Jobs](https://foundatio.dev/guide/jobs) - Background job processing and hosted service integration
 
@@ -124,7 +127,7 @@ Contributions are welcome! Please feel free to submit a Pull Request. See our [d
 3. Run `dotnet build` to build
 4. Run `dotnet test` to run tests
 
-The Redis, AWS, Kafka, Azure Service Bus, Azure Storage and RabbitMQ providers live in this repo (`src/Foundatio.Redis`, `src/Foundatio.AWS`, `src/Foundatio.Kafka`, `src/Foundatio.AzureServiceBus`, `src/Foundatio.AzureStorage`, `src/Foundatio.RabbitMQ`), and their tests need real services. Start them with `docker compose up -d && docker compose up ready` before `dotnet test`; the RabbitMQ tests start their own brokers through Aspire and only need Docker running. Without Docker, run only the core tests with `dotnet test --project tests/Foundatio.Tests/Foundatio.Tests.csproj`.
+The Redis, AWS, Kafka, Azure Service Bus, Azure Storage, RabbitMQ and SQL Server providers live in this repo (`src/Foundatio.Redis`, `src/Foundatio.AWS`, `src/Foundatio.Kafka`, `src/Foundatio.AzureServiceBus`, `src/Foundatio.AzureStorage`, `src/Foundatio.RabbitMQ`, `src/Foundatio.SqlServer`), and their tests need real services. Start them with `docker compose up -d && docker compose up ready` before `dotnet test`; the RabbitMQ tests start their own brokers through Aspire and only need Docker running. Without Docker, run only the core tests with `dotnet test --project tests/Foundatio.Tests/Foundatio.Tests.csproj`.
 
 ## 🔗 Related Projects
 
