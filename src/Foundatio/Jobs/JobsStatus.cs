@@ -138,11 +138,11 @@ public sealed class JobsStatus
     /// Throws when <see cref="GetScheduleHealthAsync"/> can't report on the CRON schedule <paramref name="scheduleName"/>
     /// over <paramref name="succeededWithin"/>: the schedule isn't registered in this process, or it can go longer than
     /// the window between two occurrences (checked over the next year, daylight saving included), so it would
-    /// be reported overdue while it waits for its next occurrence. Foundatio.Extensions.Hosting calls it when the host starts.
+    /// be reported overdue while it waits for its next occurrence. <c>AddFoundatioCronJob</c> calls it when the host starts.
     /// </summary>
     /// <exception cref="ArgumentException">No CRON schedule of that name is registered in this process.</exception>
     /// <exception cref="InvalidOperationException">The window is not longer than the schedule's longest gap between occurrences.</exception>
-    public void ValidateHealthCheck(string scheduleName, TimeSpan succeededWithin)
+    internal void ValidateHealthCheck(string scheduleName, TimeSpan succeededWithin)
     {
         var schedule = GetSchedule(scheduleName);
         if (schedule.GetLongestGap(_runtime.TimeProvider.GetUtcNow()) is not { } gap || gap.Length < succeededWithin)

@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using Foundatio.Extensions.Hosting.HealthChecks;
+using Foundatio.HealthChecks;
 using Foundatio.Jobs;
 using Foundatio.Messaging;
 using Microsoft.Extensions.DependencyInjection.Extensions;

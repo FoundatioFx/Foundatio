@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-namespace Foundatio.Extensions.Hosting.HealthChecks;
+namespace Foundatio.HealthChecks;
 
 /// <summary>
 /// Fails host startup when a Foundatio health check was added for messaging or jobs that are not configured, instead

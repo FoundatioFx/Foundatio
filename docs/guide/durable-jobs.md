@@ -387,7 +387,7 @@ Workers and schedulers wait for Foundatio.Extensions.Hosting startup actions (su
 
 ## Health checks
 
-With Foundatio.Extensions.Hosting, report message processors, the job worker and the CRON scheduler to ASP.NET Core health checks. Use them for readiness: errors that last minutes are almost always a broker or store outage, and restarting the process does not fix one.
+Report message processors, the job worker and the CRON scheduler to .NET health checks. The checks ship in the Foundatio package and need only `Microsoft.Extensions.Diagnostics.HealthChecks`, not ASP.NET Core or Foundatio.Extensions.Hosting. Use them for readiness: errors that last minutes are almost always a broker or store outage, and restarting the process does not fix one.
 
 ```csharp
 builder.Services.AddHealthChecks()

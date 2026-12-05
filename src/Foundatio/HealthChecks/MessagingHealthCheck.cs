@@ -6,7 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 
-namespace Foundatio.Extensions.Hosting.HealthChecks;
+namespace Foundatio.HealthChecks;
 
 /// <summary>Reports the message processors of this process, one data entry per source, and its sends while they fail.</summary>
 internal sealed class MessagingHealthCheck : IHealthCheck

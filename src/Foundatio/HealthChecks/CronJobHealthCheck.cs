@@ -7,7 +7,7 @@ using Foundatio.Jobs;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
-namespace Foundatio.Extensions.Hosting.HealthChecks;
+namespace Foundatio.HealthChecks;
 
 /// <summary>Reports whether a CRON schedule has succeeded recently, or is still new, on any instance, from the job store.</summary>
 internal sealed class CronJobHealthCheck : IHealthCheck

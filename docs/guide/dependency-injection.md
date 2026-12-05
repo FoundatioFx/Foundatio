@@ -289,7 +289,7 @@ public class CacheHealthCheck : IHealthCheck
 
 ### Messaging and Jobs
 
-Foundatio.Extensions.Hosting reports message processors, the job worker and the CRON scheduler. Retried errors are Degraded; only stopped processing, or errors lasting longer than `unhealthyAfter`, are Unhealthy. See [Durable Jobs: health checks](./durable-jobs#health-checks).
+The Foundatio package reports message processors, the job worker and the CRON scheduler to `Microsoft.Extensions.Diagnostics.HealthChecks`, so a worker service gets them without ASP.NET Core. Retried errors are Degraded; only stopped processing, or errors lasting longer than `unhealthyAfter`, are Unhealthy. See [Durable Jobs: health checks](./durable-jobs#health-checks).
 
 ```csharp
 builder.Services.AddHealthChecks()

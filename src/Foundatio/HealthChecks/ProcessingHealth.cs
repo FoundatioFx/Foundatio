@@ -4,7 +4,7 @@ using System.Linq;
 using Foundatio.Utility;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
-namespace Foundatio.Extensions.Hosting.HealthChecks;
+namespace Foundatio.HealthChecks;
 
 /// <summary>
 /// Turns processing statuses into a health result. Errors that are being retried are Degraded; only a stopped loop, or

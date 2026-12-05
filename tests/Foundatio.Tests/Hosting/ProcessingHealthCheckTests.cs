@@ -39,6 +39,15 @@ public class ProcessingHealthCheckTests : TestWithLoggingBase
     }
 
     [Fact]
+    public void HealthChecks_ShipInCore_WithoutAspNetCore()
+    {
+        var assembly = typeof(FoundatioHealthChecksBuilderExtensions).Assembly;
+
+        Assert.Same(typeof(IMessageClient).Assembly, assembly);
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), a => a.Name!.StartsWith("Microsoft.AspNetCore", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task AddFoundatioMessaging_BeforeTheStartupGateOpens_ReportsHealthyStarting()
     {
         await StartAsync(messaging: m => m.AddConsumer<Ping>(Handle));

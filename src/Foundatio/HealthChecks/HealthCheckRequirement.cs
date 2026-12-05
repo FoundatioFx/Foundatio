@@ -1,6 +1,6 @@
 using System;
 
-namespace Foundatio.Extensions.Hosting.HealthChecks;
+namespace Foundatio.HealthChecks;
 
 /// <summary>
 /// A Foundatio health check that was registered, the service it reports on, and what else must hold for it to report

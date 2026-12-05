@@ -5,7 +5,7 @@ using Foundatio.Jobs;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
-namespace Foundatio.Extensions.Hosting.HealthChecks;
+namespace Foundatio.HealthChecks;
 
 /// <summary>Reports the job worker (with running jobs per job name) and the CRON scheduler of this process, and its enqueues while they fail.</summary>
 internal sealed class JobsHealthCheck : IHealthCheck
