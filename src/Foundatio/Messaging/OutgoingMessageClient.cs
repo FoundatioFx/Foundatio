@@ -40,9 +40,6 @@ internal sealed class OutgoingMessageClient(IMessageClient inner, OutgoingPipeli
             headers => inner.PublishBatchAsync(items, keys, WithHeaders(options, headers), cancellationToken), cancellationToken);
     }
 
-    public Task<IAsyncDisposable> SubscribeAsync<T>(Func<T, IMessageContext, CancellationToken, Task> handler, SubscriptionOptions? options = null, CancellationToken cancellationToken = default) where T : class
-        => inner.SubscribeAsync(handler, options, cancellationToken);
-
     private static IReadOnlyList<T> ToList<T>(IEnumerable<T> messages) where T : class
     {
         ArgumentNullException.ThrowIfNull(messages);

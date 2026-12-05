@@ -206,7 +206,6 @@ public sealed class FoundatioMessagingBuilder : IMessagingTransportBuilder
     /// </example>
     public FoundatioMessagingBuilder UseOutgoingMiddleware<TMiddleware>() where TMiddleware : class, IOutgoingMiddleware
     {
-        ThrowIfForTopics();
         OutgoingMiddlewareRegistrations.GetOrAdd(Services).Add<TMiddleware>(Services);
         return this;
     }
@@ -229,7 +228,6 @@ public sealed class FoundatioMessagingBuilder : IMessagingTransportBuilder
     /// </example>
     public FoundatioMessagingBuilder UseOutgoingMiddleware(Func<OutgoingContext, Func<Task>, CancellationToken, Task> middleware)
     {
-        ThrowIfForTopics();
         ArgumentNullException.ThrowIfNull(middleware);
         OutgoingMiddlewareRegistrations.GetOrAdd(Services).Add(middleware);
         return this;
