@@ -295,17 +295,17 @@ public sealed class SqlServerMessageTransport : IMessageTransport, ITransactiona
         }
 
         // A receiver woken before the app's transaction commits would find nothing and wait for its next poll.
-        if (SqlServerTransactionScope.Current is { } scope && scope.TryAfterCommit(() =>
-            {
-                WakeAfterSend(destination, target);
-                return Task.CompletedTask;
-            }))
-        {
-            return;
-        }
-
-        WakeAfterSend(destination, target);
+        if (SqlServerTransactionScope.Current is not { } scope || !WakeAfterCommit(scope, destination, target))
+            WakeAfterSend(destination, target);
     }
+
+    /// <summary>Wakes the receivers once <paramref name="scope"/> commits; a method of its own, so only a send in a scope allocates the closure.</summary>
+    private bool WakeAfterCommit(SqlServerTransactionScope scope, MessageDestination destination, MessageSource? target)
+        => scope.TryAfterCommit(() =>
+        {
+            WakeAfterSend(destination, target);
+            return Task.CompletedTask;
+        });
 
     /// <summary>Whether a send made now writes in <paramref name="scope"/>'s transaction: in any <see cref="SqlServerTransactionScope"/>.</summary>
     bool ITransactionalScopeParticipant.CanJoin(TransactionalScope scope) => scope is SqlServerTransactionScope;

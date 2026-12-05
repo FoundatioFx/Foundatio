@@ -273,13 +273,22 @@ internal sealed class MessageClient : IMessageClient
 
         if (deferTo is not null)
         {
-            if (!deferTo.TryAfterCommit(() => SendToTransportAsync(transport, destination, system, operation, outgoing, batch, indices, null, CancellationToken.None)))
-                throw new InvalidOperationException($"The {deferTo.GetType().Name} ended before the {operation} to {destinationName}.");
-
+            DeferSend(deferTo, transport, destination, system, operation, outgoing, batch, indices);
             return;
         }
 
         await SendToTransportAsync(transport, destination, system, operation, outgoing, batch, indices, activity, cancellationToken).AnyContext();
+    }
+
+    /// <summary>
+    /// Sends <paramref name="outgoing"/> once <paramref name="scope"/>'s transaction commits. A method of its own, so the
+    /// closure is allocated only for a deferred send.
+    /// </summary>
+    private void DeferSend<T>(TransactionalScope scope, IMessageTransport transport, MessageDestination destination, string system, string operation, List<OutgoingMessage> outgoing,
+        SendBatch<T> batch, IReadOnlyList<int> indices) where T : class
+    {
+        if (!scope.TryAfterCommit(() => SendToTransportAsync(transport, destination, system, operation, outgoing, batch, indices, null, CancellationToken.None)))
+            throw new InvalidOperationException($"The {scope.GetType().Name} ended before the {operation} to {destination.Name}.");
     }
 
     /// <summary>Hands <paramref name="outgoing"/> to the transport, in batches it takes, and records the send.</summary>

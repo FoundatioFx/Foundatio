@@ -170,7 +170,7 @@ internal sealed class JobClient : IJobClient, IDisposable
         return true;
     }
 
-    internal async Task<JobHandle> CreateAsync(string name, ReadOnlyMemory<byte> payload, EnqueueOptions? options, CancellationToken cancellationToken,
+    internal Task<JobHandle> CreateAsync(string name, ReadOnlyMemory<byte> payload, EnqueueOptions? options, CancellationToken cancellationToken,
         string? scheduleName = null, DateTimeOffset? retainUntil = null, IHaveJobKeys? keys = null, EnqueuedJobName? enqueuedName = null)
     {
         if (options?.JobId is { } requestedId)
@@ -210,35 +210,38 @@ internal sealed class JobClient : IJobClient, IDisposable
         if (scope is not null)
         {
             if (scope.OutboxWriter is { } writer)
-            {
-                await writer.WriteAsync([Stage(job, delay)], cancellationToken).AnyContext();
-                return new JobHandle(job.Id, this);
-            }
+                return StageAsync(writer, job, delay, cancellationToken);
 
             if (_runtime.Store is not ITransactionalScopeParticipant participant || !participant.CanJoin(scope))
             {
                 if (_runtime.Store is not InMemoryJobStore || !scope.ReportsOutcome)
                     throw CannotJoin(scope, name);
 
-                if (!scope.TryAfterCommit(() => (Task)CreateInStoreAsync(job, delay, throwIfExists, reportsHealth: true, enqueuedName, null, CancellationToken.None)))
+                if (!CreateAfterCommit(scope, job, delay, throwIfExists, enqueuedName))
                     throw CannotJoin(scope, name);
 
-                return new JobHandle(job.Id, this);
+                return Task.FromResult(new JobHandle(job.Id, this));
             }
         }
 
-        string id = await CreateInStoreAsync(job, delay, throwIfExists, reportsHealth: scheduleName is null, enqueuedName, scope, cancellationToken).AnyContext();
-        return new JobHandle(id, this);
+        return CreateInStoreAsync(job, delay, throwIfExists, reportsHealth: scheduleName is null, enqueuedName, scope, cancellationToken);
+    }
+
+    /// <summary>Gives a job enqueue to the open scope's outbox writer, to be created once its unit of work commits.</summary>
+    private async Task<JobHandle> StageAsync(IOutboxWriter writer, JobInfo job, TimeSpan? delay, CancellationToken cancellationToken)
+    {
+        await writer.WriteAsync([Stage(job, delay)], cancellationToken).AnyContext();
+        return new JobHandle(job.Id, this);
     }
 
     /// <summary>
     /// Creates <paramref name="job"/> in the store, <paramref name="availableAfter"/> from now on the store's clock, or
-    /// at its <see cref="JobInfo.AvailableAt"/> when that is null, and wakes the worker. Returns the id of the job
+    /// at its <see cref="JobInfo.AvailableAt"/> when that is null, and wakes the worker. Returns the handle of the job
     /// created, or of the waiting job with the same deduplication key. When <paramref name="scope"/>'s transaction holds
     /// the write, the worker is woken and the enqueue counted once it commits. <paramref name="reportsHealth"/> records
     /// the outcome in <see cref="JobsRuntime.Enqueues"/>; the scheduler's and the outbox's creates report their own status.
     /// </summary>
-    private async Task<string> CreateInStoreAsync(JobInfo job, TimeSpan? availableAfter, bool throwIfExists, bool reportsHealth, EnqueuedJobName? enqueuedName,
+    private async Task<JobHandle> CreateInStoreAsync(JobInfo job, TimeSpan? availableAfter, bool throwIfExists, bool reportsHealth, EnqueuedJobName? enqueuedName,
         TransactionalScope? scope, CancellationToken cancellationToken)
     {
         // An immediate or delayed job is timed by the store's clock; this process's may be off it.
@@ -260,22 +263,27 @@ internal sealed class JobClient : IJobClient, IDisposable
 
         if (id == job.Id)
         {
-            if (scope is null || !scope.TryAfterCommit(() =>
-                {
-                    OnCreated(job, enqueuedName);
-                    return Task.CompletedTask;
-                }))
-            {
+            if (scope is null || !OnCreatedAfterCommit(scope, job, enqueuedName))
                 OnCreated(job, enqueuedName);
-            }
         }
         else if (id is not null && _logger.IsEnabled(LogLevel.Debug))
         {
             _logger.LogDebug("Job {JobName} with deduplication key {DeduplicationKey} is already waiting as job {JobId}", job.Name, job.DeduplicationKey, id);
         }
 
-        return id ?? job.Id;
+        return new JobHandle(id ?? job.Id, this);
     }
+
+    // The closures below are in methods of their own, so they are allocated only for an enqueue in a scope.
+    private bool CreateAfterCommit(TransactionalScope scope, JobInfo job, TimeSpan? delay, bool throwIfExists, EnqueuedJobName? enqueuedName)
+        => scope.TryAfterCommit(() => (Task)CreateInStoreAsync(job, delay, throwIfExists, reportsHealth: true, enqueuedName, null, CancellationToken.None));
+
+    private bool OnCreatedAfterCommit(TransactionalScope scope, JobInfo job, EnqueuedJobName? enqueuedName)
+        => scope.TryAfterCommit(() =>
+        {
+            OnCreated(job, enqueuedName);
+            return Task.CompletedTask;
+        });
 
     private void OnCreated(JobInfo job, EnqueuedJobName? enqueuedName)
     {
