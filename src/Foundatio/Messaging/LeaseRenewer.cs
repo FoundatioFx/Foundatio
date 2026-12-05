@@ -149,6 +149,20 @@ internal sealed class LeaseRenewer : LeaseTracker<MessageDelivery, LeaseRenewer.
         }
     }
 
+    /// <summary>
+    /// Cancels the handler of every delivery it tracks, after the processor cancelled its abort token: a delivery
+    /// whose handler is attached later sees that token cancelled (<see cref="MessageDelivery.AttachHandler"/>).
+    /// </summary>
+    public void CancelHandlers()
+    {
+        List<MessageDelivery> deliveries;
+        lock (Sync)
+            deliveries = [.. LeasesLocked];
+
+        foreach (var delivery in deliveries)
+            delivery.CancelHandler();
+    }
+
     protected override async Task<Outcome> RenewCoreAsync(MessageDelivery delivery, CancellationToken cancellationToken)
     {
         try

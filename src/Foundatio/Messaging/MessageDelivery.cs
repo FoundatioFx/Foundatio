@@ -17,6 +17,12 @@ internal sealed class MessageDelivery : TrackedLease
     /// <summary>How long a settlement may take. Settlement never uses the handler's token.</summary>
     public static readonly TimeSpan SettleTimeout = TimeSpan.FromSeconds(15);
 
+    /// <summary>
+    /// Every settlement's <see cref="SettleTimeout"/>, up to a second more, on timers shared by the settlements that
+    /// start in the same second, rather than one armed and disarmed for each message.
+    /// </summary>
+    private static readonly CoarseTimeout SettleTimeouts = new(SettleTimeout, TimeSpan.FromSeconds(1));
+
     private readonly LeaseRenewer _renewer;
     private readonly RetryHolds _holds;
     private readonly SettlementSlots _settlements;
@@ -88,11 +94,22 @@ internal sealed class MessageDelivery : TrackedLease
     /// </summary>
     internal long HandlerReturnedAt { get; private set; }
 
-    /// <summary>Cancels <paramref name="handlerCancellation"/> if the lease is lost while the handler runs.</summary>
-    public void AttachHandler(CancellationTokenSource handlerCancellation)
+    /// <summary>
+    /// Cancels <paramref name="handlerCancellation"/> if the lease is lost while the handler runs, or when the processor
+    /// aborts its handlers: <paramref name="abortToken"/> is cancelled, and then the renewer cancels the handler of every
+    /// delivery it tracks (<see cref="CancelHandler"/>), so the handler's token needs no registration on the abort token.
+    /// </summary>
+    public void AttachHandler(CancellationTokenSource handlerCancellation, CancellationToken abortToken)
     {
         Interlocked.Exchange(ref _handlerCancellation, handlerCancellation);
-        if (IsLeaseLost)
+        if (IsLeaseLost || abortToken.IsCancellationRequested)
+            TryCancel(handlerCancellation);
+    }
+
+    /// <summary>Cancels the handler running for this delivery, if any.</summary>
+    internal void CancelHandler()
+    {
+        if (Volatile.Read(ref _handlerCancellation) is { } handlerCancellation)
             TryCancel(handlerCancellation);
     }
 
@@ -137,17 +154,13 @@ internal sealed class MessageDelivery : TrackedLease
             await stopRenewing.AnyContext();
         }
 
-        // The timeout's timer starts only for a settlement that waits: one that completes at once, as an in-memory one
-        // does, needs no timer, and keeps its slot, since giving it away would only cost.
-        using var timeout = new CancellationTokenSource();
+        // Settlements share their timeout's timers (SettleTimeouts). One that completes at once, as an in-memory one
+        // does, keeps its slot, since giving it away would only cost.
         try
         {
-            var settling = settle(Receiver, Message, timeout.Token);
+            var settling = settle(Receiver, Message, SettleTimeouts.GetToken());
             if (!settling.IsCompleted)
-            {
-                timeout.CancelAfter(SettleTimeout);
                 _settlements.TryRelease(this);
-            }
 
             await settling.AnyContext();
             return null;

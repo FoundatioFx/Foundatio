@@ -49,7 +49,7 @@ internal sealed class RetryHolds
     {
         delivery.ResumeRenewing();
         using var hold = CancellationTokenSource.CreateLinkedTokenSource(abortToken, _stopping);
-        delivery.AttachHandler(hold);
+        delivery.AttachHandler(hold, abortToken);
         TryReleaseSlots(delivery);
         await _timeProvider.SafeDelay(delay, hold.Token).AnyContext();
     }

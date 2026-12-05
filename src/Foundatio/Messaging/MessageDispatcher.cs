@@ -134,8 +134,8 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
         context.ParseSentAtOnDemand(headers);
 
         var policy = matches[0].Handler.Options.RetryPolicy ?? _runtime.Options.DefaultRetryPolicy;
-        using var handlerCancellation = CancellationTokenSource.CreateLinkedTokenSource(abortToken);
-        delivery.AttachHandler(handlerCancellation);
+        using var handlerCancellation = new CancellationTokenSource();
+        delivery.AttachHandler(handlerCancellation, abortToken);
         long started = Stopwatch.GetTimestamp();
 
         Exception? error = null;

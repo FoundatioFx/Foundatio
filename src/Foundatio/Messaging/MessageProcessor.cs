@@ -234,6 +234,7 @@ internal sealed class MessageProcessor : IAsyncDisposable
                 CloseBuffer(BufferReleasing);
 
             _abortHandlers.Cancel();
+            _renewer.CancelHandlers();
             await WaitForInFlightAsync(AbortGracePeriod, CancellationToken.None).AnyContext();
         }
 
