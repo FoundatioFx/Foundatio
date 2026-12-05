@@ -108,7 +108,7 @@ public sealed class InMemoryMessageTransport : IMessageTransport
             case MessageDestinationKind.Queue:
                 return new[] { GetOrAddSource(MessageSource.Queue(destination.Name)) };
             case MessageDestinationKind.Subscription:
-                return new[] { AddSubscription(MessageSource.Subscription(destination.Name, destination.SubscriptionName!)) };
+                return new[] { AddSubscription(MessageSource.Subscription(destination.TopicName!, destination.Name)) };
             default:
                 return _topics.TryGetValue(destination.Name, out var subscriptions) ? subscriptions.Values : Array.Empty<InMemorySource>();
         }

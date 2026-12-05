@@ -193,7 +193,7 @@ public sealed class KafkaMessageTransport : IMessageTransport
         {
             MessageDestinationKind.Queue => Names.Queue(destination.Name),
             MessageDestinationKind.Topic => Names.Topic(destination.Name),
-            MessageDestinationKind.Subscription => Names.SubscriptionInbox(destination.Name, destination.SubscriptionName!),
+            MessageDestinationKind.Subscription => Names.SubscriptionInbox(destination.TopicName!, destination.Name),
             _ => throw new ArgumentOutOfRangeException(nameof(destination), destination.Kind, "Unknown destination kind.")
         };
 
@@ -242,7 +242,7 @@ public sealed class KafkaMessageTransport : IMessageTransport
         }
 
         if (destination.Kind == MessageDestinationKind.Subscription)
-            await EnsureSubscriptionAsync(destination.Name, topic, cancellationToken).AnyContext();
+            await EnsureSubscriptionAsync(destination.TopicName!, topic, cancellationToken).AnyContext();
         else
             await EnsureTopicsAsync([topic]).AnyContext();
 

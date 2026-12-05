@@ -192,10 +192,10 @@ public sealed class RedisMessageTransport : IMessageTransport
                 return;
             }
 
-            var topic = new RedisTopicKeys(Options.Prefix, destination.Name);
+            var topic = new RedisTopicKeys(Options.Prefix, destination.TopicName!);
             if (destination.Kind == MessageDestinationKind.Subscription)
             {
-                string subscription = destination.SubscriptionName!;
+                string subscription = destination.Name;
                 var keys = RedisSourceKeys.Subscription(Options.Prefix, topic.Topic, subscription);
                 long backlog = await EnqueueAsync(keys, encoded, deduplicate: true, create: true, count: true).AnyContext();
                 await Database.SetAddAsync(topic.Subscriptions, subscription).AnyContext();

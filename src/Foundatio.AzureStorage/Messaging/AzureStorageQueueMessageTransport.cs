@@ -193,7 +193,7 @@ public sealed class AzureStorageQueueMessageTransport : IMessageTransport
                     await SendToQueueAsync(queueName, encoded, () => QueueMetadata(QueueKind, destination.Name), cancellationToken).AnyContext();
                     break;
                 case MessageDestinationKind.Subscription:
-                    string subscriptionName = await SubscribeAsync(destination.Name, destination.SubscriptionName!, cancellationToken).AnyContext();
+                    string subscriptionName = await SubscribeAsync(destination.TopicName!, destination.Name, cancellationToken).AnyContext();
                     await SendToQueueAsync(subscriptionName, encoded, null, cancellationToken).AnyContext();
                     break;
                 default:

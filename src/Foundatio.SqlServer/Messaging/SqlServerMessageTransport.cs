@@ -229,14 +229,14 @@ public sealed class SqlServerMessageTransport : IMessageTransport
         ArgumentNullException.ThrowIfNull(messages);
         ThrowIfDisposed();
         ValidateName(destination.Name);
-        if (destination.SubscriptionName is not null)
-            ValidateName(destination.SubscriptionName);
+        if (destination.TopicName is not null)
+            ValidateName(destination.TopicName);
         cancellationToken.ThrowIfCancellationRequested();
 
         var target = destination.Kind switch
         {
             MessageDestinationKind.Queue => MessageSource.Queue(destination.Name),
-            MessageDestinationKind.Subscription => MessageSource.Subscription(destination.Name, destination.SubscriptionName!),
+            MessageDestinationKind.Subscription => MessageSource.Subscription(destination.TopicName!, destination.Name),
             _ => null
         };
 
@@ -273,8 +273,8 @@ public sealed class SqlServerMessageTransport : IMessageTransport
                         var parameters = command.Parameters;
                         parameters.Add(Text("@source", target is null ? null : destinationKey));
                         parameters.Add(Text("@destination", destinationKey));
-                        parameters.Add(Text("@topic", destination.Kind == MessageDestinationKind.Queue ? null : destination.Name));
-                        parameters.Add(Text("@name", destination.SubscriptionName));
+                        parameters.Add(Text("@topic", destination.TopicName));
+                        parameters.Add(Text("@name", destination.Kind == MessageDestinationKind.Subscription ? destination.Name : null));
                         if (deduplicate)
                             parameters.Add(new SqlParameter("@window_us", SqlDbType.BigInt) { Value = Jobs.Store.SqlServerJobStore.ToMicroseconds(Options.DeduplicationWindow) });
 

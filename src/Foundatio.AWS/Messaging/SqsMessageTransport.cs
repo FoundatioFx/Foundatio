@@ -198,8 +198,8 @@ public sealed class SqsMessageTransport : IMessageTransport
                     await SendToQueueAsync(_names.Queue(destination.Name), encoded, cancellationToken).AnyContext();
                     break;
                 case MessageDestinationKind.Subscription:
-                    string queueName = _names.Subscription(destination.Name, destination.SubscriptionName!);
-                    await SubscribeAsync(destination.Name, queueName, cancellationToken).AnyContext();
+                    string queueName = _names.Subscription(destination.TopicName!, destination.Name);
+                    await SubscribeAsync(destination.TopicName!, queueName, cancellationToken).AnyContext();
                     await SendToQueueAsync(queueName, encoded, cancellationToken).AnyContext();
                     break;
                 default:

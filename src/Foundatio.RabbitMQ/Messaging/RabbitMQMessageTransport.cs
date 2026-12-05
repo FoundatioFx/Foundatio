@@ -199,7 +199,7 @@ public sealed class RabbitMQMessageTransport : IMessageTransport
         string target = destination.Kind switch
         {
             MessageDestinationKind.Queue => Names.Queue(destination.Name),
-            MessageDestinationKind.Subscription => Names.Subscription(destination.Name, destination.SubscriptionName!),
+            MessageDestinationKind.Subscription => Names.Subscription(destination.TopicName!, destination.Name),
             MessageDestinationKind.Topic => Names.Topic(destination.Name),
             _ => throw new ArgumentOutOfRangeException(nameof(destination), destination.Kind, "Unknown destination kind.")
         };
@@ -245,7 +245,7 @@ public sealed class RabbitMQMessageTransport : IMessageTransport
                         await Topology.EnsureQueueAsync(target, ct).AnyContext();
                         break;
                     case MessageDestinationKind.Subscription:
-                        await Topology.EnsureSubscriptionAsync(Names.Topic(destination.Name), target, ct).AnyContext();
+                        await Topology.EnsureSubscriptionAsync(Names.Topic(destination.TopicName!), target, ct).AnyContext();
                         break;
                     default:
                         await Topology.EnsureTopicAsync(target, ct).AnyContext();

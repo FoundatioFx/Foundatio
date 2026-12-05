@@ -156,8 +156,8 @@ public sealed class AzureServiceBusMessageTransport : IMessageTransport
                     await Entities.EnsureQueueAsync(entityPath, cancellationToken).AnyContext();
                     break;
                 case MessageDestinationKind.Subscription:
-                    entityPath = Names.Topic(destination.Name);
-                    target = AzureServiceBusMessageTransportNames.Subscription(destination.SubscriptionName!);
+                    entityPath = Names.Topic(destination.TopicName!);
+                    target = AzureServiceBusMessageTransportNames.Subscription(destination.Name);
                     await Entities.EnsureSubscriptionAsync(entityPath, target, cancellationToken).AnyContext();
                     break;
                 default:
@@ -522,7 +522,7 @@ public sealed class AzureServiceBusMessageTransport : IMessageTransport
                 {
                     Entities.ForgetTopic(entityPath);
                     if (destination.Kind == MessageDestinationKind.Subscription)
-                        await Entities.EnsureSubscriptionAsync(entityPath, AzureServiceBusMessageTransportNames.Subscription(destination.SubscriptionName!), cancellationToken).AnyContext();
+                        await Entities.EnsureSubscriptionAsync(entityPath, AzureServiceBusMessageTransportNames.Subscription(destination.Name), cancellationToken).AnyContext();
                     else
                         await Entities.EnsureTopicAsync(entityPath, cancellationToken).AnyContext();
                 }

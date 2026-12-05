@@ -27,36 +27,42 @@ public enum MessageDestinationKind
 [Experimental(ProviderApi.DiagnosticId, UrlFormat = ProviderApi.UrlFormat)]
 public sealed record MessageDestination
 {
-    private MessageDestination(MessageDestinationKind kind, string name, string? subscriptionName)
+    private MessageDestination(MessageDestinationKind kind, string name, string? topic)
     {
         TransportNames.Validate(name, nameof(name));
-        if (subscriptionName is not null)
-            TransportNames.Validate(subscriptionName, nameof(subscriptionName));
+        if (topic is not null)
+            TransportNames.Validate(topic, nameof(topic));
 
         Kind = kind;
         Name = name;
-        SubscriptionName = subscriptionName;
+        TopicName = topic;
     }
 
     /// <summary>Whether this is a queue, a topic or one subscription of a topic.</summary>
     public MessageDestinationKind Kind { get; }
 
-    /// <summary>The queue name, or the topic name for topic and subscription destinations.</summary>
+    /// <summary>
+    /// The queue's, the topic's or the subscription's name: for a subscription, the same <see cref="MessageSource.Name"/>
+    /// as the <see cref="MessageSource.Subscription"/> it delivers to.
+    /// </summary>
     public string Name { get; }
 
-    /// <summary>The subscription name of a <see cref="MessageDestinationKind.Subscription"/> destination.</summary>
-    public string? SubscriptionName { get; }
+    /// <summary>
+    /// The topic of a <see cref="MessageDestinationKind.Topic"/> destination (its <see cref="Name"/>) or of a
+    /// <see cref="MessageDestinationKind.Subscription"/> one, as <see cref="MessageSource.Topic"/>; null for a queue.
+    /// </summary>
+    public string? TopicName { get; }
 
     /// <summary>The queue <paramref name="name"/>.</summary>
     public static MessageDestination Queue(string name) => new(MessageDestinationKind.Queue, name, null);
     /// <summary>The topic <paramref name="name"/>, which copies each message to all of its subscriptions.</summary>
-    public static MessageDestination Topic(string name) => new(MessageDestinationKind.Topic, name, null);
+    public static MessageDestination Topic(string name) => new(MessageDestinationKind.Topic, name, name);
 
     /// <summary>
     /// One durable subscription of <paramref name="topic"/>: the same subscription that
-    /// <see cref="MessageSource.Subscription"/> receives from.
+    /// <see cref="MessageSource.Subscription"/> receives from, with the same <see cref="TopicName"/> and <see cref="Name"/>.
     /// </summary>
-    public static MessageDestination Subscription(string topic, string name) => new(MessageDestinationKind.Subscription, topic, name);
+    public static MessageDestination Subscription(string topic, string name) => new(MessageDestinationKind.Subscription, name, topic);
 
     /// <summary>The destination that delivers to <paramref name="source"/>: a queue, or a durable subscription.</summary>
     public static MessageDestination For(MessageSource source)
@@ -72,6 +78,6 @@ public sealed record MessageDestination
 
     /// <summary>Returns <c>queue:name</c>, <c>topic:name</c> or <c>subscription:topic/name</c>, for logs.</summary>
     public override string ToString() => Kind == MessageDestinationKind.Subscription
-        ? $"subscription:{Name}/{SubscriptionName}"
+        ? $"subscription:{TopicName}/{Name}"
         : $"{Kind.ToString().ToLowerInvariant()}:{Name}";
 }
