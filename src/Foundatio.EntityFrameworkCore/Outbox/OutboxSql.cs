@@ -80,9 +80,10 @@ internal sealed class OutboxSql
         Stats = dialect == OutboxDialect.SqlServer
             // Without READ_COMMITTED_SNAPSHOT, a plain count waits for the rows an app's open transaction inserted for as
             // long as it stays open; after waiting half a second, count again skipping locked rows, which are either
-            // uncommitted or being claimed.
+            // uncommitted or being claimed. READPAST needs READ COMMITTED, as in the claim.
             ? $"""
                 SET NOCOUNT ON;
+                SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
                 DECLARE @pending bigint, @parked bigint, @oldest datetime2(7);
                 SET LOCK_TIMEOUT 500;
                 BEGIN TRY
