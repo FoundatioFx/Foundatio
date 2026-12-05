@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using Foundatio.Tests.Messaging;
 using Foundatio.Tests.Utility;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -27,10 +28,42 @@ public class SqlServerSnapshotOutboxTests(ITestOutputHelper output) : SqlServerO
 
     protected override async Task OnCreatedAsync(TestDbContext db)
     {
-        string enable = "ALTER DATABASE [" + DatabaseName + "] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE";
+        string database = db.Database.GetDbConnection().Database;
+        string enable = "ALTER DATABASE [" + database + "] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE";
         await db.Database.ExecuteSqlRawAsync(enable, TestCancellationToken);
-        bool enabled = await db.Database.SqlQuery<bool>($"SELECT is_read_committed_snapshot_on AS [Value] FROM sys.databases WHERE name = {DatabaseName}").SingleAsync(TestCancellationToken);
+        bool enabled = await db.Database.SqlQuery<bool>($"SELECT is_read_committed_snapshot_on AS [Value] FROM sys.databases WHERE name = {database}").SingleAsync(TestCancellationToken);
         Assert.True(enabled);
+    }
+}
+
+/// <summary>
+/// The suite on a database with READ_COMMITTED_SNAPSHOT off, the SQL Server default outside Azure SQL, which
+/// <c>EnsureCreated</c> would otherwise turn on: reads must not wait on rows an app's open transaction holds.
+/// </summary>
+public class SqlServerLockingOutboxTests(ITestOutputHelper output) : SqlServerOutboxTests(output)
+{
+    protected override string DatabaseName => "outbox_sqlserver_locking";
+
+    protected override Task OnCreatedAsync(TestDbContext db)
+    {
+        string disable = "ALTER DATABASE [" + db.Database.GetDbConnection().Database + "] SET READ_COMMITTED_SNAPSHOT OFF WITH ROLLBACK IMMEDIATE";
+        return db.Database.ExecuteSqlRawAsync(disable, TestCancellationToken);
+    }
+
+    [Fact]
+    public async Task GetStats_WhileAnAppTransactionHoldsAStagedMessage_DoesNotWaitForIt()
+    {
+        await using var host = await StartHostAsync();
+        await using var work = await BeginAsync(host.Services, transaction: true);
+        await work.Messages.SendAsync(new OutboxCommand { Value = 1 }, cancellationToken: TestCancellationToken);
+        await work.SaveAsync();
+
+        var stats = host.Store.GetStatsAsync(TestCancellationToken);
+        Assert.Same(stats, await Task.WhenAny(stats, Task.Delay(TimeSpan.FromSeconds(5), TestCancellationToken)));
+        Assert.Equal(0, (await stats).Pending);
+
+        await work.CommitAsync();
+        Assert.Equal(1, (await host.Store.GetStatsAsync(TestCancellationToken)).Pending);
     }
 }
 
@@ -53,7 +86,13 @@ public class SqliteOutboxTests(ITestOutputHelper output) : EntityFrameworkOutbox
 
 internal static class TestDatabases
 {
-    public static string SqlServer(string database) => new SqlConnectionStringBuilder(Configuration.GetConnectionString("SqlServerConnectionString")) { InitialCatalog = database }.ConnectionString;
+    /// <summary>The connection string of <paramref name="database"/>, prefixed with the configured database's name, if any, so separate runs can share a server.</summary>
+    public static string SqlServer(string database)
+    {
+        var builder = new SqlConnectionStringBuilder(Configuration.GetConnectionString("SqlServerConnectionString"));
+        builder.InitialCatalog = String.IsNullOrEmpty(builder.InitialCatalog) ? database : builder.InitialCatalog + "_" + database;
+        return builder.ConnectionString;
+    }
 
     public static string PostgreSql(string database) => new NpgsqlConnectionStringBuilder(Configuration.GetConnectionString("PostgreSqlConnectionString")) { Database = database }.ConnectionString;
 }
