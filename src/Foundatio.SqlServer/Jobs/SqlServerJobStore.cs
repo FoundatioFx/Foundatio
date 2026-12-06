@@ -64,6 +64,7 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
     private readonly string _keys;
     private readonly string _createSql;
     private readonly string _claimSql;
+    private readonly string _keyedClaimSql;
     private readonly string _renewSql;
     private readonly string _progressSql;
     private readonly string _completeSql;
@@ -71,6 +72,7 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
     private readonly string _deleteSql;
     private readonly string _sweepSql;
     private readonly string _completeBatchSql;
+    private readonly string _keyedCompleteBatchSql;
     private readonly SettlementBatcher<Completion> _completions;
     private readonly object _sweepLock = new();
     private Task _sweep = Task.CompletedTask;
@@ -178,6 +180,13 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
                 RETURN;
             END
 
+            -- The keyed path declares table variables, each of which costs a claim about half a millisecond even when it isn't
+            -- reached, so it runs as a batch of its own.
+            EXEC sp_executesql @keyed_sql, N'@request nvarchar(max), @max int, @worker_id nvarchar(max), @now datetime2(7), @lease_expires datetime2(7)',
+                @request, @max, @worker_id, @now, @lease_expires;
+            """;
+        _keyedClaimSql = $"""
+            SET NOCOUNT ON; SET XACT_ABORT ON; SET DEADLOCK_PRIORITY LOW;
             DECLARE @names TABLE (name nvarchar(200) {SqlServerDatabase.Ordinal} PRIMARY KEY, most int NOT NULL);
             DECLARE @c TABLE (
                 seq bigint NOT NULL PRIMARY KEY,
@@ -324,9 +333,41 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
         string batchRetry = AddMicroseconds("@now", "c.retry_us");
         string batchRetain = AddMicroseconds("@now", "c.retain_us");
         const string Ordinal = SqlServerDatabase.Ordinal;
+        string completionsJson = "OPENJSON(@completions) WITH (id nvarchar(450) '$.i', claim_token nvarchar(64) '$.t', state tinyint '$.s', retry_us bigint '$.r', "
+            + "retain_us bigint '$.k', refund bit '$.f', has_message bit '$.hm', message nvarchar(max) '$.m', has_error bit '$.he', error nvarchar(max) '$.e') c";
+        string byId = $"JOIN {_jobs} j WITH (ROWLOCK, FORCESEEK ([UX_jobs_id] (id))) ON j.id = c.id COLLATE Latin1_General_100_BIN2";
+        // Runs that hold a concurrency key, which must release it and make the next job of the key due, take the batch of
+        // their own whose table variables cost the others half a millisecond each; a job's key never changes.
         _completeBatchSql = $"""
             SET NOCOUNT ON; SET XACT_ABORT ON;
-            {Now}DECLARE @c TABLE (
+            {Now}IF EXISTS (SELECT 1 FROM {completionsJson} {byId} WHERE j.concurrency_key IS NOT NULL)
+            BEGIN
+                EXEC sp_executesql @keyed_sql, N'@completions nvarchar(max), @now datetime2(7)', @completions, @now;
+                RETURN;
+            END
+            BEGIN TRAN;
+            DELETE j OUTPUT deleted.id
+            FROM {completionsJson} {byId}
+            WHERE j.claim_token = c.claim_token AND j.state = 1 AND c.state <> 0 AND c.retain_us = 0 AND (j.retain_until IS NULL OR j.retain_until <= @now)
+            OPTION (KEEPFIXED PLAN);
+            UPDATE j SET state = c.state, claim_token = NULL, worker_id = NULL, lease_expires_at = NULL, updated_at = @now,
+                available_at = CASE WHEN c.state = 0 THEN {batchRetry} ELSE j.available_at END,
+                due_at = CASE WHEN c.state = 0 THEN {batchRetry} ELSE NULL END,
+                attempt = CASE WHEN c.state = 0 AND c.refund = 1 AND j.attempt > 0 THEN j.attempt - 1 ELSE j.attempt END,
+                completed_at = CASE WHEN c.state = 0 THEN j.completed_at ELSE @now END,
+                expires_at = CASE WHEN c.state = 0 THEN NULL WHEN j.retain_until > {batchRetain} THEN j.retain_until ELSE {batchRetain} END,
+                message = CASE WHEN c.state <> 0 AND c.has_message = 1 THEN c.message ELSE j.message END,
+                error = CASE WHEN c.has_error = 1 THEN c.error WHEN c.state = 2 THEN NULL ELSE j.error END,
+                payload = CASE WHEN c.state = 2 THEN NULL ELSE j.payload END
+            OUTPUT inserted.id
+            FROM {completionsJson} {byId}
+            WHERE j.claim_token = c.claim_token AND j.state = 1
+            OPTION (KEEPFIXED PLAN);
+            COMMIT;
+            """;
+        _keyedCompleteBatchSql = $"""
+            SET NOCOUNT ON; SET XACT_ABORT ON;
+            DECLARE @c TABLE (
                 id nvarchar(450) {Ordinal} PRIMARY KEY, claim_token nvarchar(64) {Ordinal} NOT NULL, state tinyint NOT NULL, retry_us bigint NOT NULL,
                 retain_us bigint NOT NULL, refund bit NOT NULL, has_message bit NOT NULL, message nvarchar(max) NULL, has_error bit NOT NULL, error nvarchar(max) NULL,
                 done bit NOT NULL DEFAULT 0, remove bit NOT NULL DEFAULT 0, seq bigint NULL, name nvarchar(200) {Ordinal} NULL, concurrency_key nvarchar(400) {Ordinal} NULL);
@@ -708,6 +749,7 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
                 command.Parameters.Add(new SqlParameter("@max", SqlDbType.Int) { Value = claimCount });
                 command.Parameters.Add(new SqlParameter("@worker_id", SqlDbType.NVarChar, -1) { Value = request.WorkerId });
                 command.Parameters.Add(new SqlParameter("@lease_us", SqlDbType.BigInt) { Value = ToMicroseconds(request.LeaseDuration) });
+                command.Parameters.Add(new SqlParameter("@keyed_sql", SqlDbType.NVarChar, -1) { Value = _keyedClaimSql });
 
                 var claimed = new List<(JobInfo Job, DateTime Due, long Sequence)>(claimCount);
                 await using (var reader = await command.ExecuteReaderAsync(CancellationToken.None).AnyContext())
@@ -916,10 +958,15 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
         {
             await using var command = SqlServerDatabase.Command(connection, _completeBatchSql);
             command.Parameters.Add(Text("@completions", WriteCompletions(completions)));
+            command.Parameters.Add(new SqlParameter("@keyed_sql", SqlDbType.NVarChar, -1) { Value = _keyedCompleteBatchSql });
             var ids = new HashSet<string>(StringComparer.Ordinal);
             await using var reader = await command.ExecuteReaderAsync(CancellationToken.None).AnyContext();
-            while (await reader.ReadAsync(CancellationToken.None).AnyContext())
-                ids.Add(reader.GetString(0));
+            do
+            {
+                while (await reader.ReadAsync(CancellationToken.None).AnyContext())
+                    ids.Add(reader.GetString(0));
+            }
+            while (await reader.NextResultAsync(CancellationToken.None).AnyContext());
 
             return ids;
         }).AnyContext();
