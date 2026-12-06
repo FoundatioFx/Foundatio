@@ -43,7 +43,7 @@ Check these first; work that depends on them stays on the original APIs for now:
 
 Check concurrency as you move each queue. A `QueueJobBase<T>` handled one entry at a time per process; a handler handles up to `Environment.ProcessorCount` messages at once unless you set `HandlerOptions.MaxConcurrency`, and durable jobs share `JobsOptions.MaxConcurrency` (also the processor count) unless the job type sets its own `MaxConcurrency`. Set `MaxConcurrency = 1` where the old job relied on running alone.
 
-Message and job names default to the type's full name. Set stable names before your first deployment so later renames are safe.
+Message and job names default to the type's full name. Set stable names before your first deployment so later renames are safe: one by one with `[Message]` and `[Job(Name = ...)]`, or by one rule with [`UseMessageConventions`](./messaging#naming-conventions) and [`UseJobConventions`](./durable-jobs#naming-jobs).
 
 Name each service with `m.UseServiceName("orders")`. Its durable subscriptions are kept under that name, so every service needs a name of its own, and on a real broker the host fails to start without one when the service subscribes to events.
 
