@@ -9,6 +9,7 @@ public static class TargetFactory
     {
         (_, Api.V2) => new V2Target(options, calls),
         (_, Api.Jobs) => new JobsTarget(options, calls),
+        ("inmemory" or "sqlserver", Api.Outbox) => new OutboxTarget(options),
         ("redis", Api.Legacy) => RedisTargets.Legacy(options, (RedisCalls)calls),
         ("redis", Api.Raw) => new RawRedisTarget(options, (RedisCalls)calls),
         ("rabbitmq", Api.Legacy) => RabbitMQTargets.Legacy(options),

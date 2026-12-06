@@ -4,7 +4,7 @@ using System.Globalization;
 
 namespace Foundatio.Messaging.Benchmarks;
 
-public enum Api { V2, Legacy, Raw, Jobs }
+public enum Api { V2, Legacy, Raw, Jobs, Outbox }
 
 public enum Pattern { Queue, Topic }
 
