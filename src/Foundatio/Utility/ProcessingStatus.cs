@@ -17,8 +17,18 @@ public sealed record ProcessingStatus
     /// <summary>Whether the loop is starting, running, stopped or faulted.</summary>
     public required ProcessingState State { get; init; }
 
-    /// <summary>Messages being handled, or jobs running, right now. Messages in <see cref="Buffered"/> are not counted.</summary>
+    /// <summary>
+    /// Messages being handled or settled, or jobs running, right now. Messages in <see cref="Buffered"/> and
+    /// <see cref="Held"/> are not counted.
+    /// </summary>
     public int Active { get; init; }
+
+    /// <summary>
+    /// For a message processor, messages held in-process, leased and renewed, while they wait out a retry delay the
+    /// broker can't apply (see <see cref="Foundatio.Messaging.Transport.TransportCapabilities.MinRetryDelay"/>). The
+    /// broker counts them as unsettled, like <see cref="Buffered"/>: in flight on SQS and Redis.
+    /// </summary>
+    public int Held { get; init; }
 
     /// <summary>
     /// For a message processor that reads ahead (<see cref="Foundatio.Messaging.Transport.TransportCapabilities.ReceiveAhead"/>),

@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Foundatio.Messaging.Transport;
 
@@ -31,6 +34,57 @@ internal static class MessagingInstruments
     public static readonly Counter<long> DeadLettered = FoundatioDiagnostics.Meter.CreateCounter<long>("foundatio.messaging.dead_lettered", "{message}", "Messages moved to a dead-letter queue");
     public static readonly Counter<long> Unmatched = FoundatioDiagnostics.Meter.CreateCounter<long>("foundatio.messaging.unmatched", "{message}", "Messages received without a matching handler");
     public static readonly Counter<long> Discarded = FoundatioDiagnostics.Meter.CreateCounter<long>("foundatio.messaging.discarded", "{message}", "Messages discarded because their time to live passed");
+
+    /// <summary>The message processors running in this process, which <see cref="Processing"/> reports.</summary>
+    private static readonly ConcurrentDictionary<MessageProcessor, byte> Processors = new();
+
+    public static readonly ObservableGauge<long> Processing = FoundatioDiagnostics.Meter.CreateObservableGauge("foundatio.messaging.source.processing", ObserveProcessing, "{message}",
+        "Messages of a source this process holds unsettled, by foundatio.message.state: active (a handler is running or settling it), held (waiting in-process "
+        + "out a retry delay) and buffered (received ahead of a free handler); sum them across processes");
+
+    /// <summary>Reports <paramref name="processor"/>'s messages from now until <see cref="Untrack"/>.</summary>
+    public static void Track(MessageProcessor processor)
+    {
+        _ = Processing;
+        Processors.TryAdd(processor, 0);
+    }
+
+    public static void Untrack(MessageProcessor processor) => Processors.TryRemove(processor, out _);
+
+    /// <summary>
+    /// The attributes every measurement of <paramref name="source"/> carries: the transport's <c>messaging.system</c>,
+    /// the queue or topic, the source kind and, for a durable subscription, its name.
+    /// </summary>
+    public static TagList CreateSourceTags(string system, MessageSource source)
+    {
+        var tags = new TagList
+        {
+            { System, system },
+            { DestinationName, source.Topic ?? source.Name },
+            { SourceKind, GetSourceKind(source) }
+        };
+        if (source.Kind == MessageSourceKind.Subscription)
+            tags.Add(SubscriptionName, source.Name);
+
+        return tags;
+    }
+
+    private static IEnumerable<Measurement<long>> ObserveProcessing()
+    {
+        foreach (var processor in Processors.Keys)
+        {
+            var (active, held, buffered) = processor.GetCounts();
+            yield return Measure(active, processor.Tags, "active");
+            yield return Measure(held, processor.Tags, "held");
+            yield return Measure(buffered, processor.Tags, "buffered");
+        }
+
+        static Measurement<long> Measure(long value, TagList tags, string state)
+        {
+            tags.Add(MessageState, state);
+            return new Measurement<long>(value, tags);
+        }
+    }
 
     /// <summary>
     /// The <c>messaging.system</c> of a transport: the OpenTelemetry name of its broker (<c>kafka</c>, <c>rabbitmq</c>,

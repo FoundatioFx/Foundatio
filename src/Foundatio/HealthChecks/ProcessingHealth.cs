@@ -69,7 +69,8 @@ internal static class ProcessingHealth
             ["status"] = health.ToString(),
             ["state"] = status.State.ToString(),
             ["active"] = status.Active,
-            ["buffered"] = status.Buffered
+            ["buffered"] = status.Buffered,
+            ["held"] = status.Held
         };
 
         if (status.ActiveByName.Count > 0)

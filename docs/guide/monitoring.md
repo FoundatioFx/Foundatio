@@ -231,6 +231,7 @@ builder.Services.AddDbContext<AppDbContext>(o => o.UseNpgsql(connectionString, n
 | `foundatio.messaging.unmatched` | counter | `{message}` | as `dead_lettered`; messages no handler here takes |
 | `foundatio.messaging.discarded` | counter | `{message}` | as `dead_lettered`; messages whose time to live passed |
 | `foundatio.messaging.source.messages` | gauge | `{message}` | `messaging.system`, `messaging.destination.name`, `messaging.destination.subscription.name`, `foundatio.source.kind`, `foundatio.message.state` (`queued`, `delayed`, `in_flight`, `dead_lettered`); only with `AddBacklogMetrics`, see [Scaling on the backlog](#scaling-on-the-backlog) |
+| `foundatio.messaging.source.processing` | gauge | `{message}` | `messaging.system`, `messaging.destination.name`, `messaging.destination.subscription.name`, `foundatio.source.kind`, `foundatio.message.state` (`active`, `held`, `buffered`); what this process holds unsettled of each source it receives from, in every process with handlers, without `AddBacklogMetrics`. Sum it across processes; see [Scaling on the backlog](#scaling-on-the-backlog) |
 | `foundatio.messaging.source.oldest_age` | gauge | `s` | as `source.messages`, without `foundatio.message.state`; only on in-memory, Redis and SQL Server, which date their queued messages, where it is 0 when nothing is queued. Never reported on the other transports, rather than 0 |
 | `foundatio.jobs.count` | gauge | `{job}` | `foundatio.job.name`, `foundatio.job.state` (`queued`, `running`, `failed`); only with the jobs builder's `AddBacklogMetrics`, see [Scaling on the backlog](#scaling-on-the-backlog) |
 | `foundatio.messaging.outbox.messages` | gauge | `{message}` | `foundatio.message.state` (`pending`, `parked`); with `AddBacklogMetrics` and a [transactional outbox](./outbox) |
@@ -260,10 +261,10 @@ builder.Services.AddFoundatioMessaging(m => m
 
 - Every interval it calls `IMessageAdmin.GetStatsAsync` once per source, and a gauge reports the latest counts when it is observed, so exporting or scraping never waits on the broker. A count that fails is logged as a warning, and that source reports nothing until its next count.
 - Every process that adds it reports the same counts of a shared source. Aggregate across processes with `max`, not `sum`.
-- Which counts a transport reports is in [Backlog counts](#backlog-counts). Scale on `queued` plus `in_flight` where the transport counts it separately: take `max` within each state to remove the duplicate reports, then `sum` the states. On RabbitMQ, `in_flight` includes prefetched deliveries.
+- Which counts a transport reports is in [Backlog counts](#backlog-counts). Scale on `queued` plus `in_flight` where the transport counts it separately: take `max` within each state to remove the duplicate reports, then `sum` the states. On RabbitMQ, `in_flight` includes prefetched deliveries. On SQS, `in_flight` also counts retries and delays waiting to become visible, so scale on `queued` plus what the workers [are handling](#what-each-process-is-handling) instead.
 - The `oldest_age` gauge is how long the oldest queued message has been ready: a retry or a delayed message counts from when its delay ended, so one message that keeps failing doesn't make the queue look behind. Only in-memory, Redis and SQL Server report it (0 when the source is empty). On the other transports the series is absent, never 0, so a latency alert or scaler on it must treat no data as unknown, not as healthy.
 
-With the OpenTelemetry Prometheus exporter, the gauges are `foundatio_messaging_source_messages` and `foundatio_messaging_source_oldest_age_seconds`. A [KEDA](https://keda.sh) `ScaledObject` that scales a reports worker on its queue:
+With the OpenTelemetry Prometheus exporter, the gauges are `foundatio_messaging_source_messages`, `foundatio_messaging_source_oldest_age_seconds` and `foundatio_messaging_source_processing`. A [KEDA](https://keda.sh) `ScaledObject` that scales a reports worker on its queue:
 
 ```yaml
 apiVersion: keda.sh/v1alpha1
@@ -301,6 +302,29 @@ builder.Services.AddFoundatioJobs(j => j
 
 - Every interval it calls the store's `CountAsync` three times per job name (one sorted-set length each on Redis). `queued` includes jobs waiting for a delay or a retry; `failed` counts the failed jobs the store keeps (`RetainFailedFor`, 7 days by default), so alert on its increase. As for messages, take `max` across processes within each state, then `sum` the states.
 - With Prometheus it is `foundatio_jobs_count`; scale a reports worker with `sum(max by (foundatio_job_state) (foundatio_jobs_count{foundatio_job_name="MyApp.Reports.GenerateReport",foundatio_job_state=~"queued|running"}))`. There is no job age gauge yet.
+
+### What each process is handling
+
+A broker's in-flight count can't tell a busy worker from an idle one. On SQS, `in_flight` is every hidden message: those whose handlers run, those received ahead of a free handler, retries waiting out their visibility timeout and delayed messages hidden until due. One message retried in 30 minutes then keeps a scaled-to-zero worker at one replica for 30 minutes, while scaling on `queued` alone would scale away a worker in the middle of a long handler. Each process knows the difference, and reports it in the `foundatio.messaging.source.processing` gauge, per source, without `AddBacklogMetrics`:
+
+- `active`: a handler is running or settling the message.
+- `buffered`: received ahead of a free handler slot, waiting for one (see [Handling outcomes](./messaging#handling-outcomes)).
+- `held`: waiting in-process out a retry delay the broker can't apply. Rare on SQS, which delays retries with its visibility timeout (they count in neither state); common on Kafka and RabbitMQ without delayed delivery.
+
+Unlike the broker's counts, each process reports only its own messages: `sum` it across processes. Scale on the queued messages plus those the workers are working on, `max` of `queued` (reported by every process that counts the queue) plus the `sum` of `active` and `buffered`:
+
+```yaml
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring:9090
+        query: |
+          max(foundatio_messaging_source_messages{messaging_destination_name="reports.generate",foundatio_message_state="queued"})
+          + (sum(foundatio_messaging_source_processing{messaging_destination_name="reports.generate",foundatio_message_state=~"active|buffered"}) or vector(0))
+        threshold: "16"   # the worker's MaxConcurrency: messages per replica
+```
+
+The `or vector(0)` keeps the query defined when no worker runs. SQS's own counts can also drive the `queued` half: KEDA's `aws-sqs-queue` scaler with `scaleOnInFlight: "false"` reads `ApproximateNumberOfMessagesVisible` itself, and a second, `prometheus`, trigger on the `sum` of `active` and `buffered` keeps the workers that are busy; KEDA scales to the larger of the two. That leaves out a retry waiting out its delay until it is visible again, when it counts as queued and scales a worker back up. Use the queue's physical name, which the [SQS transport](./implementations/aws#messages-and-events) derives from the Foundatio name.
 
 ## Cost
 

@@ -109,7 +109,7 @@ internal sealed class ProcessingStatusTracker
         }
     }
 
-    public ProcessingStatus GetStatus(string name, int active = 0, IReadOnlyDictionary<string, int>? activeByName = null, int buffered = 0)
+    public ProcessingStatus GetStatus(string name, int active = 0, IReadOnlyDictionary<string, int>? activeByName = null, int buffered = 0, int held = 0)
     {
         lock (_lock)
         {
@@ -120,6 +120,7 @@ internal sealed class ProcessingStatusTracker
                 State = _state,
                 Active = active,
                 Buffered = buffered,
+                Held = held,
                 FailingSince = _failingSince is { } receiveFailingSince && (settleFailingSince is null || receiveFailingSince < settleFailingSince) ? receiveFailingSince : settleFailingSince,
                 LastError = _lastError,
                 LastErrorAt = _lastErrorAt

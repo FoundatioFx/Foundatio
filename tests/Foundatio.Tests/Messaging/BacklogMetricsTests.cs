@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Foundatio.Messaging;
 using Foundatio.Messaging.Transport;
 using Foundatio.Xunit;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Foundatio.Tests.Messaging;
@@ -158,6 +159,46 @@ public class BacklogMetricsTests : TestWithLoggingBase
         Assert.Null(observed.Age("backlog.stopped"));
     }
 
+    /// <summary>
+    /// Every process reports what only it knows, without <c>AddBacklogMetrics</c>: per source, the messages a handler
+    /// is running (active) apart from those held in-process for a retry delay (held), which a broker counts alike as
+    /// in flight. Summed across processes, active is what an autoscaler adds to the queued count.
+    /// </summary>
+    [Fact]
+    public async Task ProcessingGauge_WithAHandlerRunningAndARetryHeld_ReportsThemApartInEveryProcess()
+    {
+        // Arrange
+        await using var transport = new InMemoryMessageTransport(new InMemoryMessageTransport().Capabilities with { MaxRetryDelay = TimeSpan.Zero });
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using (var host = await MessagingTestHost.StartAsync(transport, Log, "backlog", m => m
+            .MapMessage<BacklogProcessing>("backlog.processing")
+            .AddConsumer<BacklogProcessing>(async (message, context, ct) =>
+            {
+                if (message.Id == 1)
+                    await gate.Task.WaitAsync(ct);
+                else if (context.Attempt == 1)
+                    context.Retry(TimeSpan.FromMinutes(1));
+            }, new HandlerOptions { MaxConcurrency = 2 })))
+        {
+            // Act
+            await host.Client.SendAsync(new BacklogProcessing(1), cancellationToken: TestCancellationToken);
+            await host.Client.SendAsync(new BacklogProcessing(2), cancellationToken: TestCancellationToken);
+
+            // Assert
+            var observed = await ObserveUntilAsync(o => o.Count("backlog.processing", "active") == 1 && o.Count("backlog.processing", "held") == 1, Processing);
+            Assert.Equal(0, observed.Count("backlog.processing", "buffered"));
+            var tags = observed.Messages.First(m => m.Destination == "backlog.processing").Tags;
+            Assert.Equal("inmemory", tags["messaging.system"]);
+            Assert.Equal("queue", tags["foundatio.source.kind"]);
+            var status = Assert.Single(host.Services.GetRequiredService<MessagingStatus>().GetProcessors());
+            Assert.Equal(1, status.Active);
+            Assert.Equal(1, status.Held);
+            gate.SetResult();
+        }
+
+        Assert.DoesNotContain(Observe(Processing).Messages, m => m.Destination == "backlog.processing");
+    }
+
     [Fact]
     public async Task AddBacklogMetrics_WithAnIntervalOfZero_FailsToStart()
     {
@@ -175,12 +216,15 @@ public class BacklogMetricsTests : TestWithLoggingBase
         Assert.Throws<ArgumentException>(() => options.AddSource(MessageSource.InstanceSubscription("backlog.topic", "instance")));
     }
 
-    private async Task<Observed> ObserveUntilAsync(Func<Observed, bool> condition)
+    private const string Backlog = "foundatio.messaging.source.";
+    private const string Processing = "foundatio.messaging.source.processing";
+
+    private async Task<Observed> ObserveUntilAsync(Func<Observed, bool> condition, string instruments = Backlog)
     {
         var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 10;
         while (true)
         {
-            var observed = Observe();
+            var observed = Observe(instruments);
             if (condition(observed))
                 return observed;
 
@@ -189,8 +233,8 @@ public class BacklogMetricsTests : TestWithLoggingBase
         }
     }
 
-    /// <summary>Observes the backlog gauges once.</summary>
-    private static Observed Observe()
+    /// <summary>Observes the gauges whose names start with <paramref name="instruments"/> once: by default the broker's counts, not this process's.</summary>
+    private static Observed Observe(string instruments = Backlog)
     {
         var messages = new List<Measured>();
         var ages = new List<(string Destination, double Value)>();
@@ -198,7 +242,8 @@ public class BacklogMetricsTests : TestWithLoggingBase
         {
             InstrumentPublished = (instrument, l) =>
             {
-                if (instrument.Meter.Name == FoundatioDiagnostics.Meter.Name && instrument.Name.StartsWith("foundatio.messaging.source.", StringComparison.Ordinal))
+                if (instrument.Meter.Name == FoundatioDiagnostics.Meter.Name && instrument.Name.StartsWith(instruments, StringComparison.Ordinal)
+                    && (instruments != Backlog || instrument.Name != Processing))
                     l.EnableMeasurementEvents(instrument);
             }
         };
@@ -240,4 +285,6 @@ public class BacklogMetricsTests : TestWithLoggingBase
     private sealed record BacklogStopped(int Id);
 
     private sealed record BacklogUndated(int Id);
+
+    private sealed record BacklogProcessing(int Id);
 }

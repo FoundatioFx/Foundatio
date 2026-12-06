@@ -27,6 +27,7 @@ internal sealed class RetryHolds
     private readonly CancellationToken _stopping;
     private readonly Action<int> _releaseSlots;
     private int _count;
+    private int _holding;
 
     /// <param name="maxConcurrency">The processor's handler slots.</param>
     /// <param name="timeProvider">Times the holds.</param>
@@ -47,12 +48,23 @@ internal sealed class RetryHolds
     /// </summary>
     public async Task HoldAsync(MessageDelivery delivery, TimeSpan delay, CancellationToken abortToken)
     {
-        delivery.ResumeRenewing();
-        using var hold = CancellationTokenSource.CreateLinkedTokenSource(abortToken, _stopping);
-        delivery.AttachHandler(hold, abortToken);
-        TryReleaseSlots(delivery);
-        await _timeProvider.SafeDelay(delay, hold.Token).AnyContext();
+        Interlocked.Increment(ref _holding);
+        try
+        {
+            delivery.ResumeRenewing();
+            using var hold = CancellationTokenSource.CreateLinkedTokenSource(abortToken, _stopping);
+            delivery.AttachHandler(hold, abortToken);
+            TryReleaseSlots(delivery);
+            await _timeProvider.SafeDelay(delay, hold.Token).AnyContext();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _holding);
+        }
     }
+
+    /// <summary>Deliveries waiting out their retry delay right now, with or without their handler slots.</summary>
+    public int Holding => Volatile.Read(ref _holding);
 
     /// <summary>A delivery whose slot a hold gave away has left the processor.</summary>
     public void Leave() => Interlocked.Decrement(ref _count);

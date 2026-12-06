@@ -99,19 +99,7 @@ internal sealed class BacklogMetrics : BackgroundService
             .ToList();
     }
 
-    private TagList CreateTags(MessageSource source)
-    {
-        var tags = new TagList
-        {
-            { MessagingInstruments.System, _admin.GetTransportName(source) },
-            { MessagingInstruments.DestinationName, source.Topic ?? source.Name },
-            { MessagingInstruments.SourceKind, MessagingInstruments.GetSourceKind(source) }
-        };
-        if (source.Kind == MessageSourceKind.Subscription)
-            tags.Add(MessagingInstruments.SubscriptionName, source.Name);
-
-        return tags;
-    }
+    private TagList CreateTags(MessageSource source) => MessagingInstruments.CreateSourceTags(_admin.GetTransportName(source), source);
 
     private async Task<IReadOnlyList<Counted>> CountAsync(List<CountedSource> sources, CancellationToken stoppingToken)
     {

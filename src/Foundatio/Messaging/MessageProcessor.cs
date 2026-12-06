@@ -80,6 +80,7 @@ internal sealed class MessageProcessor : IAsyncDisposable
     {
         _transport = transport;
         Source = source;
+        Tags = MessagingInstruments.CreateSourceTags(MessagingInstruments.GetSystemName(transport), source);
         _settings = settings;
         _handler = handler;
         Status = status;
@@ -128,10 +129,24 @@ internal sealed class MessageProcessor : IAsyncDisposable
     /// <summary>Received ahead of the free handler slots, and waiting for one.</summary>
     public int Buffered => Math.Max(0, Volatile.Read(ref _buffered));
 
+    /// <summary>Held in-process for a retry delay the broker can't apply (see <see cref="RetryHolds"/>).</summary>
+    public int Held => _holds.Holding;
+
+    /// <summary>The attributes of this processor's <c>foundatio.messaging.source.processing</c> measurements.</summary>
+    public TagList Tags { get; }
+
     public ProcessingStatus GetStatus()
     {
+        var (active, held, buffered) = GetCounts();
+        return Status.GetStatus(Source.ToString(), active, buffered: buffered, held: held);
+    }
+
+    /// <summary>The unsettled deliveries, apart: being handled or settled, held for a retry, and buffered.</summary>
+    public (int Active, int Held, int Buffered) GetCounts()
+    {
         int buffered = Buffered;
-        return Status.GetStatus(Source.ToString(), Math.Max(0, InFlight - buffered), buffered: buffered);
+        int held = Held;
+        return (Math.Max(0, InFlight - buffered - held), held, buffered);
     }
 
     public async Task StartAsync(CancellationToken cancellationToken)
@@ -147,6 +162,7 @@ internal sealed class MessageProcessor : IAsyncDisposable
                 _started = started = true;
                 _receiver = receiver;
                 Status.MarkRunning();
+                MessagingInstruments.Track(this);
 
                 // Handlers must not run in the context (activity, message context) of whoever started the processor,
                 // such as the request that called SubscribeAsync.
@@ -218,6 +234,10 @@ internal sealed class MessageProcessor : IAsyncDisposable
         {
             stopped.TrySetException(ex);
             throw;
+        }
+        finally
+        {
+            MessagingInstruments.Untrack(this);
         }
     }
 
