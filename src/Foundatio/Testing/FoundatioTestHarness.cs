@@ -500,6 +500,7 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
             Progress = job.Progress,
             Error = completion.Error,
             CorrelationId = job.CorrelationId,
+            Headers = job.Headers,
             ScheduleName = job.ScheduleName
         };
 

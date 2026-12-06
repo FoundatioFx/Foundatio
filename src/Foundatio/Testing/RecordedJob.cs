@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Foundatio.Jobs;
 
 namespace Foundatio.Testing;
@@ -32,6 +33,12 @@ public sealed record RecordedJob
     public string? Error { get; init; }
     /// <summary>The correlation id the job was enqueued with, or null.</summary>
     public string? CorrelationId { get; init; }
+
+    /// <summary>
+    /// The headers the job was enqueued with, as the job sees them in <see cref="IHandlerContext.Headers"/>: the caller's
+    /// <see cref="EnqueueOptions.Headers"/> and what outgoing middleware stamped, with the W3C trace context. Empty when there are none.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Headers { get; init; } = System.Collections.ObjectModel.ReadOnlyDictionary<string, string>.Empty;
 
     /// <summary>The CRON schedule that created the job, if any.</summary>
     public string? ScheduleName { get; init; }

@@ -160,6 +160,7 @@ public class OutgoingMiddlewareTests : TestWithLoggingBase
 
         Assert.Equal(["Publish OrderPlaced,OrderPlaced", "Enqueue outgoing.record-tenant RecordTenant"], calls);
         Assert.Equal(["root 3: INITECH", "subscriber 1: unknown", "subscriber 2: unknown"], seen.Order(StringComparer.Ordinal));
+        Assert.Equal("INITECH", Assert.Single(harness.JobRuns).Headers[TenantHeader]);
     }
 
     [Fact]
