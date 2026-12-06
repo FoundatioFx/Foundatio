@@ -1520,6 +1520,27 @@ public class MessagingTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task Send_WithOptionsOnlySomeDestinationsHonour_WarnsOnlyForTheOthers()
+    {
+        // Arrange: like SQS with one FIFO queue, only PlaceOrder's queue orders groups and deduplicates.
+        await using var inner = new InMemoryMessageTransport();
+        var transport = new InterceptingMessageTransport(inner, inner.Capabilities with { OrderedGroups = false, Deduplication = false })
+        {
+            RouteCapabilities = destination => destination.Name == QueueName<PlaceOrder>() ? inner.Capabilities : null
+        };
+        await using var host = await MessagingTestHost.StartAsync(transport, Log, "tests", _ => { });
+
+        // Act
+        await host.Client.SendAsync(new PlaceOrder(1), new SendOptions { GroupKey = "customer-1", DeduplicationId = "order-1" }, TestCancellationToken);
+        await host.Client.PublishAsync(new OrderShipped(1), new PublishOptions { GroupKey = "customer-1" }, TestCancellationToken);
+
+        // Assert
+        var warnings = Log.LogEntries.Where(e => e.LogLevel == Microsoft.Extensions.Logging.LogLevel.Warning).Select(e => e.Message).ToList();
+        Assert.DoesNotContain(warnings, w => w.StartsWith(QueueName<PlaceOrder>()));
+        Assert.Single(warnings, w => w.StartsWith($"{QueueName<OrderShipped>()} was sent with a GroupKey"));
+    }
+
+    [Fact]
     public async Task Send_WithOptionsTheTransportHonours_DoesNotWarn()
     {
         await using var host = await StartAsync(_ => { });

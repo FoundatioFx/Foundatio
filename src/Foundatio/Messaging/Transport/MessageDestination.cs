@@ -76,6 +76,18 @@ public sealed record MessageDestination
         };
     }
 
+    /// <summary>
+    /// The destination <see cref="IMessageTransport.GetCapabilities"/> is asked with for <paramref name="source"/>: the
+    /// one that delivers to a queue or durable subscription, the topic of an instance subscription, and that of the
+    /// source a dead-letter source belongs to.
+    /// </summary>
+    internal static MessageDestination ForCapabilities(MessageSource source) => source.Kind switch
+    {
+        MessageSourceKind.InstanceSubscription => Topic(source.Topic!),
+        MessageSourceKind.DeadLetter => ForCapabilities(source.DeadLetterOf!),
+        _ => For(source)
+    };
+
     /// <summary>Returns <c>queue:name</c>, <c>topic:name</c> or <c>subscription:topic/name</c>, for logs.</summary>
     public override string ToString() => Kind == MessageDestinationKind.Subscription
         ? $"subscription:{TopicName}/{Name}"

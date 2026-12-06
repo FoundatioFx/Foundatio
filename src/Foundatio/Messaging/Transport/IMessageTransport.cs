@@ -27,6 +27,15 @@ public interface IMessageTransport : IAsyncDisposable
     TransportCapabilities Capabilities { get; }
 
     /// <summary>
+    /// What this transport supports for one destination, for a transport whose queues or topics differ (SQS with some
+    /// of them FIFO). Foundatio asks with the destination of each send and publish, and, for a source, with the
+    /// destination that delivers to it: <see cref="MessageDestination.For"/> for a queue or durable subscription, the
+    /// topic for an instance subscription, and that of the source it belongs to for a dead-letter source. Every
+    /// destination must accept what <see cref="Capabilities"/> declares. Defaults to <see cref="Capabilities"/>.
+    /// </summary>
+    TransportCapabilities GetCapabilities(MessageDestination destination) => Capabilities;
+
+    /// <summary>
     /// Sends messages to a queue, publishes them to a topic, or sends them to one durable subscription of a topic.
     /// Sending to a queue or subscription must not lose messages because it does not exist yet; publishing to a
     /// topic with no subscriptions may discard them. A message sent to a subscription reaches only that

@@ -59,6 +59,37 @@ public class MessageProcessorTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task OrderedGroupBatch_OnADestinationThatOrdersGroupsOfATransportThatDoesNot_IsHandledInOrder()
+    {
+        // Arrange: like SQS with one FIFO queue, only GroupedCommand's queue orders groups.
+        var calls = new ConcurrentQueue<int>();
+        int running = 0, overlapped = 0;
+        var transport = new InterceptingMessageTransport(_transport, _transport.Capabilities with { OrderedGroups = false })
+        {
+            RouteCapabilities = destination => destination.Name == typeof(GroupedCommand).FullName!.Replace('+', '.') ? _transport.Capabilities : null
+        };
+        await using (var producer = await StartAsync(transport, _ => { }))
+            await producer.Client.SendBatchAsync(Enumerable.Range(1, 4).Select(i => new GroupedCommand(i)), new SendOptions { GroupKey = "customer-1" }, TestCancellationToken);
+
+        // Act
+        await using var consumer = await StartAsync(transport, m => m.AddConsumer<GroupedCommand>(async (message, _, _) =>
+        {
+            if (Interlocked.Increment(ref running) > 1)
+                Interlocked.Increment(ref overlapped);
+
+            calls.Enqueue(message.Id);
+            await Task.Delay(100, CancellationToken.None);
+            Interlocked.Decrement(ref running);
+        }, new HandlerOptions { MaxConcurrency = 8 }));
+
+        // Assert
+        Assert.True(await _transport.WaitUntilIdleAsync(TimeSpan.FromSeconds(20), TestCancellationToken));
+        Assert.Equal([1, 2, 3, 4], calls);
+        Assert.Equal(0, overlapped);
+        Assert.DoesNotContain(Log.LogEntries, e => e.Message.Contains("does not keep groups in order"));
+    }
+
+    [Fact]
     public async Task LeaseRenewal_WhenARenewalFails_RetriesBeforeTheLeaseExpires()
     {
         int failures = 1, handled = 0;

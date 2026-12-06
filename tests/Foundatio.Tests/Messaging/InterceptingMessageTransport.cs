@@ -22,6 +22,11 @@ public sealed class InterceptingMessageTransport(IMessageTransport inner, Transp
 
     public TransportCapabilities Capabilities { get; } = capabilities ?? inner.Capabilities;
 
+    /// <summary>What one destination supports, when it differs from <see cref="Capabilities"/>; null for the transport's.</summary>
+    public Func<MessageDestination, TransportCapabilities?>? RouteCapabilities { get; init; }
+
+    public TransportCapabilities GetCapabilities(MessageDestination destination) => RouteCapabilities?.Invoke(destination) ?? Capabilities;
+
     /// <summary>
     /// When set, the broker decides the lease, as a Service Bus lock does: receivers lease messages for this long whatever
     /// <see cref="ReceiverOptions.LeaseDuration"/> asks, and report when it ends in <see cref="IncomingMessage.LeaseExpiresAt"/>.

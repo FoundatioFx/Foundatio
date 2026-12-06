@@ -44,6 +44,7 @@ internal sealed class MessageProcessor : IAsyncDisposable
     private readonly ReceiveBackoff _backoff;
     private readonly Channel<MessageDelivery>? _inOrder;
     private readonly int _maxBatch;
+    private readonly bool _orderedGroups;
     private readonly int _fullBatch;
     private readonly int _concurrentReceives;
     private readonly CancellationTokenSource _stopReceiving = new();
@@ -87,7 +88,8 @@ internal sealed class MessageProcessor : IAsyncDisposable
         _timeProvider = timeProvider;
         _logger = loggerFactory.CreateLogger<MessageProcessor>();
 
-        var capabilities = transport.Capabilities;
+        var capabilities = transport.GetCapabilities(MessageDestination.ForCapabilities(source));
+        _orderedGroups = capabilities.OrderedGroups;
         var lease = capabilities.MaxLeaseDuration is { } maxLease && settings.LeaseDuration > maxLease ? maxLease : settings.LeaseDuration;
         _receiverOptions = new ReceiverOptions { LeaseDuration = lease, PrefetchCount = settings.MaxConcurrency };
         _renewer = new LeaseRenewer(lease, capabilities.LeaseExpiration, timeProvider, _logger);
@@ -1090,7 +1092,7 @@ internal sealed class MessageProcessor : IAsyncDisposable
     {
         var sequences = new List<List<MessageDelivery>>(deliveries.Length);
         Dictionary<string, List<MessageDelivery>>? groups = null;
-        bool ordered = _transport.Capabilities.OrderedGroups;
+        bool ordered = _orderedGroups;
 
         foreach (var delivery in deliveries)
         {

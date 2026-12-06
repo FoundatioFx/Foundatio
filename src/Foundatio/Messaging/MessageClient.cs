@@ -117,7 +117,7 @@ internal sealed class MessageClient : IMessageClient
         var writer = scope?.OutboxWriter;
         var deferTo = scope is not null && writer is null ? GetDeferral(scope, transport, kind, items[0].GetType()) : null;
         if (anyGroupKey || anyDeduplicationId)
-            CheckUnsupportedOptions(kind, anyGroupKey, anyDeduplicationId, transport, items);
+            CheckUnsupportedOptions(kind, anyGroupKey, anyDeduplicationId, transport, items, destinationOverride);
 
         var now = _runtime.TimeProvider.GetUtcNow();
         var deliverAt = options?.DeliverAt ?? (options?.Delay is { } delay ? now.Add(delay) : null);
@@ -210,8 +210,8 @@ internal sealed class MessageClient : IMessageClient
         IMessageTransport transport, IOutboxWriter? writer, TransactionalScope? deferTo, CancellationToken cancellationToken) where T : class
     {
         bool stages = writer is not null;
-        var capabilities = transport.Capabilities;
         var destination = kind == MessageDestinationKind.Queue ? MessageDestination.Queue(destinationName) : MessageDestination.Topic(destinationName);
+        var capabilities = transport.GetCapabilities(destination);
         string operation = kind == MessageDestinationKind.Queue ? "send" : "publish";
         string system = kind == MessageDestinationKind.Queue ? _queueSystem : _topicSystem;
         var source = FoundatioDiagnostics.ActivitySource;
@@ -447,28 +447,28 @@ internal sealed class MessageClient : IMessageClient
     /// sent to a queue of a transport with <see cref="TransportCapabilities.FairGroups"/> does what it asks there, so
     /// it is only noted once, at Information, that it does not order the group.
     /// </summary>
-    private void CheckUnsupportedOptions<T>(MessageDestinationKind kind, bool groupKey, bool deduplicationId, IMessageTransport transport, IReadOnlyCollection<T> messages) where T : class
+    private void CheckUnsupportedOptions<T>(MessageDestinationKind kind, bool groupKey, bool deduplicationId, IMessageTransport transport, IReadOnlyList<T> messages,
+        string? destinationOverride) where T : class
     {
-        var capabilities = transport.Capabilities;
-        bool unorderedGroup = groupKey && !capabilities.OrderedGroups;
-        if (unorderedGroup && kind == MessageDestinationKind.Queue && capabilities.FairGroups)
-        {
-            unorderedGroup = false;
-            if (ShouldReport("fair", transport.GetType().Name))
-            {
-                _logger.LogInformation("Sending with a GroupKey to {Transport}, which uses it to share its receivers fairly between groups, not to order them: "
-                    + "messages of one group may be handled concurrently and out of order", transport.GetType().Name);
-            }
-        }
-
-        bool ignoredDeduplicationId = deduplicationId && !capabilities.Deduplication;
-        if (!unorderedGroup && !ignoredDeduplicationId)
+        if (!IsUnsupported(transport.Capabilities, kind, groupKey, deduplicationId, out _, out _, out _))
             return;
 
         string transportName = transport.GetType().Name;
-        foreach (var type in messages.Where(m => m is not null).Select(m => m.GetType()).Distinct())
+        foreach (var message in messages.Where(m => m is not null).DistinctBy(m => m.GetType()))
         {
-            string messageType = _runtime.Types.GetRoute(type).Name;
+            // Every destination does what the transport declares; one may do more, such as an SQS FIFO queue.
+            string destinationName = GetDestinationName(kind, message, destinationOverride);
+            var destination = kind == MessageDestinationKind.Queue ? MessageDestination.Queue(destinationName) : MessageDestination.Topic(destinationName);
+            if (!IsUnsupported(transport.GetCapabilities(destination), kind, groupKey, deduplicationId, out bool unorderedGroup, out bool fairGroup, out bool ignoredDeduplicationId))
+                continue;
+
+            if (fairGroup && ShouldReport("fair", transportName))
+            {
+                _logger.LogInformation("Sending with a GroupKey to {Transport}, which uses it to share its receivers fairly between groups, not to order them: "
+                    + "messages of one group may be handled concurrently and out of order", transportName);
+            }
+
+            string messageType = _runtime.Types.GetRoute(message.GetType()).Name;
             if (unorderedGroup)
             {
                 if (_runtime.Options.RequireTransportCapabilities)
@@ -499,6 +499,21 @@ internal sealed class MessageClient : IMessageClient
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Whether a group key or deduplication id would not do what it asks on a destination with these capabilities. A group key
+    /// sent to a queue with <see cref="TransportCapabilities.FairGroups"/> shares receivers fairly there, so it is reported
+    /// as <paramref name="fairGroup"/> (noted once, at Information) rather than as an unordered group.
+    /// </summary>
+    private static bool IsUnsupported(TransportCapabilities capabilities, MessageDestinationKind kind, bool groupKey, bool deduplicationId,
+        out bool unorderedGroup, out bool fairGroup, out bool ignoredDeduplicationId)
+    {
+        bool unordered = groupKey && !capabilities.OrderedGroups;
+        fairGroup = unordered && kind == MessageDestinationKind.Queue && capabilities.FairGroups;
+        unorderedGroup = unordered && !fairGroup;
+        ignoredDeduplicationId = deduplicationId && !capabilities.Deduplication;
+        return unordered || ignoredDeduplicationId;
     }
 
     /// <summary>
