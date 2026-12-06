@@ -281,7 +281,7 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
             {Now}DECLARE @available datetime2(7) = {AddMicroseconds("@now", "@retry_us")};
             DECLARE @name nvarchar(200), @key nvarchar(400), @retain_until datetime2(7), @seq bigint;
             BEGIN TRAN;
-            SELECT @seq = seq, @name = name, @key = concurrency_key, @retain_until = retain_until FROM {_jobs} WITH (UPDLOCK, ROWLOCK)
+            SELECT @seq = seq, @name = name, @key = concurrency_key, @retain_until = retain_until FROM {_jobs} WITH (UPDLOCK, ROWLOCK, FORCESEEK ([UX_jobs_id] (id)))
             WHERE id = @id AND claim_token = @claim_token AND state = 1 OPTION (KEEPFIXED PLAN);
             IF @@ROWCOUNT = 0
             BEGIN
@@ -332,7 +332,7 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
             BEGIN TRAN;
             UPDATE c SET done = 1, seq = j.seq, name = j.name, concurrency_key = j.concurrency_key,
                 remove = CASE WHEN c.state <> 0 AND c.retain_us = 0 AND (j.retain_until IS NULL OR j.retain_until <= @now) THEN 1 ELSE 0 END
-            FROM @c c JOIN {_jobs} j WITH (UPDLOCK, ROWLOCK, FORCESEEK) ON j.id = c.id
+            FROM @c c JOIN {_jobs} j WITH (UPDLOCK, ROWLOCK, FORCESEEK ([UX_jobs_id] (id))) ON j.id = c.id
             WHERE j.claim_token = c.claim_token AND j.state = 1 OPTION (KEEPFIXED PLAN);
             DELETE j FROM @c c JOIN {_jobs} j WITH (FORCESEEK) ON j.seq = c.seq WHERE c.done = 1 AND c.remove = 1 OPTION (KEEPFIXED PLAN);
             UPDATE j SET state = c.state, claim_token = NULL, worker_id = NULL, lease_expires_at = NULL, updated_at = @now,

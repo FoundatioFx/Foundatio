@@ -195,6 +195,52 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
     }
 
     [Fact]
+    public async Task CompleteBatch_WhileAnotherRunningJobIsLocked_DoesNotWaitForIt()
+    {
+        // Arrange: a store of its own, so its statements are compiled for a table of many queued jobs and a few running
+        // ones; one running job is locked by an open transaction, as a concurrent claim or completion holds it.
+        string schema = "jobs_" + Guid.NewGuid().ToString("N")[..8];
+        IJobStore store = new SqlServerJobStore(ConnectionString, new SqlServerJobStoreOptions { Schema = schema });
+        string name = NewName();
+        try
+        {
+            var jobs = Enumerable.Range(0, 20).Select(_ => NewJob(name)).ToList();
+            foreach (var job in jobs)
+                await store.CreateAsync(job, TestCancellationToken);
+            await ExecuteAsync($"""
+                INSERT INTO [{schema}].[jobs] (id, name, state, deduplication_active, attempt, created_at, available_at, scheduled_for, updated_at, cancellation_requested, due_at, waiting)
+                SELECT CONCAT(N'backlog-', n), N'backlog', 0, 0, 0, SYSUTCDATETIME(), DATEADD(day, 1, SYSUTCDATETIME()), SYSUTCDATETIME(), SYSUTCDATETIME(), 0, DATEADD(day, 1, SYSUTCDATETIME()), 0
+                FROM (SELECT TOP (5000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_columns a CROSS JOIN sys.all_columns b) numbers;
+                UPDATE STATISTICS [{schema}].[jobs] WITH FULLSCAN;
+                """);
+            var claimed = await store.ClaimAsync(Claim(name), jobs.Count, TestCancellationToken);
+            Assert.Equal(jobs.Count, claimed.Count);
+
+            await using var connection = new SqlConnection(ConnectionString);
+            await connection.OpenAsync(TestCancellationToken);
+            await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(TestCancellationToken);
+            await using (var command = new SqlCommand($"UPDATE [{schema}].[jobs] SET progress = 7 WHERE id = @id", connection, transaction))
+            {
+                command.Parameters.AddWithValue("@id", claimed[0].Id);
+                Assert.Equal(1, await command.ExecuteNonQueryAsync(TestCancellationToken));
+            }
+
+            // Act: completed together, so all but the first share one batch.
+            var completions = claimed.Skip(1).Select(j => store.CompleteAsync(j.Id, j.ClaimToken!, JobCompletion.Succeeded(TimeSpan.FromMinutes(1)), TestCancellationToken)).ToList();
+            var completed = await Task.WhenAll(completions).WaitAsync(TimeSpan.FromSeconds(5), TestCancellationToken);
+
+            // Assert
+            Assert.All(completed, Assert.True);
+            await transaction.RollbackAsync(TestCancellationToken);
+            Assert.Equal(1, await store.CountAsync(JobState.Running, name, TestCancellationToken));
+        }
+        finally
+        {
+            await ExecuteAsync($"DROP TABLE IF EXISTS [{schema}].[jobs]; DROP TABLE IF EXISTS [{schema}].[job_keys]; DROP SCHEMA IF EXISTS [{schema}];");
+        }
+    }
+
+    [Fact]
     public async Task ClaimBatch_OfKeyedJobsFromManyWorkers_NeverDeadlocks()
     {
         // Arrange: many keys, so concurrent claims meet the same key rows in different orders.
