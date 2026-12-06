@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Messaging;
+using Foundatio.Messaging.Transport;
 using Foundatio.Resilience;
 using Foundatio.Testing;
 using Foundatio.Xunit;
@@ -156,6 +157,52 @@ public class DeadLetterHandlerTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task OnDeadLetteredAsync_WhenDeliveriesPassMaxAttemptsPlusTheAllowance_RunsInsideTheMiddlewareWithoutTheHandler()
+    {
+        // Arrange: a message that came back unsettled as often as a process that crashes handling it would bring it back.
+        var log = new SubmissionLog();
+        await using var transport = new InMemoryMessageTransport();
+        await SendAsync(transport, new SubmitBatch(8), new Dictionary<string, string> { ["tenant-id"] = "acme" });
+        int limit = RetryPolicy.None.MaxAttempts + MessageDispatcher.MaxUncountedDeliveries;
+        await DeliverWithoutSettlingAsync(transport, limit);
+
+        // Act
+        await using var worker = await MessagingTestHost.StartAsync(transport, Log, "batches", m => m
+            .UseMiddleware<TenantMiddleware>()
+            .AddConsumer<SubmitBatchHandler>(new HandlerOptions { RetryPolicy = RetryPolicy.None }), s => s.AddSingleton(log).AddScoped<TenantContext>());
+        await using var deadLetters = await transport.CreateReceiverAsync(MessageSource.DeadLetter(SubmitBatchQueue), new ReceiverOptions(), TestCancellationToken);
+        var deadLetter = Assert.Single(await deadLetters.ReceiveAsync(1, TimeSpan.FromSeconds(10), TestCancellationToken));
+
+        // Assert
+        Assert.Empty(log.Submitted);
+        Assert.Equal(["middleware: dead-lettering True"], log.Calls);
+        var (batchId, attempt, reason, exception) = Assert.Single(log.Faulted);
+        Assert.Equal((8, limit + 1, null), (batchId, attempt, exception));
+        Assert.Equal($"Delivered {limit + 1} times without being settled, more than the 1 attempt its retry policy allows plus {MessageDispatcher.MaxUncountedDeliveries} " +
+            "deliveries that are not attempts; the process may have crashed handling it", reason);
+        Assert.Equal(reason, deadLetter.Headers[KnownHeaders.DeadLetterReason]);
+        Assert.Contains(Log.LogEntries, e => e.LogLevel == LogLevel.Error && e.Message.Contains("may have crashed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenDeliveriesReachMaxAttemptsPlusTheAllowance_StillRunsTheHandler()
+    {
+        var log = new SubmissionLog();
+        await using var transport = new InMemoryMessageTransport();
+        await SendAsync(transport, new SubmitBatch(9));
+        await DeliverWithoutSettlingAsync(transport, RetryPolicy.None.MaxAttempts + MessageDispatcher.MaxUncountedDeliveries - 1);
+
+        await using var worker = await MessagingTestHost.StartAsync(transport, Log, "batches", m => m
+            .AddConsumer<SubmitBatchHandler>(new HandlerOptions { RetryPolicy = RetryPolicy.None }), s => s.AddSingleton(log));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (log.Submitted.IsEmpty && DateTime.UtcNow < deadline)
+            await Task.Delay(20, TestCancellationToken);
+
+        Assert.Equal([9], log.Submitted);
+        Assert.Empty(log.Faulted);
+    }
+
+    [Fact]
     public void AddConsumer_WithADeadLetterHandlerForATypeItDoesNotHandle_Throws()
     {
         var services = new ServiceCollection();
@@ -189,6 +236,26 @@ public class DeadLetterHandlerTests : TestWithLoggingBase
         _host = builder.Build();
         await _host.StartAsync(TestCancellationToken);
         return _host.Services.GetRequiredService<FoundatioTestHarness>();
+    }
+
+    private static readonly MessageSource SubmitBatchQueue = MessageSource.Queue("dead-letter-handler.submit-batch");
+
+    private async Task SendAsync(InMemoryMessageTransport transport, SubmitBatch message, IReadOnlyDictionary<string, string>? headers = null)
+    {
+        await using var web = await MessagingTestHost.StartAsync(transport, Log, "web", _ => { });
+        await web.Client.SendAsync(message, new SendOptions { Headers = headers }, TestCancellationToken);
+    }
+
+    /// <summary>Receives the only message on <see cref="SubmitBatchQueue"/> <paramref name="count"/> times, releasing it unsettled each time.</summary>
+    private async Task DeliverWithoutSettlingAsync(InMemoryMessageTransport transport, int count)
+    {
+        await using var receiver = await transport.CreateReceiverAsync(SubmitBatchQueue, new ReceiverOptions(), TestCancellationToken);
+        for (int i = 1; i <= count; i++)
+        {
+            var delivery = Assert.Single(await receiver.ReceiveAsync(1, TimeSpan.FromSeconds(5), TestCancellationToken));
+            Assert.Equal(i, delivery.DeliveryCount);
+            await receiver.AbandonAsync(delivery, TimeSpan.Zero, TestCancellationToken);
+        }
     }
 
     [Message("dead-letter-handler.submit-batch")]

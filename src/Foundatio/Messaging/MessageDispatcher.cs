@@ -23,6 +23,14 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
     /// <summary>Dead-letter reasons are cut to this many UTF-8 bytes, so a long exception message cannot push a dead letter over a broker's size limit.</summary>
     internal const int MaxDeadLetterReasonBytes = 1024;
 
+    /// <summary>
+    /// How many deliveries beyond its retry policy's <see cref="RetryPolicy.MaxAttempts"/> a message may have before it is
+    /// dead-lettered without running its handlers, as one whose handler keeps crashing the process. It leaves room for
+    /// deliveries the broker counts that end in no result: messages read ahead and released at shutdown, a group's
+    /// messages released behind an earlier one that failed, lost leases and handlers interrupted by shutdown.
+    /// </summary>
+    internal const int MaxUncountedDeliveries = 10;
+
     private const int MaxCachedTypes = 1024;
     private static readonly TimeSpan EarlyDeliveryTolerance = TimeSpan.FromMilliseconds(50);
     private static readonly TimeSpan MaxDeadLetterRetryDelay = TimeSpan.FromMinutes(1);
@@ -136,6 +144,9 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
         var policy = matches[0].Handler.Options.RetryPolicy ?? _runtime.Options.DefaultRetryPolicy;
         using var handlerCancellation = new CancellationTokenSource();
         delivery.AttachHandler(handlerCancellation, abortToken);
+        if (context.Attempt - policy.MaxAttempts > MaxUncountedDeliveries)
+            return await DeadLetterUnsettledAsync(delivery, counter, context, policy, handlerSet.HasDeadLetterHandlers ? new DeadLetterNotice(matches, payloads, payloadCount, handlerCancellation.Token) : null, payloads[0].Payload, abortToken).AnyContext();
+
         long started = Stopwatch.GetTimestamp();
 
         Exception? error = null;
@@ -458,6 +469,29 @@ internal sealed class MessageDispatcher : IMessageDeliveryHandler
         _logger.LogError("No handler for message type {MessageType} on {Source}; dead-lettering message {MessageId}", messageType, _source, message.MessageId);
         var (outcome, error) = await DeadLetterOrDropAsync(delivery, reason, abortToken).AnyContext();
         _runtime.Observer?.OnHandled(_source, message, null, outcome, reason, error);
+        RecordUnhandled(counter, message, outcome, reason);
+        return outcome == "dead-lettered";
+    }
+
+    /// <summary>
+    /// Dead-letters, without running its handlers, a message delivered more than <see cref="MaxUncountedDeliveries"/>
+    /// times beyond its policy's attempts and never settled: its handler most likely ends the process each time (out of
+    /// memory, a stack overflow, a native crash), so no attempt ever reaches a result. Dead-letter handlers run as for
+    /// any other dead letter.
+    /// </summary>
+    private async Task<bool> DeadLetterUnsettledAsync(MessageDelivery delivery, WorkCounter counter, MessageContext context, RetryPolicy policy, DeadLetterNotice? notice, object payload, CancellationToken abortToken)
+    {
+        var message = delivery.Message;
+        string reason = String.Concat("Delivered ", context.Attempt.ToString(CultureInfo.InvariantCulture), " times without being settled, more than the ",
+            policy.MaxAttempts.ToString(CultureInfo.InvariantCulture), policy.MaxAttempts == 1 ? " attempt" : " attempts", " its retry policy allows plus ",
+            MaxUncountedDeliveries.ToString(CultureInfo.InvariantCulture), " deliveries that are not attempts; the process may have crashed handling it");
+        _logger.LogError("{MessageType} message {MessageId} from {Source} is dead-lettered without running its handlers: {Reason}",
+            context.MessageType, message.MessageId, _sourceName, reason);
+        if (notice is { } handlersToNotify)
+            await NotifyDeadLetteredAsync(handlersToNotify, context, reason, null).AnyContext();
+
+        var (outcome, error) = await DeadLetterOrDropAsync(delivery, reason, abortToken).AnyContext();
+        _runtime.Observer?.OnHandled(_source, message, payload, outcome, reason, error, context);
         RecordUnhandled(counter, message, outcome, reason);
         return outcome == "dead-lettered";
     }

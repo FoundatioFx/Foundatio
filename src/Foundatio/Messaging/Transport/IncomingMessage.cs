@@ -20,8 +20,11 @@ public class IncomingMessage
 
     /// <summary>
     /// How many times this message has been delivered, starting at 1. Foundatio uses it as the attempt number, so
-    /// deliveries released by a disposed receiver may count, as they do on brokers that count every receive. Brokers
-    /// that track progress by offset (Kafka) may restart the count after a crash.
+    /// deliveries released by a disposed receiver may count, as they do on brokers that count every receive. Count the
+    /// deliveries of a process that crashed holding the message too, once its lease lapses or its connection closes:
+    /// Foundatio dead-letters a message delivered more than its retry policy's <c>MaxAttempts</c> plus 10 times without
+    /// running its handlers, which ends the crash loop of a handler that kills its process. Brokers that track progress
+    /// by offset (Kafka) may restart the count after a crash.
     /// </summary>
     public int DeliveryCount { get; init; } = 1;
 

@@ -76,8 +76,9 @@ public sealed record AzureServiceBusMessageTransportOptions
 
     /// <summary>
     /// The max delivery count of queues and subscriptions the transport creates, after which Service Bus dead-letters a
-    /// message itself. Foundatio decides when to dead-letter by its retry policy, so keep this above the attempts it
-    /// allows. The Service Bus emulator accepts at most 10.
+    /// message itself, without running dead-letter handlers. Foundatio decides when to dead-letter by its retry policy,
+    /// and dead-letters a message delivered more than its <c>MaxAttempts</c> plus 10 times, as one whose handler keeps
+    /// crashing the process, so keep this above that. The Service Bus emulator accepts at most 10.
     /// </summary>
     public int MaxDeliveryCount { get; init; } = Int32.MaxValue;
 
