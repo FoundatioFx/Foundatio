@@ -180,6 +180,14 @@ public sealed class SqsMessageTransport : IMessageTransport
     }
 
     internal SqsMessageTransportOptions Options { get; }
+
+    /// <summary>
+    /// How long after a receiver's delete or visibility-change call on a standard queue the next one that is not full
+    /// waits, gathering the settlements that arrive meanwhile: under a steady stream of completions SQS gets fewer,
+    /// fuller batch calls, while a lone completion still goes at once. Zero on FIFO queues, where SQS holds a group's
+    /// next message until the one before it is deleted. Settable for tests.
+    /// </summary>
+    internal TimeSpan SettlementInterval { get; set; } = TimeSpan.FromMilliseconds(20);
     internal IAmazonSQS Sqs { get; }
     internal IAmazonSimpleNotificationService Sns { get; }
     internal TimeProvider TimeProvider { get; }

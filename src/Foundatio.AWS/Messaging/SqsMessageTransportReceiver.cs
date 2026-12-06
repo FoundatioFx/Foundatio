@@ -25,7 +25,8 @@ namespace Foundatio.Messaging.Transport;
 /// 15 minutes instead, since delayed messages do not count toward SQS's in-flight quota. Receives may run concurrently:
 /// SQS hands a message, and a FIFO group with a message in flight, to one of them only, each receive handles the early
 /// and held-back messages it got itself, with batch calls, and they share one reading of the in-flight count.
-/// Completions, renewals and abandons are sent in batches too, as a group commit (<see cref="SettlementBatcher{TEntry}"/>).
+/// Completions, renewals and abandons are sent in batches too, as a group commit (<see cref="SettlementBatcher{TEntry}"/>),
+/// on a standard queue at most one call that is not full every <see cref="SqsMessageTransport.SettlementInterval"/>.
 /// </summary>
 internal sealed class SqsMessageReceiver : IMessageReceiver
 {
@@ -118,8 +119,9 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
         _purgedBefore = purgedBefore;
         _fifo = SqsMessageTransportNames.IsFifoName(queueUrl);
         _leaseSeconds = ToSeconds(options.LeaseDuration, minimum: 1);
-        _completions = new SettlementBatcher<SqsIncomingMessage>(SqsMessageTransport.MaxBatchSize, DeleteDeliveriesAsync);
-        _visibilityChanges = new SettlementBatcher<(SqsIncomingMessage Delivery, int Seconds)>(SqsMessageTransport.MaxBatchSize, ChangeDeliveryVisibilityAsync);
+        var settlementInterval = _fifo ? TimeSpan.Zero : transport.SettlementInterval;
+        _completions = new SettlementBatcher<SqsIncomingMessage>(SqsMessageTransport.MaxBatchSize, DeleteDeliveriesAsync, settlementInterval);
+        _visibilityChanges = new SettlementBatcher<(SqsIncomingMessage Delivery, int Seconds)>(SqsMessageTransport.MaxBatchSize, ChangeDeliveryVisibilityAsync, settlementInterval);
     }
 
     public MessageSource Source { get; }

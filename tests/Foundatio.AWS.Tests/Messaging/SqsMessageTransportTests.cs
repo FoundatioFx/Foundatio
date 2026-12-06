@@ -835,6 +835,31 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
         Assert.Equal("id-cancelled", (await ReceiveOneAsync(receiver, lease + DeliveryTimeout)).MessageId);
     }
 
+    [Fact]
+    public async Task Complete_SteadyStreamOnAStandardQueue_IsSentInOneCallPerSettlementInterval()
+    {
+        Assert.SkipWhen(Fifo, "SQS holds a FIFO group's next message until the one before it is deleted, so FIFO completions are not held back.");
+
+        // Arrange
+        var transport = CreateInterceptedTransport(out var sqsInterceptor);
+        transport.SettlementInterval = TimeSpan.FromSeconds(2);
+        var source = MessageSource.Queue(NewName("settle-pace"));
+        DeleteAfterTest(source);
+        await using var receiver = await transport.CreateReceiverAsync(source, new ReceiverOptions { LeaseDuration = TimeSpan.FromSeconds(30) }, TestCancellationToken);
+        await transport.SendAsync(MessageDestination.Queue(source.Name), Enumerable.Range(0, 6).Select(i => Message($"m{i}", $"id-{i}")).ToList(), TestCancellationToken);
+        var messages = await ReceiveAsync(receiver, 6);
+
+        // Act: the first completion goes at once; the next ones arrive just after it and wait out the interval together.
+        await receiver.CompleteAsync(messages[0], TestCancellationToken);
+        var waited = Stopwatch.StartNew();
+        await Task.WhenAll(messages.Skip(1).Select(m => receiver.CompleteAsync(m, TestCancellationToken)));
+
+        // Assert
+        Assert.Single(sqsInterceptor.RequestsOf<DeleteMessageRequest>());
+        Assert.Equal([5], sqsInterceptor.RequestsOf<DeleteMessageBatchRequest>().Select(r => r.Entries.Count));
+        Assert.True(waited.Elapsed > TimeSpan.FromSeconds(0.5), $"The completions went out after {waited.Elapsed}, without waiting out the interval.");
+    }
+
     [Theory]
     [InlineData("complete")]
     [InlineData("abandon")]
