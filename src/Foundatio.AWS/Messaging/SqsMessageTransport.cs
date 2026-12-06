@@ -106,6 +106,7 @@ public sealed class SqsMessageTransport : IMessageTransport
     private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _topicArns = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _lastSweeps = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<SqsMessageReceiver, byte> _receivers = new();
+    private readonly ConcurrentDictionary<MessageSource, byte> _loggedSources = new();
     private int _disposed;
 
     /// <summary>Creates the SQS and SNS clients from <see cref="SqsMessageTransportOptions.ConnectionString"/> and disposes them with the transport.</summary>
@@ -125,7 +126,6 @@ public sealed class SqsMessageTransport : IMessageTransport
         ArgumentNullException.ThrowIfNull(sqs);
         ArgumentNullException.ThrowIfNull(sns);
         Options = options ?? new SqsMessageTransportOptions();
-        SqsMessageTransportNames.ValidatePrefix(Options.Prefix, nameof(options));
         ArgumentOutOfRangeException.ThrowIfLessThan(Options.InstanceSubscriptionTimeout, TimeSpan.FromSeconds(1), nameof(options));
         if (Options.MaxReceiveCount is { } maxReceiveCount)
         {
@@ -136,7 +136,7 @@ public sealed class SqsMessageTransport : IMessageTransport
         Sqs = sqs;
         Sns = sns;
         _ownsClients = ownsClients;
-        _names = new SqsMessageTransportNames(Options.Prefix, Options.Fifo, Options.FifoWhere);
+        _names = new SqsMessageTransportNames(Options.Prefix, Options.Fifo, Options.FifoWhere, Options.StrictNames);
         _queueAttributes = new Dictionary<string, string>
         {
             [QueueAttributeName.MessageRetentionPeriod] = ((int)MessageRetention.TotalSeconds).ToString(CultureInfo.InvariantCulture),
@@ -317,6 +317,44 @@ public sealed class SqsMessageTransport : IMessageTransport
     }
 
     /// <summary>
+    /// The SQS queue, its dead-letter queue and, for a durable subscription, the SNS topic, as the transport names them,
+    /// with their URLs and ARNs once they exist. Creates nothing: a GetQueueUrl and a GetQueueAttributes call per queue
+    /// not yet used by this transport, and a topic ARN built from the queue's account and region.
+    /// </summary>
+    async Task<MessageSourceAddress?> IMessageTransport.GetAddressAsync(MessageSource source, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ThrowIfDisposed();
+        if (source.Kind == MessageSourceKind.DeadLetter)
+            source = source.DeadLetterOf!;
+        if (source.Kind == MessageSourceKind.InstanceSubscription)
+            return null;
+
+        string queueName = source.Kind == MessageSourceKind.Subscription ? _names.Subscription(source.Topic!, source.Name) : _names.Queue(source.Name);
+        try
+        {
+            var queue = GetQueueAddressAsync(queueName, cancellationToken);
+            var deadLetterQueue = GetQueueAddressAsync(_names.DeadLetter(source), cancellationToken);
+            await Task.WhenAll(queue, deadLetterQueue).AnyContext();
+
+            BrokerEntityAddress? topic = null;
+            if (source.Kind == MessageSourceKind.Subscription)
+            {
+                string topicName = _names.Topic(source.Topic!);
+                string? topicArn = await GetCachedAsync(_topicArns, topicName).AnyContext()
+                    ?? ((await queue.AnyContext()).ResourceId is { } queueArn ? GetTopicArn(queueArn, topicName) : null);
+                topic = new BrokerEntityAddress(topicName) { ResourceId = topicArn };
+            }
+
+            return new MessageSourceAddress { Source = source, Queue = await queue.AnyContext(), DeadLetterQueue = await deadLetterQueue.AnyContext(), Topic = topic };
+        }
+        catch (AmazonServiceException ex)
+        {
+            throw new MessageBusException($"Could not read the address of {source}: {ex.Message}", ex);
+        }
+    }
+
+    /// <summary>
     /// Removes the messages and dead letters the source held when called, and unsubscribes a durable subscription from
     /// its topic, but keeps the queues, so the source can be used again at once. Messages sent during the call are kept;
     /// those it receives are hidden until it returns, which adds one to their delivery count. Messages that were in
@@ -483,6 +521,7 @@ public sealed class SqsMessageTransport : IMessageTransport
         string? deadLetterQueueName = source.Kind == MessageSourceKind.DeadLetter ? null : _names.DeadLetter(source);
         string queueUrl = await GetQueueUrlAsync(queueName, cancellationToken, deadLetterQueueName: deadLetterQueueName).AnyContext();
         long? purgedBefore = await GetPurgedBeforeAsync(queueUrl, cancellationToken).AnyContext();
+        LogNames(source, queueName, queueUrl);
         return new SqsMessageReceiver(this, source, options, queueUrl, _names.DeadLetter(source), null, purgedBefore);
     }
 
@@ -524,10 +563,35 @@ public sealed class SqsMessageTransport : IMessageTransport
             throw;
         }
 
-        Logger.LogDebug("Created instance subscription queue {QueueName} for topic {Topic}", queueName, topicName);
+        Logger.LogInformation("{Source} receives from SQS queue {QueueName} ({QueueUrl}), subscribed to SNS topic {TopicName} ({TopicArn})", source, queueName, created.QueueUrl, topicName, topicArn);
         var instance = new SqsInstanceSubscription(topicArn, topicName, instancePrefix, queueName, created.QueueUrl, subscriptionArn);
         await SweepInstancesAsync(instance).AnyContext();
         return new SqsMessageReceiver(this, source, options, created.QueueUrl, null, instance, null);
+    }
+
+    /// <summary>
+    /// Logs, once per source and transport, the SQS and SNS names a receiver uses, which differ from Foundatio's when
+    /// they are prefixed, hashed or derived, so operators can find them without reading the transport's rules.
+    /// </summary>
+    private void LogNames(MessageSource source, string queueName, string queueUrl)
+    {
+        if (!Logger.IsEnabled(LogLevel.Information) || !_loggedSources.TryAdd(source, 0))
+            return;
+
+        switch (source.Kind)
+        {
+            case MessageSourceKind.Subscription:
+                Logger.LogInformation("{Source} receives from SQS queue {QueueName} ({QueueUrl}), subscribed to SNS topic {TopicName}; its dead letters go to SQS queue {DeadLetterQueueName}",
+                    source, queueName, queueUrl, _names.Topic(source.Topic!), _names.DeadLetter(source));
+                break;
+            case MessageSourceKind.DeadLetter:
+                Logger.LogInformation("{Source} receives from SQS queue {QueueName} ({QueueUrl})", source, queueName, queueUrl);
+                break;
+            default:
+                Logger.LogInformation("{Source} receives from SQS queue {QueueName} ({QueueUrl}); its dead letters go to SQS queue {DeadLetterQueueName}",
+                    source, queueName, queueUrl, _names.DeadLetter(source));
+                break;
+        }
     }
 
     /// <summary>Sends to the queue, creating it if needed, with a redrive policy to <paramref name="deadLetterQueueName"/> if given.</summary>
@@ -674,6 +738,23 @@ public sealed class SqsMessageTransport : IMessageTransport
 
         _queueUrls.TryAdd(queueName, new Lazy<Task<string>>(Task.FromResult(queueUrl)));
         return queueUrl;
+    }
+
+    /// <summary>The queue's name, and its URL and ARN when it exists.</summary>
+    private async Task<BrokerEntityAddress> GetQueueAddressAsync(string queueName, CancellationToken cancellationToken)
+    {
+        if (await FindQueueUrlAsync(queueName, cancellationToken).AnyContext() is not { } queueUrl)
+            return new BrokerEntityAddress(queueName);
+
+        try
+        {
+            var attributes = await Sqs.GetQueueAttributesAsync(new GetQueueAttributesRequest { QueueUrl = queueUrl, AttributeNames = [QueueAttributeName.QueueArn] }, cancellationToken).AnyContext();
+            return new BrokerEntityAddress(queueName) { Url = queueUrl, ResourceId = attributes.Attributes?.GetValueOrDefault(QueueAttributeName.QueueArn) };
+        }
+        catch (QueueDoesNotExistException)
+        {
+            return new BrokerEntityAddress(queueName);
+        }
     }
 
     /// <summary>The queue's visible, delayed and hidden message counts, all 0 when the queue does not exist, and null where SQS does not report one.</summary>

@@ -94,7 +94,27 @@ Things to plan for:
 - **Bursts of long delays**: when many long-delayed messages become visible at once (say 300,000 reminders sent together, 15 minutes later), every receiver of the queue hides them at once. Each reads the queue's in-flight count again after every 1,000 it hides, so together they stop near 50,000 plus 1,000 per receiver, which leaves room for about 70 receivers. SQS's count is approximate and can lag, so more receivers, or a count that lags, can still overrun the quota. A receiver that SQS then refuses with `OverLimit` keeps running: for a minute it sends early messages again instead of hiding them, and it releases the last 1,000 it hid so they are sent again too, which frees their place. FIFO queues can only hide, so a burst of long-delayed FIFO messages can stall a queue until the hides end. Use jobs for long or high-volume delays.
 - **FIFO groups behind a delay**: a hidden FIFO message holds back the rest of its group, and each hide adds one to the delivery count (the attempt number) of every message waiting behind it. Messages queued behind one delayed by days start with fewer retries, or none.
 - **New subscriptions**: queues are created with the policy that lets their topic send to them. A subscription whose queue already existed without that permission, for example one re-created after `DeleteAsync`, gets it with `SetQueueAttributes`, which AWS can take a minute to apply; SNS drops what it is not allowed to deliver meanwhile.
-- **Names**: an empty `Prefix` shares names with `SQSQueue<T>` and `SQSMessageBus`, whose messages the transport cannot read. Use a prefix while both run side by side.
+- **Names**: an empty `Prefix` shares names with `SQSQueue<T>` and `SQSMessageBus`, whose messages the transport cannot read. Use a prefix while both run side by side. See [physical names](#physical-names) for what SQS and SNS see.
+
+#### Physical names
+
+SQS and SNS names allow letters, digits, `_` and `-` (80 characters for a queue, 256 for a topic, with `.fifo` on FIFO ones). Foundatio names may also contain `.` and be longer, so the transport maps them:
+
+| Foundatio | SQS / SNS name | Example (`Prefix = "prod-"`) |
+|---|---|---|
+| Queue `orders` | `{prefix}{queue}` | `prod-orders` |
+| Topic `order-placed` | `{prefix}{topic}` | `prod-order-placed` |
+| Durable subscription `billing` of `order-placed` | `{prefix}{topic}-{subscription}-{hash}` | `prod-order-placed-billing-1a2b3c4d5e6f` |
+| Dead letters of a queue | `{prefix}{queue}-dlq-{hash}` | `prod-orders-dlq-0f9e8d7c6b5a` |
+| Dead letters of a subscription | `{prefix}{topic}-{subscription}-dlq-{hash}` | `prod-order-placed-billing-dlq-5a6b7c8d9e0f` |
+| Instance subscription of `order-placed` | `{prefix}{topic}-{hash}-i-{hint}-{id}` | `prod-order-placed-3c4d5e6f7a8b-i-web-9f8e7d6c5b4a` |
+| FIFO queue, topic, or either's derived queues (`Fifo`, `FifoWhere`) | the above with `.fifo` | `prod-orders.fifo` |
+
+- A queue or topic name with a `.`, or longer than the limit with its prefix, is sanitized (`.` becomes `_`), shortened and suffixed with `-{hash}`: `orders.placed` is `prod-orders_placed-{hash}`. The hash is 12 hex characters of a SHA-256 of the exact names, so distinct names never share a queue.
+- A `Prefix` longer than 32 characters, or with other characters, is shortened to 32 the same way, keeping a trailing `-`.
+- `StrictNames = true` hashes nothing but instance queues: a name SQS or SNS would not take throws `ArgumentException`, a subscription's queue is `{prefix}{topic}-{subscription}` and dead-letter queues add `-dlq`. Pick names so that no two join to the same queue name.
+- Each receiver logs its names at Information once, for example `subscription:order-placed/billing receives from SQS queue prod-order-placed-billing-1a2b3c4d5e6f (https://sqs...), subscribed to SNS topic prod-order-placed; its dead letters go to SQS queue prod-order-placed-billing-dlq-5a6b7c8d9e0f`.
+- `IMessageAdmin.GetAddressAsync(source)` returns them, with the queue URLs and ARNs once they exist and the topic ARN, for a KEDA `aws-sqs-queue` scaler's `queueURL`, CloudWatch alarms or IAM policies. It creates nothing.
 
 Monitoring: `GetStatsAsync` reads `GetQueueAttributes` for the source's queue and its `-dlq` queue, two calls with cached queue URLs. SQS's counts are approximate, and can take a minute to catch up after sends and settlements.
 

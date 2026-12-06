@@ -171,6 +171,39 @@ public class TopicTransportTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task GetAddress_WithTopicsOnTheirOwnTransport_AsksTheTransportOfEachSource()
+    {
+        // Arrange
+        await using var inner = new InMemoryMessageTransport();
+        var asked = new List<MessageSource>();
+        var queues = new InterceptingMessageTransport(inner)
+        {
+            Addresses = source =>
+            {
+                asked.Add(source);
+                return new MessageSourceAddress { Source = source, Queue = new BrokerEntityAddress("prod-" + source.Name) { Url = "https://sqs.example/prod-" + source.Name } };
+            }
+        };
+        await using var topics = new InMemoryMessageTransport();
+        await using var host = await MessagingTestHost.StartAsync(queues, Log, "split", m => m.ForTopics(t => t.UseTransport(topics)));
+        var admin = host.Services.GetRequiredService<IMessageAdmin>();
+        var queue = admin.GetQueue<PlaceOrder>();
+
+        // Act
+        var address = await admin.GetAddressAsync(queue, TestCancellationToken);
+        var deadLetterAddress = await admin.GetAddressAsync(MessageSource.DeadLetter(queue), TestCancellationToken);
+        var subscriptionAddress = await admin.GetAddressAsync(admin.GetSubscription<OrderPlaced>(), TestCancellationToken);
+        var instanceAddress = await admin.GetAddressAsync(MessageSource.InstanceSubscription("split.order-placed", "web"), TestCancellationToken);
+
+        // Assert
+        Assert.Equal("prod-" + queue.Name, address!.Queue.Name);
+        Assert.Equal(address, deadLetterAddress);
+        Assert.Equal([queue, queue], asked);
+        Assert.Null(subscriptionAddress);
+        Assert.Null(instanceAddress);
+    }
+
+    [Fact]
     public async Task StartAsync_WithTopicsOnTheirOwnTransport_LogsTheTransportOfEachKind()
     {
         await using var queues = new RecordedTransport();

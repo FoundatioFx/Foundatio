@@ -523,6 +523,7 @@ var source = admin.GetSubscription<OrderPlaced>();   // this service's subscript
 IReadOnlyList<MessageSource> mine = admin.GetSources();   // every queue and durable subscription this app's handlers receive from
 
 MessageSourceStats? counts = await admin.GetStatsAsync(source);   // Queued, Delayed, InFlight, DeadLettered, OldestQueuedAt; null where the transport can't tell
+MessageSourceAddress? names = await admin.GetAddressAsync(source);   // the broker's names, URLs and ids of its queue, dead-letter queue and topic (SQS); null where the transport doesn't report them
 IReadOnlyList<DeadLetterMessage> failed = await admin.PeekDeadLettersAsync(source);   // Reason, MessageType, Message (deserialized), Headers
 var nextPage = await admin.PeekDeadLettersAsync(source, skip: 20, max: 20);
 int replayed = await admin.ReplayDeadLettersAsync(source);   // all of them, back to that queue or subscription only; pass max: to limit

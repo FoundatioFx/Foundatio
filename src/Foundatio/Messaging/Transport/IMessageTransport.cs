@@ -90,4 +90,12 @@ public interface IMessageTransport : IAsyncDisposable
     /// The source is a dead-letter source; its count is <see cref="MessageSourceStats.DeadLettered"/> of the source it belongs to.
     /// </exception>
     Task<MessageSourceStats?> GetStatsAsync(MessageSource source, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The broker's names for a queue or durable subscription (never another kind of source), for
+    /// <see cref="IMessageAdmin.GetAddressAsync"/>. Implement it when the transport shortens, hashes or prefixes names, so
+    /// operators can find what it created. Create nothing; leave URLs and resource ids null for what does not exist
+    /// yet. Defaults to null: the transport does not report its names.
+    /// </summary>
+    Task<MessageSourceAddress?> GetAddressAsync(MessageSource source, CancellationToken cancellationToken = default) => Task.FromResult<MessageSourceAddress?>(null);
 }

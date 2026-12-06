@@ -16,10 +16,22 @@ public sealed record SqsMessageTransportOptions
     public string? ConnectionString { get; init; }
 
     /// <summary>
-    /// Prepended to every queue and topic name, so several environments can share an AWS account. Letters, digits,
-    /// '_' and '-' only, at most 32 characters.
+    /// Prepended to every queue and topic name, so several environments can share an AWS account. A prefix of at most
+    /// 32 letters, digits, '_' and '-' is used as it is; any other is shortened to 32 such characters ending in a hash
+    /// of it (keeping a trailing separator), as names are.
     /// </summary>
     public string Prefix { get; init; } = String.Empty;
+
+    /// <summary>
+    /// Makes the transport throw <see cref="ArgumentException"/> instead of hashing a name that SQS or SNS would not
+    /// take, so every physical name is the one you would guess: the prefix and the name for a queue or topic,
+    /// <c>{prefix}{topic}-{subscription}</c> for a durable subscription's queue, and those followed by <c>-dlq</c> for
+    /// dead-letter queues, with <c>.fifo</c> on FIFO ones. Names may then only use letters, digits, '_' and '-', within
+    /// 80 characters for queues; pick them so that no two join to the same queue name (<c>a-b</c> + <c>c</c> and
+    /// <c>a</c> + <c>b-c</c> do), which the transport cannot detect. Instance subscription queues are made up per
+    /// receiver and still hashed. Changing it moves hashed names to new queues. Defaults to false.
+    /// </summary>
+    public bool StrictNames { get; init; }
 
     /// <summary>
     /// Makes every queue, topic and subscription an SQS FIFO queue or SNS FIFO topic (names end in ".fifo"), so
@@ -92,6 +104,7 @@ public sealed record SqsMessageTransportOptions
     {
         builder.Append(nameof(ConnectionString)).Append(" = ").Append(RedactSecrets(ConnectionString))
             .Append(", ").Append(nameof(Prefix)).Append(" = ").Append(Prefix)
+            .Append(", ").Append(nameof(StrictNames)).Append(" = ").Append(StrictNames)
             .Append(", ").Append(nameof(Fifo)).Append(" = ").Append(Fifo)
             .Append(", ").Append(nameof(FifoWhere)).Append(" = ").Append(FifoWhere)
             .Append(", ").Append(nameof(MaxReceiveCount)).Append(" = ").Append(MaxReceiveCount)

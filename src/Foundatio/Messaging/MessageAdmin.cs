@@ -75,6 +75,17 @@ internal sealed class MessageAdmin : IMessageAdmin
         return MessagingInstruments.GetSystemName(_runtime.GetTransport(source));
     }
 
+    public Task<MessageSourceAddress?> GetAddressAsync(MessageSource source, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (source.Kind == MessageSourceKind.DeadLetter)
+            source = source.DeadLetterOf!;
+
+        return source.Kind == MessageSourceKind.InstanceSubscription
+            ? Task.FromResult<MessageSourceAddress?>(null)
+            : _runtime.GetTransport(source).GetAddressAsync(source, cancellationToken);
+    }
+
     public Task<MessageSourceStats?> GetStatsAsync(MessageSource source, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);

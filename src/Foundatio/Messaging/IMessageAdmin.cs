@@ -61,6 +61,15 @@ public interface IMessageAdmin
     string GetTransportName(MessageSource source);
 
     /// <summary>
+    /// The broker's names for a queue or durable subscription, its dead-letter queue and its topic, as the transport
+    /// maps Foundatio's names to them, for infrastructure that refers to them (an autoscaler, alarms, access policies).
+    /// Creates nothing: URLs and resource ids are null for what does not exist yet. A dead-letter source returns the
+    /// address of the source it belongs to. Returns null for an instance subscription, whose names the transport makes
+    /// up per receiver, and on a transport that does not report its names.
+    /// </summary>
+    Task<MessageSourceAddress?> GetAddressAsync(MessageSource source, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Counts the messages of a queue or durable subscription that are queued, delayed, in flight and dead-lettered, as
     /// the transport reports them. The counts are approximate and may lag sends and settlements by a few seconds; each is
     /// null when the transport cannot tell. Returns null when the transport cannot count the source at all, as with

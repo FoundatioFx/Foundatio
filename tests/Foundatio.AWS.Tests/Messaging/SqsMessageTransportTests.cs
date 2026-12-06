@@ -183,6 +183,41 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
     }
 
     [Fact]
+    public async Task GetAddress_OfASubscription_ReturnsTheQueueDeadLetterQueueAndTopicAsSqsAndSnsNameThem()
+    {
+        // Arrange
+        string topic = NewName("address") + ".placed";
+        var source = MessageSource.Subscription(topic, "billing");
+        var missing = MessageSource.Queue(NewName("address-missing"));
+        await using var receiver = await CreateReceiverAsync(source);
+        using var sqs = CreateSqsClient();
+        using var sns = CreateSnsClient();
+
+        // Act
+        var address = await Transport.GetAddressAsync(source, TestCancellationToken);
+        var missingAddress = await Transport.GetAddressAsync(missing, TestCancellationToken);
+        var deadLetterAddress = await Transport.GetAddressAsync(MessageSource.DeadLetter(source), TestCancellationToken);
+
+        // Assert
+        Assert.NotNull(address);
+        Assert.Equal(source, address.Source);
+        Assert.Equal(address, deadLetterAddress);
+        Assert.Equal((await sqs.GetQueueUrlAsync(address.Queue.Name, TestCancellationToken)).QueueUrl, address.Queue.Url);
+        Assert.Equal((await sqs.GetQueueAttributesAsync(address.Queue.Url, [QueueAttributeName.QueueArn], TestCancellationToken)).Attributes[QueueAttributeName.QueueArn], address.Queue.ResourceId);
+        Assert.NotNull(address.DeadLetterQueue);
+        Assert.Equal((await sqs.GetQueueUrlAsync(address.DeadLetterQueue.Name, TestCancellationToken)).QueueUrl, address.DeadLetterQueue.Url);
+        Assert.NotNull(address.Topic);
+        Assert.EndsWith(":" + address.Topic.Name, address.Topic.ResourceId);
+        Assert.NotNull((await sns.GetTopicAttributesAsync(address.Topic.ResourceId, TestCancellationToken)).Attributes);
+        Assert.DoesNotContain(".", address.Topic.Name.Replace(".fifo", ""));
+        Assert.Contains(Log.LogEntries, e => e.Message.Contains($"{source} receives from SQS queue {address.Queue.Name} ({address.Queue.Url}), subscribed to SNS topic {address.Topic.Name}"));
+        Assert.NotNull(missingAddress);
+        Assert.Null(missingAddress.Queue.Url);
+        Assert.Null(missingAddress.Queue.ResourceId);
+        Assert.Null(await Transport.GetAddressAsync(MessageSource.InstanceSubscription(topic), TestCancellationToken));
+    }
+
+    [Fact]
     public async Task Receive_MessageArrivingLateInALongPoll_KeepsALeaseShorterThanThePoll()
     {
         // Arrange: SQS starts the visibility timeout when it hands the message out, not when the poll began.
