@@ -183,6 +183,25 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
     }
 
     [Fact]
+    public async Task Receive_MessageArrivingLateInALongPoll_KeepsALeaseShorterThanThePoll()
+    {
+        // Arrange: SQS starts the visibility timeout when it hands the message out, not when the poll began.
+        var source = MessageSource.Queue(NewName("late-arrival"));
+        await using var receiver = await Transport.CreateReceiverAsync(source, new ReceiverOptions { LeaseDuration = TimeSpan.FromSeconds(2) }, TestCancellationToken);
+        var receive = receiver.ReceiveAsync(1, TimeSpan.FromSeconds(20), TestCancellationToken);
+        await Task.Delay(TimeSpan.FromSeconds(4), TestCancellationToken);
+
+        // Act
+        await Transport.SendAsync(MessageDestination.Queue(source.Name), [Message("late", "late")], TestCancellationToken);
+        var message = Assert.Single(await receive);
+        await receiver.RenewAsync(message, TestCancellationToken);
+        await receiver.CompleteAsync(message, TestCancellationToken);
+
+        // Assert
+        await AssertNothingReceivedAsync(receiver, TimeSpan.FromSeconds(4));
+    }
+
+    [Fact]
     public async Task Names_ThatOnlyDifferInPunctuationOrPastTheLengthLimit_DoNotCollide()
     {
         // Arrange

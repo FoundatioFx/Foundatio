@@ -146,7 +146,7 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
             // so a receive never waits noticeably longer than asked.
             var remaining = maxWait - Stopwatch.GetElapsedTime(started);
             int waitSeconds = remaining <= TimeSpan.Zero ? 0 : (int)Math.Min(MaxWaitSecondsPerPoll, Math.Floor((remaining + LongPollRounding).TotalSeconds));
-            long leaseStarted = Stopwatch.GetTimestamp();
+            long pollStarted = Stopwatch.GetTimestamp();
 
             ReceiveMessageResponse response;
             Task<ReceiveMessageResponse>? poll = null;
@@ -171,7 +171,7 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
             }
             catch (OperationCanceledException) when (receiveCancellation.IsCancellationRequested && poll is not null)
             {
-                _ = ReleaseAbandonedPollAsync(poll, leaseStarted);
+                _ = ReleaseAbandonedPollAsync(poll, pollStarted);
                 if (_disposing.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                     return [];
 
@@ -195,7 +195,7 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
                 throw new MessageBusException($"Could not receive from {Source}: {ex.Message}", ex);
             }
 
-            var messages = await ToIncomingMessagesAsync(response.Messages, leaseStarted).AnyContext();
+            var messages = await ToIncomingMessagesAsync(response.Messages, pollStarted, GetLeaseStart(pollStarted)).AnyContext();
             if (messages.Count > 0)
                 return messages;
 
@@ -316,7 +316,11 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
         }
     }
 
-    private async Task<IReadOnlyList<IncomingMessage>> ToIncomingMessagesAsync(List<SqsMessage>? messages, long leaseStarted)
+    /// <summary>
+    /// Turns what a receive got into deliveries. <paramref name="receivedAt"/>, when the request was sent, bounds how
+    /// long SQS keeps them hidden (12 hours from the receive); <paramref name="leaseStarted"/> is when their lease began.
+    /// </summary>
+    private async Task<IReadOnlyList<IncomingMessage>> ToIncomingMessagesAsync(List<SqsMessage>? messages, long receivedAt, long leaseStarted)
     {
         if (messages is null || messages.Count == 0)
             return [];
@@ -365,7 +369,7 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
                 Owner = this,
                 ReceiptHandle = message.ReceiptHandle,
                 DeliveryId = $"{message.MessageId}-{receiveCount.ToString(CultureInfo.InvariantCulture)}",
-                ReceivedAt = leaseStarted,
+                ReceivedAt = receivedAt,
                 LeaseDeadline = leaseDeadline,
                 MessageId = decoded.MessageId,
                 Body = decoded.Body,
@@ -380,7 +384,7 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
         }
 
         if (setAside is not null)
-            await SetAsideAsync(setAside, now, leaseStarted).AnyContext();
+            await SetAsideAsync(setAside, now, receivedAt).AnyContext();
 
         return result;
     }
@@ -902,7 +906,7 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
     /// Waits for a long poll whose receive was cancelled, and makes the messages it got visible again at once, so the
     /// next receive, here or in another process, gets them. Each counts one more receive.
     /// </summary>
-    private async Task ReleaseAbandonedPollAsync(Task<ReceiveMessageResponse> poll, long leaseStarted)
+    private async Task ReleaseAbandonedPollAsync(Task<ReceiveMessageResponse> poll, long pollStarted)
     {
         ReceiveMessageResponse response;
         try
@@ -920,7 +924,7 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
 
         try
         {
-            var messages = (await ToIncomingMessagesAsync(response.Messages, leaseStarted).AnyContext()).Cast<SqsIncomingMessage>().ToList();
+            var messages = (await ToIncomingMessagesAsync(response.Messages, pollStarted, GetLeaseStart(pollStarted)).AnyContext()).Cast<SqsIncomingMessage>().ToList();
             foreach (var message in messages)
                 _inFlight.TryRemove(message.ReceiptHandle, out _);
 
@@ -1018,7 +1022,7 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
 
     /// <summary>
     /// A lease past its deadline may already belong to another receiver; SQS would apply a visibility change to that
-    /// newer delivery, so it is refused locally. The deadline is measured from before the receive request was sent.
+    /// newer delivery, so it is refused locally. The deadline is measured from <see cref="GetLeaseStart"/>.
     /// </summary>
     private void ThrowIfLeaseExpired(SqsIncomingMessage delivery)
     {
@@ -1033,6 +1037,19 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
     {
         _inFlight.TryRemove(delivery.ReceiptHandle, out _);
         return new MessageLeaseLostException($"The lease for message {delivery.MessageId} from {Source} was lost.", innerException);
+    }
+
+    /// <summary>
+    /// When the lease of the messages a poll got began. SQS starts a message's visibility timeout when it hands the
+    /// message out, which in a long poll is when the message arrived, possibly late in the wait, so counting from when
+    /// the request was sent would expire a short lease before the message is even returned. It is counted from when
+    /// the response arrived, less an allowance for the response's way back (a second, or a quarter of the lease if
+    /// shorter), but never from before the request was sent.
+    /// </summary>
+    private long GetLeaseStart(long pollStarted)
+    {
+        long allowance = Math.Min(Stopwatch.Frequency, _leaseSeconds * Stopwatch.Frequency / 4);
+        return Math.Max(pollStarted, Stopwatch.GetTimestamp() - allowance);
     }
 
     /// <summary>
