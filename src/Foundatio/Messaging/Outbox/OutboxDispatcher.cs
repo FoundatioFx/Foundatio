@@ -23,6 +23,9 @@ namespace Foundatio.Messaging.Outbox;
 internal sealed class OutboxDispatcher : IHostedLifecycleService, IDisposable
 {
     private const int MaxErrorLength = 2000;
+    // While a backlog lasts, up to this many batches are claimed and sent at once, so the store's and the transport's
+    // round trips overlap; messages are not sent in order anyway.
+    private const int MaxConcurrentBatches = 4;
 
     private readonly MessagingRuntime _runtime;
     private readonly OutboxOptions _options;
@@ -34,6 +37,8 @@ internal sealed class OutboxDispatcher : IHostedLifecycleService, IDisposable
     private readonly CancellationTokenSource _stopping = new();
     private readonly CancellationTokenSource _abort = new();
     private Task _loop = Task.CompletedTask;
+    private readonly object _helpersLock = new();
+    private readonly List<Task> _helpers = [];
     private int _active;
     private bool _hostRaisesLifecycleEvents;
 
@@ -108,6 +113,10 @@ internal sealed class OutboxDispatcher : IHostedLifecycleService, IDisposable
         try
         {
             await _loop.AnyContext();
+            Task[] helpers;
+            lock (_helpersLock)
+                helpers = _helpers.ToArray();
+            await Task.WhenAll(helpers).AnyContext();
         }
         catch (Exception ex)
         {
@@ -150,6 +159,8 @@ internal sealed class OutboxDispatcher : IHostedLifecycleService, IDisposable
 
                 if (claimed < _options.BatchSize)
                     await WaitForSignalAsync(stoppingToken).AnyContext();
+                else
+                    StartHelpers(stoppingToken);
             }
         }
         catch (Exception ex) when (stoppingToken.IsCancellationRequested)
@@ -165,6 +176,42 @@ internal sealed class OutboxDispatcher : IHostedLifecycleService, IDisposable
         }
 
         _status.MarkStopped();
+    }
+
+    /// <summary>
+    /// A full batch means a backlog: starts dispatch loops alongside this one, up to <see cref="MaxConcurrentBatches"/> in
+    /// all, each of which stops at its first batch that isn't full, so only one loop ever polls.
+    /// </summary>
+    private void StartHelpers(CancellationToken stoppingToken)
+    {
+        lock (_helpersLock)
+        {
+            _helpers.RemoveAll(h => h.IsCompleted);
+            while (_helpers.Count < MaxConcurrentBatches - 1 && !stoppingToken.IsCancellationRequested)
+                _helpers.Add(Task.Run(() => DispatchBacklogAsync(stoppingToken), CancellationToken.None));
+        }
+    }
+
+    private async Task DispatchBacklogAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            while (!stoppingToken.IsCancellationRequested && await DispatchBatchAsync(stoppingToken).AnyContext() >= _options.BatchSize)
+            {
+            }
+        }
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+        {
+            // The main loop records the failure and backs off when it meets it too.
+            _logger.LogDebug(ex, "A helper dispatching the outbox's backlog stopped");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Shutdown interrupted dispatching outbox messages; the ones claimed are sent again when their claim ends");
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     private async Task WaitForSignalAsync(CancellationToken stoppingToken)

@@ -394,6 +394,25 @@ public abstract class OutboxTestsBase : TestWithLoggingBase
         Assert.Equal(300, sent.Count);
     }
 
+    /// <summary>A backlog of more than one batch is sent by several batches at once, each message once.</summary>
+    [Fact]
+    public virtual async Task Dispatch_OfABacklog_SendsSeveralBatchesAtOnce()
+    {
+        var transport = new RecordingTransport();
+        await using (var staging = await StartHostAsync(dispatch: false, transport: transport))
+        {
+            await StageAsync(staging, 100, perSave: 20);
+        }
+
+        transport.SendDelay = TimeSpan.FromMilliseconds(100);
+        await using var host = await StartHostAsync(transport: transport, configure: o => o.BatchSize = 10, reset: false);
+
+        var sent = await transport.WaitForSendsAsync(100, Timeout, TestCancellationToken);
+        await WaitForEmptyAsync(host);
+        Assert.Equal(100, sent.Select(s => s.Message.MessageId).Distinct().Count());
+        Assert.True(transport.MaxConcurrentSends > 1, $"At most {transport.MaxConcurrentSends} batch was sent at once.");
+    }
+
     /// <summary>A completion of more ids than one database statement can take, most of them gone already, removes every one.</summary>
     [Fact]
     public virtual async Task Complete_WithThousandsOfIds_RemovesThemAll()
@@ -715,6 +734,8 @@ public sealed class RecordingTransport : IMessageTransport
     private Func<Exception>? _failure;
     private int _failuresLeft;
     private int _attempts;
+    private int _sending;
+    private int _maxConcurrentSends;
 
     /// <inheritdoc />
     public TransportCapabilities Capabilities => _inner.Capabilities;
@@ -795,7 +816,32 @@ public sealed class RecordingTransport : IMessageTransport
                 _sends.Add((destination, message));
         }
 
-        return _inner.SendAsync(destination, messages, cancellationToken);
+        return SendDelay > TimeSpan.Zero ? SendSlowlyAsync(destination, messages, cancellationToken) : _inner.SendAsync(destination, messages, cancellationToken);
+    }
+
+    /// <summary>How long each send takes, so tests can see sends overlap; zero by default.</summary>
+    public TimeSpan SendDelay { get; set; }
+
+    /// <summary>The most sends that were in flight at once.</summary>
+    public int MaxConcurrentSends => Volatile.Read(ref _maxConcurrentSends);
+
+    private async Task SendSlowlyAsync(MessageDestination destination, IReadOnlyList<OutgoingMessage> messages, CancellationToken cancellationToken)
+    {
+        int sending = Interlocked.Increment(ref _sending);
+        int max;
+        while (sending > (max = Volatile.Read(ref _maxConcurrentSends)) && Interlocked.CompareExchange(ref _maxConcurrentSends, sending, max) != max)
+        {
+        }
+
+        try
+        {
+            await Task.Delay(SendDelay, cancellationToken);
+            await _inner.SendAsync(destination, messages, cancellationToken);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _sending);
+        }
     }
 
     /// <inheritdoc />

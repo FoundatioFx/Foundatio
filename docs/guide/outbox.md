@@ -99,7 +99,7 @@ Every process that calls `UseOutbox` runs a dispatcher. It sends messages on the
 - A message is always sent with the id it was staged with. A process that crashes after sending, before it removes the row, leaves its claim to expire (30 seconds), and the message is sent again with the same id. Handlers already tolerate duplicates, since delivery is at least once; on a transport that deduplicates (SQS FIFO, Service Bus with duplicate detection), the outbox sets each message's `DeduplicationId` to its id unless you set one, so the copy is dropped.
 - A failed send is retried with backoff, from 1 second doubling up to a minute. A message the transport can never take, such as one over its size limit, is **parked**: it stays in the table, is logged as an error, and is not sent again.
 - A message whose time to live ended before it was dispatched is dropped with a warning.
-- Messages are not sent in any particular order.
+- Messages are not sent in any particular order. While a backlog lasts (a claim takes a full `BatchSize`), each dispatcher sends up to four batches at once; it goes back to one, the one that polls, at the first batch that isn't full. On SQL Server, one dispatcher drains about 10,000 messages a second to the SQL Server transport and 20,000 to an in-memory one (four cores for the database).
 - The dispatcher waits for [startup actions](./durable-jobs#health-checks) (Foundatio.Extensions.Hosting) like your handlers do, so a migration that creates the table can run first. At shutdown it keeps sending while handlers drain, since they may commit messages, and stops last.
 
 Tune it with `UseOutbox<AppDbContext>(o => ...)`:
