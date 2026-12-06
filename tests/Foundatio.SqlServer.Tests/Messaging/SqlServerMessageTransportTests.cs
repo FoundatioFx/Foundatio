@@ -195,13 +195,17 @@ public class SqlServerMessageTransportTests(ITestOutputHelper output) : MessageT
         await using var queue = await receiving.CreateReceiverAsync(MessageSource.Queue(topic), new ReceiverOptions(), TestCancellationToken);
         int before = transport.PulseCount;
 
+        int waitingBefore = transport.WaitingSourceCount;
+
         for (int i = 0; i < 5; i++)
         {
             await using var receiver = await receiving.CreateReceiverAsync(MessageSource.InstanceSubscription(topic, "instance"), new ReceiverOptions(), TestCancellationToken);
+            Assert.Empty(await receiver.ReceiveAsync(1, TimeSpan.FromMilliseconds(50), TestCancellationToken));
             Assert.Equal(before + 1, transport.PulseCount);
         }
 
         Assert.Equal(before, transport.PulseCount);
+        Assert.Equal(waitingBefore, transport.WaitingSourceCount);
     }
 
     [Fact]

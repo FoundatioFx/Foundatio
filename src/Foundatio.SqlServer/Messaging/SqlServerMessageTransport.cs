@@ -475,17 +475,22 @@ public sealed class SqlServerMessageTransport : IMessageTransport, ITransactiona
     internal bool IsDisposed => Volatile.Read(ref _disposed) == 1;
 
     /// <summary>
-    /// Forgets a disposed receiver. An instance subscription's source key is its receiver's alone, so its pulse goes too;
+    /// Forgets a disposed receiver. An instance subscription's source key is its receiver's alone, so its pulse and wait count go too;
     /// other sources keep theirs for the next receiver.
     /// </summary>
     internal void Remove(SqlServerMessageReceiver receiver)
     {
         _receivers.TryRemove(receiver, out _);
         if (receiver.Source.Kind == MessageSourceKind.InstanceSubscription)
+        {
             _pulses.TryRemove(receiver.SourceKey, out _);
+            _waiting.TryRemove(receiver.SourceKey, out _);
+        }
     }
 
     internal int PulseCount => _pulses.Count;
+
+    internal int WaitingSourceCount => _waiting.Count;
 
     /// <summary>
     /// With <see cref="SqlServerMessageTransportOptions.WatchForNewMessages"/>, starts the one query that notices messages
