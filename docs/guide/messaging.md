@@ -228,7 +228,7 @@ builder.Services.AddFoundatioMessaging(m => m
 
 - Every queue, subscription and dead-letter queue is a set of rows of one `messages` table in the `foundatio` schema, created on first use; set `CreateSchema = false` and run `SqlServerMessageTransport.GetSchemaScript(options)` in your migrations to create it yourself. A publish copies the message to each of the topic's subscriptions in one statement.
 - Receives lease messages with `UPDLOCK, READPAST` on the database's clock. Delays and retry delays are unlimited, and `DeduplicationId` is honoured for `DeduplicationWindow` (5 minutes). It doesn't order groups.
-- Receivers poll, backing off to `MaxPollInterval` (a second) while a source is empty, so a message sent from another process can wait that long; each idle receiver runs one indexed query per interval. Sends through the same process wake its receivers at once.
+- Sends through the same process wake its receivers at once. For messages other processes send, each process runs one query per transport while a receiver waits (`WatchForNewMessages`, on by default): it reads the end of the `messages` table every few milliseconds, skipping rows other transactions hold, so a waiting receiver gets a message about 10 ms after another process sends it. Receivers also poll, backing off to `MaxPollInterval` (a second), which finds delayed messages coming due, retries and anything the watch misses.
 - Messages can be 16 MiB with their headers (`MaxMessageSize`, up to 1 GiB), but every message is a row in your database's log; store large payloads elsewhere and send a reference.
 - Names are at most 200 characters and compare case-sensitively.
 
