@@ -860,6 +860,71 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
         Assert.True(waited.Elapsed > TimeSpan.FromSeconds(0.5), $"The completions went out after {waited.Elapsed}, without waiting out the interval.");
     }
 
+    [Fact]
+    public async Task Send_ManySingleSendsAtOnceWhileOneIsInFlight_ShareBatchCalls()
+    {
+        // Arrange: the first two sends are held until every other has started, so they gather behind them.
+        var transport = CreateInterceptedTransport(out var sqsInterceptor);
+        var source = MessageSource.Queue(NewName("send-share"));
+        DeleteAfterTest(source);
+        await using var receiver = await transport.CreateReceiverAsync(source, new ReceiverOptions { LeaseDuration = TimeSpan.FromSeconds(30) }, TestCancellationToken);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sqsInterceptor.Intercept = async (request, send) =>
+        {
+            if (request is SendMessageBatchRequest { Entries: [{ MessageBody: "m00" or "m01" }] })
+                await release.Task;
+
+            return await send();
+        };
+
+        // Act
+        var sends = Enumerable.Range(0, 25).Select(i => transport.SendAsync(MessageDestination.Queue(source.Name), [Message($"m{i:D2}", $"id-{i:D2}")], TestCancellationToken)).ToList();
+        release.SetResult();
+        await Task.WhenAll(sends);
+
+        // Assert: the first two went out at once on their own, the next ones as soon as ten had gathered, the rest when a call returned.
+        Assert.Empty(sqsInterceptor.RequestsOf<SendMessageRequest>());
+        Assert.Equal([1, 1, 10, 10, 3], sqsInterceptor.RequestsOf<SendMessageBatchRequest>().Select(r => r.Entries.Count));
+        var received = await ReceiveAsync(receiver, 25);
+        Assert.Equal(Enumerable.Range(0, 25).Select(i => $"id-{i:D2}"), received.Select(m => m.MessageId).Order());
+    }
+
+    [Fact]
+    public async Task Send_SingleSendsThatFailInASharedBatchCall_FailOnlyTheirOwnCallers()
+    {
+        // Arrange: the first two sends are held, so the next three share a call, in which SQS fails the second.
+        var transport = CreateInterceptedTransport(out var sqsInterceptor);
+        var source = MessageSource.Queue(NewName("send-fail"));
+        DeleteAfterTest(source);
+        await using var receiver = await transport.CreateReceiverAsync(source, new ReceiverOptions { LeaseDuration = TimeSpan.FromSeconds(30) }, TestCancellationToken);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sqsInterceptor.Intercept = async (request, send) =>
+        {
+            if (request is SendMessageBatchRequest { Entries: [{ MessageBody: "first" or "second" }] })
+                await release.Task;
+
+            var response = await send();
+            if (request is SendMessageBatchRequest { Entries.Count: 3 } && response is SendMessageBatchResponse sent)
+            {
+                sent.Successful.RemoveAll(e => e.Id == "1");
+                sent.Failed = [Failure("1", "InvalidParameterValue", senderFault: true)];
+            }
+
+            return response;
+        };
+
+        // Act
+        var sends = new[] { "first", "second", "third", "failed", "fifth" }.Select(body => transport.SendAsync(MessageDestination.Queue(source.Name), [Message(body, $"id-{body}")], TestCancellationToken)).ToList();
+        release.SetResult();
+
+        // Assert
+        await Task.WhenAll(sends[0], sends[1], sends[2], sends[4]);
+        var error = await Assert.ThrowsAsync<MessageBusException>(() => sends[3]);
+        Assert.Contains("id-failed", error.Message);
+        Assert.Contains("InvalidParameterValue", error.Message);
+        Assert.Equal([1, 1, 3], sqsInterceptor.RequestsOf<SendMessageBatchRequest>().Select(r => r.Entries.Count));
+    }
+
     [Theory]
     [InlineData("complete")]
     [InlineData("abandon")]

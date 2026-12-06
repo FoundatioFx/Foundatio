@@ -76,6 +76,12 @@ public sealed class SqsMessageTransport : IMessageTransport
     internal const string ReceiveCountAttribute = "ApproximateReceiveCount";
     internal const string FirstReceiveTimestampAttribute = "ApproximateFirstReceiveTimestamp";
     private const int MaxSendAttempts = 3;
+
+    /// <summary>
+    /// How many batch calls to one queue or topic a single send may start before it waits to share the next one. Two
+    /// keeps closed-loop senders as fast as one call per send while sending about a quarter as many requests.
+    /// </summary>
+    private const int SendCallsBeforeBatching = 2;
     private const int MaxNewQueueAttempts = 5;
     private const int MaxInstanceChecksPerSweep = 20;
     private const int MaxSubscriptionPagesPerSweep = 10;
@@ -104,6 +110,8 @@ public sealed class SqsMessageTransport : IMessageTransport
     private readonly TransportCapabilities _fifoQueueCapabilities;
     private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _queueUrls = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _topicArns = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SettlementBatcher<SqsEncodedMessage>> _queueSends = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SettlementBatcher<SqsEncodedMessage>> _topicSends = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _lastSweeps = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<SqsMessageReceiver, byte> _receivers = new();
     private readonly ConcurrentDictionary<MessageSource, byte> _loggedSources = new();
@@ -602,101 +610,205 @@ public sealed class SqsMessageTransport : IMessageTransport
         }
     }
 
-    /// <summary>Sends to the queue, creating it if needed, with a redrive policy to <paramref name="deadLetterQueueName"/> if given.</summary>
+    /// <summary>
+    /// Sends to a queue. A single message goes through the queue's group commit, so single sends made at the same time
+    /// share SendMessageBatch calls: one goes at once while fewer than <see cref="SendCallsBeforeBatching"/> calls are in
+    /// flight, otherwise with the next call. Several messages go in batch calls of their own, and the first batch with
+    /// a message that could not be sent throws. With <paramref name="deadLetterQueueName"/>, a queue created here gets the
+    /// redrive policy to it.
+    /// </summary>
     private async Task SendToQueueAsync(string queueName, IReadOnlyList<SqsEncodedMessage> messages, CancellationToken cancellationToken, string? deadLetterQueueName = null)
     {
-        foreach (var batch in Batch(messages, SqsMessageTransportCodec.MaxQueueBrokerMessageSize))
+        if (messages.Count == 1)
         {
-            var pending = batch;
-            for (int attempt = 1; ; attempt++)
-            {
-                string queueUrl = await GetQueueUrlAsync(queueName, cancellationToken, deadLetterQueueName: deadLetterQueueName).AnyContext();
-                SendMessageBatchResponse response;
-                try
-                {
-                    response = await Sqs.SendMessageBatchAsync(new SendMessageBatchRequest
-                    {
-                        QueueUrl = queueUrl,
-                        Entries = pending.Select((m, i) => new SendMessageBatchRequestEntry
-                        {
-                            Id = i.ToString(CultureInfo.InvariantCulture),
-                            MessageBody = m.Body,
-                            DelaySeconds = m.DelaySeconds > 0 ? m.DelaySeconds : null,
-                            MessageGroupId = m.GroupId,
-                            MessageDeduplicationId = m.DeduplicationId,
-                            MessageAttributes = SqsMessageTransportCodec.ToSqsAttributes(m)
-                        }).ToList()
-                    }, cancellationToken).AnyContext();
-                }
-                catch (QueueDoesNotExistException) when (attempt < MaxSendAttempts)
-                {
-                    Logger.LogDebug("Queue {QueueName} does not exist or is not usable yet; creating it again", queueName);
-                    _queueUrls.TryRemove(queueName, out _);
-                    await Task.Delay(NewQueueRetryDelay * attempt, cancellationToken).AnyContext();
-                    continue;
-                }
-
-                pending = await GetRetryableFailuresAsync(pending, response.Failed?.Select(f => (f.Id, f.Code, f.Message, f.SenderFault)), attempt, $"queue {queueName}", cancellationToken).AnyContext();
-                if (pending.Count == 0)
-                    break;
-            }
+            await _queueSends.GetOrAdd(queueName, static (name, state) => new SettlementBatcher<SqsEncodedMessage>(MaxBatchSize,
+                (batch, token) => SendEachAsync(batch, b => state.Transport.SendQueueBatchAsync(name, b, token, state.DeadLetterQueueName),
+                    SqsMessageTransportCodec.MaxQueueBrokerMessageSize, $"queue {name}"), maxCallsBeforeBatching: SendCallsBeforeBatching), (Transport: this, DeadLetterQueueName: deadLetterQueueName))
+                .SendAsync(messages[0], cancellationToken).AnyContext();
+            return;
         }
+
+        foreach (var batch in Batch(messages, SqsMessageTransportCodec.MaxQueueBrokerMessageSize))
+            ThrowIfAnyFailed(batch, await SendQueueBatchAsync(queueName, batch, cancellationToken, deadLetterQueueName).AnyContext(), $"queue {queueName}");
     }
 
+    /// <summary>Publishes to a topic, single messages through the topic's group commit as <see cref="SendToQueueAsync"/> sends them.</summary>
     private async Task PublishAsync(string topicName, IReadOnlyList<SqsEncodedMessage> messages, CancellationToken cancellationToken)
     {
+        if (messages.Count == 1)
+        {
+            await _topicSends.GetOrAdd(topicName, static (name, transport) => new SettlementBatcher<SqsEncodedMessage>(MaxBatchSize,
+                (batch, token) => SendEachAsync(batch, b => transport.PublishBatchAsync(name, b, token), SqsMessageTransportCodec.MaxBrokerMessageSize, $"topic {name}"), maxCallsBeforeBatching: SendCallsBeforeBatching), this)
+                .SendAsync(messages[0], cancellationToken).AnyContext();
+            return;
+        }
+
         foreach (var batch in Batch(messages, SqsMessageTransportCodec.MaxBrokerMessageSize))
-        {
-            var pending = batch;
-            for (int attempt = 1; ; attempt++)
-            {
-                string topicArn = await GetTopicArnAsync(topicName, cancellationToken).AnyContext();
-                PublishBatchResponse response;
-                try
-                {
-                    response = await Sns.PublishBatchAsync(new PublishBatchRequest
-                    {
-                        TopicArn = topicArn,
-                        PublishBatchRequestEntries = pending.Select((m, i) => new PublishBatchRequestEntry
-                        {
-                            Id = i.ToString(CultureInfo.InvariantCulture),
-                            Message = m.Body,
-                            MessageGroupId = m.GroupId,
-                            MessageDeduplicationId = m.DeduplicationId,
-                            MessageAttributes = SqsMessageTransportCodec.ToSnsAttributes(m)
-                        }).ToList()
-                    }, cancellationToken).AnyContext();
-                }
-                catch (SnsNotFoundException) when (attempt < MaxSendAttempts)
-                {
-                    Logger.LogDebug("Topic {Topic} no longer exists; creating it again", topicName);
-                    _topicArns.TryRemove(topicName, out _);
-                    continue;
-                }
-
-                pending = await GetRetryableFailuresAsync(pending, response.Failed?.Select(f => (f.Id, f.Code, f.Message, f.SenderFault)), attempt, $"topic {topicName}", cancellationToken).AnyContext();
-                if (pending.Count == 0)
-                    break;
-            }
-        }
+            ThrowIfAnyFailed(batch, await PublishBatchAsync(topicName, batch, cancellationToken).AnyContext(), $"topic {topicName}");
     }
 
-    private static async Task<IReadOnlyList<SqsEncodedMessage>> GetRetryableFailuresAsync(IReadOnlyList<SqsEncodedMessage> sent,
-        IEnumerable<(string Id, string Code, string Message, bool? SenderFault)>? failures, int attempt, string destination, CancellationToken cancellationToken)
+    /// <summary>
+    /// The group commit's call: sends up to 10 single sends in as few batch calls as their size allows, and returns each
+    /// one's error. A batch call that throws fails only the messages it carried.
+    /// </summary>
+    private static async Task<IReadOnlyList<Exception?>?> SendEachAsync(IReadOnlyList<SqsEncodedMessage> messages,
+        Func<IReadOnlyList<SqsEncodedMessage>, Task<List<SendFailure>?>> sendBatch, int maxPayloadSize, string destination)
     {
-        var failed = failures?.ToList() ?? [];
-        if (failed.Count == 0)
-            return [];
-
-        if (attempt >= MaxSendAttempts || failed.Any(f => f.SenderFault is true))
+        Exception?[]? errors = null;
+        int offset = 0;
+        foreach (var batch in Batch(messages, maxPayloadSize))
         {
-            var first = failed[0];
-            throw new MessageBusException($"Could not send {failed.Count} of {sent.Count} messages to {destination}: {first.Code} {first.Message}");
+            try
+            {
+                foreach (var failure in await sendBatch(batch).AnyContext() ?? [])
+                {
+                    int index = offset + IndexOf(batch, failure.Message);
+                    (errors ??= new Exception?[messages.Count])[index] = new MessageBusException($"Could not send message {failure.Message.MessageId} to {destination}: {failure.Code} {failure.Reason}");
+                }
+            }
+            catch (AmazonServiceException ex)
+            {
+                errors ??= new Exception?[messages.Count];
+                for (int i = 0; i < batch.Count; i++)
+                    errors[offset + i] = ex;
+            }
+
+            offset += batch.Count;
         }
 
-        await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), cancellationToken).AnyContext();
-        return failed.Select(f => sent[Int32.Parse(f.Id, CultureInfo.InvariantCulture)]).ToList();
+        return errors;
     }
+
+    private static int IndexOf(IReadOnlyList<SqsEncodedMessage> messages, SqsEncodedMessage message)
+    {
+        for (int i = 0; i < messages.Count; i++)
+        {
+            if (ReferenceEquals(messages[i], message))
+                return i;
+        }
+
+        throw new InvalidOperationException($"Message {message.MessageId} is not in the batch.");
+    }
+
+    private static void ThrowIfAnyFailed(IReadOnlyList<SqsEncodedMessage> sent, List<SendFailure>? failed, string destination)
+    {
+        if (failed is not [var first, ..])
+            return;
+
+        throw new MessageBusException($"Could not send {failed.Count} of {sent.Count} messages to {destination}: {first.Code} {first.Reason}");
+    }
+
+    /// <summary>
+    /// Sends one batch to a queue, creating the queue again if it is gone and retrying the entries SQS failed on its
+    /// side. Returns the messages it could not send, or null when every one was sent.
+    /// </summary>
+    private async Task<List<SendFailure>?> SendQueueBatchAsync(string queueName, IReadOnlyList<SqsEncodedMessage> batch, CancellationToken cancellationToken,
+        string? deadLetterQueueName = null)
+    {
+        var pending = batch;
+        List<SendFailure>? failed = null;
+        for (int attempt = 1; ; attempt++)
+        {
+            string queueUrl = await GetQueueUrlAsync(queueName, cancellationToken, deadLetterQueueName: deadLetterQueueName).AnyContext();
+            SendMessageBatchResponse response;
+            try
+            {
+                response = await Sqs.SendMessageBatchAsync(new SendMessageBatchRequest
+                {
+                    QueueUrl = queueUrl,
+                    Entries = pending.Select((m, i) => new SendMessageBatchRequestEntry
+                    {
+                        Id = i.ToString(CultureInfo.InvariantCulture),
+                        MessageBody = m.Body,
+                        DelaySeconds = m.DelaySeconds > 0 ? m.DelaySeconds : null,
+                        MessageGroupId = m.GroupId,
+                        MessageDeduplicationId = m.DeduplicationId,
+                        MessageAttributes = SqsMessageTransportCodec.ToSqsAttributes(m)
+                    }).ToList()
+                }, cancellationToken).AnyContext();
+            }
+            catch (QueueDoesNotExistException) when (attempt < MaxSendAttempts)
+            {
+                Logger.LogDebug("Queue {QueueName} does not exist or is not usable yet; creating it again", queueName);
+                _queueUrls.TryRemove(queueName, out _);
+                await Task.Delay(NewQueueRetryDelay * attempt, cancellationToken).AnyContext();
+                continue;
+            }
+
+            pending = await TakeRetriesAsync(pending, response.Failed?.Select(f => (f.Id, f.Code, f.Message, f.SenderFault)), attempt, ref failed, cancellationToken).AnyContext();
+            if (pending.Count == 0)
+                return failed;
+        }
+    }
+
+    /// <summary>Publishes one batch to a topic as <see cref="SendQueueBatchAsync"/> sends one to a queue.</summary>
+    private async Task<List<SendFailure>?> PublishBatchAsync(string topicName, IReadOnlyList<SqsEncodedMessage> batch, CancellationToken cancellationToken)
+    {
+        var pending = batch;
+        List<SendFailure>? failed = null;
+        for (int attempt = 1; ; attempt++)
+        {
+            string topicArn = await GetTopicArnAsync(topicName, cancellationToken).AnyContext();
+            PublishBatchResponse response;
+            try
+            {
+                response = await Sns.PublishBatchAsync(new PublishBatchRequest
+                {
+                    TopicArn = topicArn,
+                    PublishBatchRequestEntries = pending.Select((m, i) => new PublishBatchRequestEntry
+                    {
+                        Id = i.ToString(CultureInfo.InvariantCulture),
+                        Message = m.Body,
+                        MessageGroupId = m.GroupId,
+                        MessageDeduplicationId = m.DeduplicationId,
+                        MessageAttributes = SqsMessageTransportCodec.ToSnsAttributes(m)
+                    }).ToList()
+                }, cancellationToken).AnyContext();
+            }
+            catch (SnsNotFoundException) when (attempt < MaxSendAttempts)
+            {
+                Logger.LogDebug("Topic {Topic} no longer exists; creating it again", topicName);
+                _topicArns.TryRemove(topicName, out _);
+                continue;
+            }
+
+            pending = await TakeRetriesAsync(pending, response.Failed?.Select(f => (f.Id, f.Code, f.Message, f.SenderFault)), attempt, ref failed, cancellationToken).AnyContext();
+            if (pending.Count == 0)
+                return failed;
+        }
+    }
+
+    /// <summary>
+    /// Sorts the entries a batch call failed, identified by their position in <paramref name="sent"/>: those SQS or SNS
+    /// failed on its side are returned to be sent again, after a backoff, until the last attempt; the rest are added
+    /// to <paramref name="failed"/>.
+    /// </summary>
+    private static Task<IReadOnlyList<SqsEncodedMessage>> TakeRetriesAsync(IReadOnlyList<SqsEncodedMessage> sent,
+        IEnumerable<(string Id, string Code, string Message, bool? SenderFault)>? failures, int attempt, ref List<SendFailure>? failed, CancellationToken cancellationToken)
+    {
+        List<SqsEncodedMessage>? retries = null;
+        foreach (var (id, code, message, senderFault) in failures ?? [])
+        {
+            if (!Int32.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out int index) || index < 0 || index >= sent.Count)
+                continue;
+
+            if (senderFault is true || attempt >= MaxSendAttempts)
+                (failed ??= []).Add(new SendFailure(sent[index], code, message));
+            else
+                (retries ??= []).Add(sent[index]);
+        }
+
+        return retries is null ? Task.FromResult<IReadOnlyList<SqsEncodedMessage>>([]) : DelayRetriesAsync(retries, attempt, cancellationToken);
+    }
+
+    private static async Task<IReadOnlyList<SqsEncodedMessage>> DelayRetriesAsync(List<SqsEncodedMessage> retries, int attempt, CancellationToken cancellationToken)
+    {
+        await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), cancellationToken).AnyContext();
+        return retries;
+    }
+
+    /// <summary>A message a batch call could not send, with SQS's or SNS's error code and message.</summary>
+    private readonly record struct SendFailure(SqsEncodedMessage Message, string Code, string Reason);
 
     /// <summary>Splits messages into batches SQS and SNS accept: at most 10 entries and 1 MiB (SQS) or 256 KiB (SNS) in total.</summary>
     private static IEnumerable<IReadOnlyList<SqsEncodedMessage>> Batch(IReadOnlyList<SqsEncodedMessage> messages, int maxPayloadSize)
