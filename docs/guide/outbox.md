@@ -35,6 +35,8 @@ builder.Services.AddFoundatioMessaging(m => m
 
 `AddDbContext`, `AddDbContextPool` and `AddDbContextFactory` all work. The host fails to start if the context uses another database provider or doesn't map the table.
 
+`UseOutbox` adds an `OutboxInterceptor` to the context's options, after your own interceptors. It acts only after a save and after a transaction commits or rolls back, to wake the dispatcher, and never reads or changes what a save writes, so a check that your own interceptor runs last can skip it with `i is not OutboxInterceptor`. Creating a context doesn't resolve messaging, so a logger provider that writes through the same context, such as to an audit table, works in the app and in `dotnet ef`.
+
 ## Sending through the outbox
 
 Open the outbox's scope on your context with `outbox.Begin(db)`, then send, publish and enqueue with the usual `IMessageClient` and `IJobClient`:

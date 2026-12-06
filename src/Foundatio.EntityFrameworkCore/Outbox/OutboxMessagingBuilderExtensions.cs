@@ -56,7 +56,7 @@ public static class OutboxMessagingBuilderExtensions
 
         services.TryAddSingleton<DbContextOutbox>();
         services.TryAddSingleton<IOutbox>(sp => sp.GetRequiredService<DbContextOutbox>());
-        services.TryAddSingleton<OutboxInterceptor>();
+        services.TryAddSingleton(sp => new OutboxInterceptor(sp.GetRequiredService<DbContextOutbox>()));
         services.ConfigureDbContext<TContext>((sp, options) => options.AddInterceptors(sp.GetRequiredService<OutboxInterceptor>()), ServiceLifetime.Singleton);
         return builder;
     }

@@ -11,6 +11,8 @@ using Foundatio.Tests.Messaging;
 using Foundatio.Utility;
 using Foundatio.Xunit;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -62,6 +64,23 @@ public class OutboxRegistrationTests(ITestOutputHelper output) : TestWithLogging
         Assert.Equal([nameof(OutboxMessage.AvailableAt)], (string[])index["SqlServer:Include"]!);
         Assert.Equal([nameof(OutboxMessage.AvailableAt)], (string[])index["Npgsql:IndexInclude"]!);
     }
+
+    /// <summary>The outbox's interceptor comes after the app's own, and an app's check that its interceptor runs last can recognise and skip it.</summary>
+    [Fact]
+    public void UseOutbox_AddsARecognisableInterceptorAfterTheAppsOwn()
+    {
+        var guard = new LastSaveGuard();
+        using var host = BuildHost(s => s.AddDbContext<TestDbContext>(o => o.UseSqlite("Data Source=:memory:").AddInterceptors(guard)), m => m.UseInMemory().UseOutbox<TestDbContext>());
+        using var scope = host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
+
+        var interceptors = db.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()!.Interceptors!.ToList();
+
+        Assert.IsType<OutboxInterceptor>(interceptors[^1]);
+        Assert.Same(guard, interceptors.Where(i => i is not OutboxInterceptor).Last());
+    }
+
+    private sealed class LastSaveGuard : SaveChangesInterceptor;
 
     [Fact]
     public void UseOutbox_Twice_Throws()
