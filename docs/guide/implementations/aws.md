@@ -197,7 +197,7 @@ builder.Services.AddFoundatioMessaging(m => m
 
 See [Using SQS](/guide/messaging#using-sqs) and the [package README](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.AWS#message-transport-preview) for options, delays, quotas and IAM actions.
 
-There is no SQS job store: store [Durable Jobs](/guide/durable-jobs#using-redis) in Redis, the only job store instances share, alongside this transport.
+There is no SQS job store: alongside this transport, store [Durable Jobs](/guide/durable-jobs) in [Redis](/guide/durable-jobs#using-redis) or [SQL Server](/guide/durable-jobs#using-sql-server), the job stores instances share.
 
 ### Monitoring Messages
 

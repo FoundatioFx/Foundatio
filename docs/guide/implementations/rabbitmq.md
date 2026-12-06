@@ -84,7 +84,7 @@ int deleted = await transport.DeleteAllAsync();
 
 See [Using RabbitMQ](/guide/messaging#using-rabbitmq) and the [package README](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.RabbitMQ#message-transport-preview) for options, names and limits.
 
-There is no RabbitMQ job store: store [Durable Jobs](/guide/durable-jobs#using-redis) in Redis, the only job store instances share, alongside this transport.
+There is no RabbitMQ job store: alongside this transport, store [Durable Jobs](/guide/durable-jobs) in [Redis](/guide/durable-jobs#using-redis) or [SQL Server](/guide/durable-jobs#using-sql-server), the job stores instances share.
 
 ## Monitoring
 
