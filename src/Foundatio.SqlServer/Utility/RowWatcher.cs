@@ -73,11 +73,9 @@ internal sealed class RowWatcher : IAsyncDisposable
         _what = what;
         _logger = logger;
         // WAITFOR rounds delays under a few milliseconds down to nothing; 5 ms waits about 6. No table variables: each
-        // costs a statement about half a millisecond. Tagged as a statement Foundatio runs on its own, as polls are, so
-        // tracing filters can drop it.
+        // costs a statement about half a millisecond.
         string matches = $"r.seq > @from AND r.seq <= @top AND r.{keyColumn} IN (SELECT value FROM OPENJSON(@keys)) AND {due}";
-        _sql = $"""
-            /* foundatio:background */
+        _sql = SqlServerDatabase.Background + $"""
             SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
             DECLARE @deadline datetime2(7) = DATEADD(millisecond, @wait_ms, SYSUTCDATETIME()), @top bigint, @from bigint, @hit bit = 0;
             IF @seen IS NULL SELECT @seen = ISNULL(MAX(seq), 0) FROM {table} WITH (READPAST);
