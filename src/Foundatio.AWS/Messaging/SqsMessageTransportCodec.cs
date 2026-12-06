@@ -21,8 +21,11 @@ internal static class SqsMessageTransportCodec
 {
     public const string AttributeName = "foundatio";
 
-    /// <summary>What SQS and SNS accept for one message: the body plus every attribute's name, type and value.</summary>
+    /// <summary>What SNS accepts for one publish: the body plus every attribute's name, type and value.</summary>
     public const int MaxBrokerMessageSize = 256 * 1024;
+
+    /// <summary>What SQS accepts for one message, and for one batch, since it raised its limit from 256 KiB in 2025.</summary>
+    public const int MaxQueueBrokerMessageSize = 1024 * 1024;
 
     /// <summary>
     /// Room kept for what <see cref="MessageSize"/> does not count: the envelope's attribute name and type, the body
@@ -32,8 +35,16 @@ internal static class SqsMessageTransportCodec
     /// </summary>
     public const int ReservedSize = 4 * 1024;
 
-    /// <summary>The declared limit, measured by <see cref="MessageSize.Of(OutgoingMessage)"/>.</summary>
+    /// <summary>The declared limit for publishes, and for the transport as a whole, measured by <see cref="MessageSize.Of(OutgoingMessage)"/>.</summary>
     public const int MaxMessageSize = MaxBrokerMessageSize - ReservedSize;
+
+    /// <summary>The declared limit for sends to a queue or one subscription, measured by <see cref="MessageSize.Of(OutgoingMessage)"/>.</summary>
+    public const int MaxQueueMessageSize = MaxQueueBrokerMessageSize - ReservedSize;
+
+    /// <summary>What SQS or SNS accepts for one message to the destination, and the limit declared for it.</summary>
+    public static (int Broker, int Declared) GetLimits(MessageDestinationKind kind) => kind == MessageDestinationKind.Topic
+        ? (MaxBrokerMessageSize, MaxMessageSize)
+        : (MaxQueueBrokerMessageSize, MaxQueueMessageSize);
 
     public const int MaxDeadLetterReasonBytes = 1024;
 

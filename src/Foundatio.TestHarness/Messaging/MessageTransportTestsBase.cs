@@ -651,11 +651,11 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
     public async Task DeadLetter_OfAMessageAtTheSizeLimitWithALongReason_KeepsTheMessage()
     {
         var headers = new Dictionary<string, string> { [KnownHeaders.MessageType] = "conformance.size" };
-        long limit = Transport.Capabilities.MaxMessageSize ?? 64 * 1024;
+        var source = MessageSource.Queue(NewName("dlq-size"));
+        long limit = Transport.GetCapabilities(MessageDestination.For(source)).MaxMessageSize ?? 64 * 1024;
         var body = new byte[(int)(limit - MessageSize.Of("dead-at-limit", ReadOnlySpan<byte>.Empty, headers))];
         Random.Shared.NextBytes(body);
         string reason = new('r', 4096);
-        var source = MessageSource.Queue(NewName("dlq-size"));
         await using var receiver = await CreateReceiverAsync(source);
         await Transport.SendAsync(MessageDestination.Queue(source.Name), [new OutgoingMessage { MessageId = "dead-at-limit", Body = body, Headers = headers }], TestCancellationToken);
 
@@ -679,11 +679,11 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
     public async Task DeadLetter_OfAMessageAtTheSizeLimitWithManyHeaders_KeepsTheMessageAndItsHeaders()
     {
         var headers = ManyHeaders();
-        long limit = Transport.Capabilities.MaxMessageSize ?? 64 * 1024;
+        var source = MessageSource.Queue(NewName("dlq-headers"));
+        long limit = Transport.GetCapabilities(MessageDestination.For(source)).MaxMessageSize ?? 64 * 1024;
         var body = new byte[(int)(limit - MessageSize.Of("dead-with-headers", ReadOnlySpan<byte>.Empty, headers))];
         Random.Shared.NextBytes(body);
         string reason = new('r', 4096);
-        var source = MessageSource.Queue(NewName("dlq-headers"));
         await using var receiver = await CreateReceiverAsync(source);
         await Transport.SendAsync(MessageDestination.Queue(source.Name), [new OutgoingMessage { MessageId = "dead-with-headers", Body = body, Headers = headers }], TestCancellationToken);
 
@@ -1253,11 +1253,12 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
     [Fact]
     public async Task MaxMessageSize_MessageAtTheLimit_RoundTrips()
     {
-        Assert.SkipUnless(Transport.Capabilities.MaxMessageSize is not null, "The transport does not declare a message size limit.");
-        var headers = ManyHeaders();
-        var body = new byte[(int)(Transport.Capabilities.MaxMessageSize!.Value - MessageSize.Of("at-limit", ReadOnlySpan<byte>.Empty, headers))];
-        Random.Shared.NextBytes(body);
         var source = MessageSource.Queue(NewName("size"));
+        long? limit = Transport.GetCapabilities(MessageDestination.For(source)).MaxMessageSize;
+        Assert.SkipUnless(limit is not null, "The transport does not declare a message size limit.");
+        var headers = ManyHeaders();
+        var body = new byte[(int)(limit.Value - MessageSize.Of("at-limit", ReadOnlySpan<byte>.Empty, headers))];
+        Random.Shared.NextBytes(body);
         await using var receiver = await CreateReceiverAsync(source);
 
         await Transport.SendAsync(MessageDestination.Queue(source.Name), [new OutgoingMessage { MessageId = "at-limit", Body = body, Headers = headers }], TestCancellationToken);
@@ -1271,11 +1272,12 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
     [Fact]
     public async Task MaxMessageSize_PublishedMessageAtTheLimit_RoundTrips()
     {
-        Assert.SkipUnless(Transport.Capabilities.MaxMessageSize is not null, "The transport does not declare a message size limit.");
-        var headers = ManyHeaders();
-        var body = new byte[(int)(Transport.Capabilities.MaxMessageSize!.Value - MessageSize.Of("at-limit", ReadOnlySpan<byte>.Empty, headers))];
-        Random.Shared.NextBytes(body);
         string topic = NewName("size-topic");
+        long? limit = Transport.GetCapabilities(MessageDestination.Topic(topic)).MaxMessageSize;
+        Assert.SkipUnless(limit is not null, "The transport does not declare a message size limit.");
+        var headers = ManyHeaders();
+        var body = new byte[(int)(limit.Value - MessageSize.Of("at-limit", ReadOnlySpan<byte>.Empty, headers))];
+        Random.Shared.NextBytes(body);
         await using var receiver = await CreateReceiverAsync(MessageSource.Subscription(topic, "large"));
 
         await Transport.SendAsync(MessageDestination.Topic(topic), [new OutgoingMessage { MessageId = "at-limit", Body = body, Headers = headers }], TestCancellationToken);
@@ -1289,9 +1291,10 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
     [Fact]
     public Task MaxMessageSize_LargerMessage_ThrowsMessageTooLarge()
     {
-        Assert.SkipUnless(Transport.Capabilities.MaxMessageSize is not null, "The transport does not declare a message size limit.");
-        var body = new byte[(int)Transport.Capabilities.MaxMessageSize!.Value + 1];
         var source = MessageSource.Queue(NewName("too-big"));
+        long? limit = Transport.GetCapabilities(MessageDestination.For(source)).MaxMessageSize;
+        Assert.SkipUnless(limit is not null, "The transport does not declare a message size limit.");
+        var body = new byte[(int)limit.Value + 1];
         DeleteAfterTest(source);
 
         return Assert.ThrowsAsync<MessageTooLargeException>(() => Transport.SendAsync(MessageDestination.Queue(source.Name),
@@ -1743,7 +1746,7 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
 
         await Transport.SendAsync(destination, [Message("cancelled retry", "cancelled-retry") with { DeduplicationId = "cancelled" }], TestCancellationToken);
 
-        if (Transport.Capabilities.MaxMessageSize is { } limit)
+        if (Transport.GetCapabilities(destination).MaxMessageSize is { } limit)
         {
             var tooLarge = new OutgoingMessage { MessageId = "too-large", Body = new byte[(int)limit + 1] };
             await SendIgnoringFailureAsync<MessageTooLargeException>(destination, [Message("rejected", "rejected") with { DeduplicationId = "rejected" }, tooLarge], TestCancellationToken);
@@ -1755,7 +1758,7 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
         // Whether or not the failed send got its message through, exactly one message per deduplication id arrives.
         var ids = (await ReceiveUntilAsync(receiver, "canary")).Select(m => m.MessageId).ToList();
         Assert.Single(ids, id => id.StartsWith("cancelled", StringComparison.Ordinal));
-        if (Transport.Capabilities.MaxMessageSize is not null)
+        if (Transport.GetCapabilities(destination).MaxMessageSize is not null)
             Assert.Single(ids, id => id.StartsWith("rejected", StringComparison.Ordinal));
     }
 

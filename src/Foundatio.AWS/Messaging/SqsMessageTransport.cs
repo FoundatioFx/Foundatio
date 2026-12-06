@@ -75,7 +75,6 @@ public sealed class SqsMessageTransport : IMessageTransport
     internal const string SentTimestampAttribute = "SentTimestamp";
     internal const string ReceiveCountAttribute = "ApproximateReceiveCount";
     internal const string FirstReceiveTimestampAttribute = "ApproximateFirstReceiveTimestamp";
-    private const int MaxBatchPayloadSize = 256 * 1024;
     private const int MaxSendAttempts = 3;
     private const int MaxNewQueueAttempts = 5;
     private const int MaxInstanceChecksPerSweep = 20;
@@ -100,7 +99,9 @@ public sealed class SqsMessageTransport : IMessageTransport
     private readonly bool _ownsClients;
     private readonly SqsMessageTransportNames _names;
     private readonly Dictionary<string, string> _queueAttributes;
+    private readonly TransportCapabilities _queueCapabilities;
     private readonly TransportCapabilities _fifoCapabilities;
+    private readonly TransportCapabilities _fifoQueueCapabilities;
     private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _queueUrls = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _topicArns = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _lastSweeps = new(StringComparer.Ordinal);
@@ -138,23 +139,27 @@ public sealed class SqsMessageTransport : IMessageTransport
         _names = new SqsMessageTransportNames(Options.Prefix, Options.Fifo, Options.FifoWhere);
         _queueAttributes = new Dictionary<string, string>
         {
-            [QueueAttributeName.MessageRetentionPeriod] = ((int)MessageRetention.TotalSeconds).ToString(CultureInfo.InvariantCulture)
+            [QueueAttributeName.MessageRetentionPeriod] = ((int)MessageRetention.TotalSeconds).ToString(CultureInfo.InvariantCulture),
+            [QueueAttributeName.MaximumMessageSize] = SqsMessageTransportCodec.MaxQueueBrokerMessageSize.ToString(CultureInfo.InvariantCulture)
         };
 
         TimeProvider = Options.TimeProvider ?? TimeProvider.System;
         Logger = (Options.LoggerFactory ?? NullLoggerFactory.Instance).CreateLogger<SqsMessageTransport>();
-        Capabilities = CreateCapabilities(Options.Fifo);
-        _fifoCapabilities = Options.Fifo ? Capabilities : CreateCapabilities(fifo: true);
+        Capabilities = CreateCapabilities(Options.Fifo, SqsMessageTransportCodec.MaxMessageSize);
+        _queueCapabilities = Capabilities with { MaxMessageSize = SqsMessageTransportCodec.MaxQueueMessageSize };
+        _fifoCapabilities = CreateCapabilities(fifo: true, SqsMessageTransportCodec.MaxMessageSize);
+        _fifoQueueCapabilities = _fifoCapabilities with { MaxMessageSize = SqsMessageTransportCodec.MaxQueueMessageSize };
     }
 
     /// <summary>
-    /// Sends and publishes can be delayed by up to 13 days. Standard queues delay a send natively for up to 15 minutes;
-    /// the rest of a longer send's delay, every delay on FIFO queues, and every publish are applied by hiding the
-    /// message once received, again every 11 hours, until it is due; on FIFO queues that holds back the later messages
-    /// of its group. Retries are delayed with a visibility timeout of up to 12 hours from the receive. Messages may be
-    /// 252 KiB as <see cref="MessageSize"/> measures them: SQS and SNS accept 256 KiB including the transport's
-    /// envelope, which keeps 4 KiB for framing and the dead-letter reason. A receiver takes up to 4 concurrent receives
-    /// of up to 10 messages each. FIFO mode orders groups (dead letters excepted) and deduplicates within 5 minutes.
+    /// What every destination supports; <see cref="GetCapabilities"/> answers for each one. Sends and publishes can be
+    /// delayed by up to 13 days. Standard queues delay a send natively for up to 15 minutes; the rest of a longer send's
+    /// delay, every delay on FIFO queues, and every publish are applied by hiding the message once received, again every
+    /// 11 hours, until it is due; on FIFO queues that holds back the later messages of its group. Retries are delayed
+    /// with a visibility timeout of up to 12 hours from the receive. Messages may be 252 KiB as <see cref="MessageSize"/>
+    /// measures them, 1,020 KiB when sent to a queue: SNS accepts 256 KiB and SQS 1 MiB including the transport's
+    /// envelope, which keeps 4 KiB for framing and the dead-letter reason. A receiver takes up to 16 concurrent receives
+    /// of up to 10 messages each. FIFO queues and topics order groups (dead letters excepted) and deduplicate within 5 minutes.
     /// </summary>
     public TransportCapabilities Capabilities { get; }
 
@@ -162,11 +167,16 @@ public sealed class SqsMessageTransport : IMessageTransport
     /// The capabilities of <see cref="Capabilities"/>, with <see cref="TransportCapabilities.OrderedGroups"/> and
     /// <see cref="TransportCapabilities.Deduplication"/> for a destination that is FIFO: every one with
     /// <see cref="SqsMessageTransportOptions.Fifo"/>, or those <see cref="SqsMessageTransportOptions.FifoWhere"/> picks.
+    /// Sends to a queue or one subscription may be 1,020 KiB as <see cref="MessageSize"/> measures them, since SQS takes
+    /// 1 MiB; publishes stay at 252 KiB, as SNS takes 256 KiB.
     /// </summary>
     public TransportCapabilities GetCapabilities(MessageDestination destination)
     {
         ArgumentNullException.ThrowIfNull(destination);
-        return _names.IsFifo(destination) ? _fifoCapabilities : Capabilities;
+        bool topic = destination.Kind == MessageDestinationKind.Topic;
+        return _names.IsFifo(destination)
+            ? topic ? _fifoCapabilities : _fifoQueueCapabilities
+            : topic ? Capabilities : _queueCapabilities;
     }
 
     internal SqsMessageTransportOptions Options { get; }
@@ -405,7 +415,7 @@ public sealed class SqsMessageTransport : IMessageTransport
         await DeleteQueueAsync(instance.QueueUrl).AnyContext();
     }
 
-    private static TransportCapabilities CreateCapabilities(bool fifo) => new()
+    private static TransportCapabilities CreateCapabilities(bool fifo, int maxMessageSize) => new()
     {
         MaxDelay = MaxEmulatedDelay,
         MaxPublishDelay = MaxEmulatedDelay,
@@ -415,7 +425,7 @@ public sealed class SqsMessageTransport : IMessageTransport
         MaxReceiveBatchSize = MaxBatchSize,
         MaxConcurrentReceives = MaxReceivesInFlight,
         ReceiveAhead = true,
-        MaxMessageSize = SqsMessageTransportCodec.MaxMessageSize,
+        MaxMessageSize = maxMessageSize,
         MaxLeaseDuration = TimeSpan.FromSeconds(MaxVisibilityTimeoutSeconds),
         LeaseExpiration = true,
         OrderedGroups = fifo,
@@ -427,13 +437,14 @@ public sealed class SqsMessageTransport : IMessageTransport
     private SqsEncodedMessage Encode(MessageDestination destination, OutgoingMessage message, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(message, nameof(message));
+        var (brokerLimit, limit) = SqsMessageTransportCodec.GetLimits(destination.Kind);
         long size = MessageSize.Of(message);
-        if (size > SqsMessageTransportCodec.MaxMessageSize)
+        if (size > limit)
         {
-            throw new MessageTooLargeException($"Message {message.MessageId} is {size} bytes with its headers and ids, which exceeds the SQS transport limit of {SqsMessageTransportCodec.MaxMessageSize} bytes.")
+            throw new MessageTooLargeException($"Message {message.MessageId} is {size} bytes with its headers and ids, which exceeds the SQS transport limit of {limit} bytes for {destination}.")
             {
                 Size = size,
-                Limit = SqsMessageTransportCodec.MaxMessageSize
+                Limit = limit
             };
         }
 
@@ -444,12 +455,12 @@ public sealed class SqsMessageTransport : IMessageTransport
         var deliverAt = message.DeliverAt > now ? message.DeliverAt : null;
         var hideUntil = deliverAt is { } at && (!nativeDelay || at - now > MaxNativeDelay) ? deliverAt : null;
         var encoded = SqsMessageTransportCodec.Encode(message, hideUntil) with { DelaySeconds = nativeDelay ? GetDelaySeconds(deliverAt, now) : 0 };
-        if (encoded.Size > SqsMessageTransportCodec.MaxBrokerMessageSize)
+        if (encoded.Size > brokerLimit)
         {
-            throw new MessageTooLargeException($"Message {message.MessageId} is {encoded.Size} bytes once encoded, over the {SqsMessageTransportCodec.MaxBrokerMessageSize} bytes SQS and SNS accept: its {message.Headers.Count} headers need more framing than the transport reserves.")
+            throw new MessageTooLargeException($"Message {message.MessageId} is {encoded.Size} bytes once encoded, over the {brokerLimit} bytes {(destination.Kind == MessageDestinationKind.Topic ? "SNS" : "SQS")} accepts: its {message.Headers.Count} headers need more framing than the transport reserves.")
             {
                 Size = encoded.Size,
-                Limit = SqsMessageTransportCodec.MaxBrokerMessageSize
+                Limit = brokerLimit
             };
         }
 
@@ -522,7 +533,7 @@ public sealed class SqsMessageTransport : IMessageTransport
     /// <summary>Sends to the queue, creating it if needed, with a redrive policy to <paramref name="deadLetterQueueName"/> if given.</summary>
     private async Task SendToQueueAsync(string queueName, IReadOnlyList<SqsEncodedMessage> messages, CancellationToken cancellationToken, string? deadLetterQueueName = null)
     {
-        foreach (var batch in Batch(messages))
+        foreach (var batch in Batch(messages, SqsMessageTransportCodec.MaxQueueBrokerMessageSize))
         {
             var pending = batch;
             for (int attempt = 1; ; attempt++)
@@ -562,7 +573,7 @@ public sealed class SqsMessageTransport : IMessageTransport
 
     private async Task PublishAsync(string topicName, IReadOnlyList<SqsEncodedMessage> messages, CancellationToken cancellationToken)
     {
-        foreach (var batch in Batch(messages))
+        foreach (var batch in Batch(messages, SqsMessageTransportCodec.MaxBrokerMessageSize))
         {
             var pending = batch;
             for (int attempt = 1; ; attempt++)
@@ -615,14 +626,14 @@ public sealed class SqsMessageTransport : IMessageTransport
         return failed.Select(f => sent[Int32.Parse(f.Id, CultureInfo.InvariantCulture)]).ToList();
     }
 
-    /// <summary>Splits messages into batches SQS and SNS accept: at most 10 entries and 256 KiB in total.</summary>
-    private static IEnumerable<IReadOnlyList<SqsEncodedMessage>> Batch(IReadOnlyList<SqsEncodedMessage> messages)
+    /// <summary>Splits messages into batches SQS and SNS accept: at most 10 entries and 1 MiB (SQS) or 256 KiB (SNS) in total.</summary>
+    private static IEnumerable<IReadOnlyList<SqsEncodedMessage>> Batch(IReadOnlyList<SqsEncodedMessage> messages, int maxPayloadSize)
     {
         var batch = new List<SqsEncodedMessage>(Math.Min(messages.Count, MaxBatchSize));
         int size = 0;
         foreach (var message in messages)
         {
-            if (batch.Count > 0 && (batch.Count == MaxBatchSize || size + message.Size > MaxBatchPayloadSize))
+            if (batch.Count > 0 && (batch.Count == MaxBatchSize || size + message.Size > maxPayloadSize))
             {
                 yield return batch;
                 batch = new List<SqsEncodedMessage>(MaxBatchSize);
@@ -706,59 +717,63 @@ public sealed class SqsMessageTransport : IMessageTransport
 
     private async Task<string> ResolveQueueUrlAsync(string queueName, string? topicArn, string? deadLetterQueueName)
     {
-        string queueUrl = await FindOrCreateQueueAsync(queueName, topicArn).AnyContext();
-        if (deadLetterQueueName is not null)
-            await EnsureRedrivePolicyAsync(queueName, queueUrl, deadLetterQueueName).AnyContext();
+        var (queueUrl, created) = await FindOrCreateQueueAsync(queueName, topicArn).AnyContext();
+        if (Options.MaxReceiveCount is null)
+            deadLetterQueueName = null;
+        if (!created || deadLetterQueueName is not null)
+            await EnsureQueueAttributesAsync(queueName, queueUrl, deadLetterQueueName).AnyContext();
 
         return queueUrl;
     }
 
     /// <summary>
-    /// Sets the redrive policy that moves a message of the queue to <paramref name="deadLetterQueueName"/> once SQS has
-    /// handed it out <see cref="SqsMessageTransportOptions.MaxReceiveCount"/> times, creating that queue, unless the
-    /// queue already has it. A failure is logged, not thrown: the policy is a backstop, and Foundatio dead-letters
-    /// messages itself.
+    /// Brings a queue up to what the transport creates: SQS's largest message size, 1 MiB, for a queue created when
+    /// the limit was 256 KiB, and, with <paramref name="deadLetterQueueName"/>, the redrive policy that moves a message
+    /// to that queue, created if needed, once SQS has handed it out <see cref="SqsMessageTransportOptions.MaxReceiveCount"/>
+    /// times. One GetQueueAttributes call, and a SetQueueAttributes call for what differs. A failure is logged, not
+    /// thrown: the queue still works, and Foundatio dead-letters messages itself.
     /// </summary>
-    private async Task EnsureRedrivePolicyAsync(string queueName, string queueUrl, string deadLetterQueueName)
+    private async Task EnsureQueueAttributesAsync(string queueName, string queueUrl, string? deadLetterQueueName)
     {
-        if (Options.MaxReceiveCount is not { } maxReceiveCount)
-            return;
-
         try
         {
-            var attributes = await WhenQueueIsUsableAsync(() => Sqs.GetQueueAttributesAsync(new GetQueueAttributesRequest
+            var response = await WhenQueueIsUsableAsync(() => Sqs.GetQueueAttributesAsync(new GetQueueAttributesRequest
             {
                 QueueUrl = queueUrl,
-                AttributeNames = [QueueAttributeName.QueueArn, QueueAttributeName.RedrivePolicy]
+                AttributeNames = [QueueAttributeName.QueueArn, QueueAttributeName.RedrivePolicy, QueueAttributeName.MaximumMessageSize]
             }), CancellationToken.None).AnyContext();
 
-            if (attributes.Attributes?.GetValueOrDefault(QueueAttributeName.QueueArn) is not { } queueArn
-                || SqsMessageTransportRedrive.GetQueueArn(queueArn, deadLetterQueueName) is not { } deadLetterQueueArn)
-                return;
+            var attributes = response.Attributes ?? [];
+            var changes = new Dictionary<string, string>();
+            if (GetNumber(attributes, QueueAttributeName.MaximumMessageSize) < SqsMessageTransportCodec.MaxQueueBrokerMessageSize)
+                changes[QueueAttributeName.MaximumMessageSize] = SqsMessageTransportCodec.MaxQueueBrokerMessageSize.ToString(CultureInfo.InvariantCulture);
 
-            if (SqsMessageTransportRedrive.Matches(attributes.Attributes.GetValueOrDefault(QueueAttributeName.RedrivePolicy), deadLetterQueueArn, maxReceiveCount))
-                return;
-
-            await GetQueueUrlAsync(deadLetterQueueName, CancellationToken.None).AnyContext();
-            await Sqs.SetQueueAttributesAsync(new SetQueueAttributesRequest
+            if (deadLetterQueueName is not null && Options.MaxReceiveCount is { } maxReceiveCount
+                && attributes.GetValueOrDefault(QueueAttributeName.QueueArn) is { } queueArn
+                && SqsMessageTransportRedrive.GetQueueArn(queueArn, deadLetterQueueName) is { } deadLetterQueueArn
+                && !SqsMessageTransportRedrive.Matches(attributes.GetValueOrDefault(QueueAttributeName.RedrivePolicy), deadLetterQueueArn, maxReceiveCount))
             {
-                QueueUrl = queueUrl,
-                Attributes = new Dictionary<string, string> { [QueueAttributeName.RedrivePolicy] = SqsMessageTransportRedrive.Create(deadLetterQueueArn, maxReceiveCount) }
-            }).AnyContext();
+                await GetQueueUrlAsync(deadLetterQueueName, CancellationToken.None).AnyContext();
+                changes[QueueAttributeName.RedrivePolicy] = SqsMessageTransportRedrive.Create(deadLetterQueueArn, maxReceiveCount);
+            }
 
-            Logger.LogDebug("Set the redrive policy of queue {QueueName} to move messages to {DeadLetterQueueName} after {MaxReceiveCount} receives", queueName, deadLetterQueueName, maxReceiveCount);
+            if (changes.Count == 0)
+                return;
+
+            await Sqs.SetQueueAttributesAsync(new SetQueueAttributesRequest { QueueUrl = queueUrl, Attributes = changes }).AnyContext();
+            Logger.LogDebug("Set {Attributes} of queue {QueueName}", String.Join(", ", changes.Keys), queueName);
         }
         catch (AmazonServiceException ex)
         {
-            Logger.LogWarning(ex, "Could not set the redrive policy of queue {QueueName}; a message whose handler crashes the process is still dead-lettered by Foundatio", queueName);
+            Logger.LogWarning(ex, "Could not update the redrive policy or message size of queue {QueueName}; a message whose handler crashes the process is still dead-lettered by Foundatio", queueName);
         }
     }
 
-    private async Task<string> FindOrCreateQueueAsync(string queueName, string? topicArn)
+    private async Task<(string QueueUrl, bool Created)> FindOrCreateQueueAsync(string queueName, string? topicArn)
     {
         try
         {
-            return (await Sqs.GetQueueUrlAsync(new GetQueueUrlRequest { QueueName = queueName }).AnyContext()).QueueUrl;
+            return ((await Sqs.GetQueueUrlAsync(new GetQueueUrlRequest { QueueName = queueName }).AnyContext()).QueueUrl, false);
         }
         catch (QueueDoesNotExistException)
         {
@@ -779,11 +794,11 @@ public sealed class SqsMessageTransport : IMessageTransport
             }).AnyContext();
 
             Logger.LogDebug("Created queue {QueueName}", queueName);
-            return response.QueueUrl;
+            return (response.QueueUrl, true);
         }
         catch (QueueNameExistsException)
         {
-            return (await Sqs.GetQueueUrlAsync(new GetQueueUrlRequest { QueueName = queueName }).AnyContext()).QueueUrl;
+            return ((await Sqs.GetQueueUrlAsync(new GetQueueUrlRequest { QueueName = queueName }).AnyContext()).QueueUrl, false);
         }
     }
 

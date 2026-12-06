@@ -868,7 +868,7 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
         }
     }
 
-    /// <summary>Splits items into batches SQS accepts: at most 10 entries and 256 KiB in total.</summary>
+    /// <summary>Splits items into batches SQS accepts: at most 10 entries and 1 MiB in total.</summary>
     private static IEnumerable<List<T>> BatchBySize<T>(List<T> items, Func<T, int> size)
     {
         var batch = new List<T>(Math.Min(items.Count, SqsMessageTransport.MaxBatchSize));
@@ -876,7 +876,7 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
         foreach (var item in items)
         {
             int itemSize = size(item);
-            if (batch.Count > 0 && (batch.Count == SqsMessageTransport.MaxBatchSize || total + itemSize > SqsMessageTransportCodec.MaxBrokerMessageSize))
+            if (batch.Count > 0 && (batch.Count == SqsMessageTransport.MaxBatchSize || total + itemSize > SqsMessageTransportCodec.MaxQueueBrokerMessageSize))
             {
                 yield return batch;
                 batch = new List<T>(SqsMessageTransport.MaxBatchSize);

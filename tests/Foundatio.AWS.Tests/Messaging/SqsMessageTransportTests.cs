@@ -29,6 +29,7 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
 {
     protected const string NamePrefix = "ft-";
     private const int MaxSqsMessageSize = 256 * 1024;
+    private const int MaxSqsQueueMessageSize = 1024 * 1024;
 
     private static readonly IConfiguration _configuration = new ConfigurationBuilder()
         .SetBasePath(Directory.GetCurrentDirectory())
@@ -149,6 +150,36 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
         string deadLetterName = deadLetterArn[(deadLetterArn.LastIndexOf(':') + 1)..];
         Assert.NotNull((await sqs.GetQueueUrlAsync(deadLetterName, TestCancellationToken)).QueueUrl);
         Assert.Equal(Fifo, deadLetterName.EndsWith(".fifo", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task MaxMessageSize_OfAQueue_IsSqsMebibyteEvenOnAQueueCreatedWithTheOldLimit()
+    {
+        // Arrange: SQS took 256 KiB before 2025, and SNS still does.
+        string name = NewName("mebibyte");
+        using var sqs = CreateSqsClient();
+        var attributes = new Dictionary<string, string> { [QueueAttributeName.MaximumMessageSize] = "262144" };
+        if (Fifo)
+            attributes[QueueAttributeName.FifoQueue] = "true";
+        string queueUrl = (await sqs.CreateQueueAsync(new CreateQueueRequest { QueueName = NamePrefix + name + Suffix, Attributes = attributes }, TestCancellationToken)).QueueUrl;
+        long limit = Transport.GetCapabilities(MessageDestination.Queue(name)).MaxMessageSize!.Value;
+        var body = new byte[(int)(limit - MessageSize.Of("mebibyte", ReadOnlySpan<byte>.Empty, new Dictionary<string, string>()))];
+        Random.Shared.NextBytes(body);
+        await using var receiver = await CreateReceiverAsync(MessageSource.Queue(name));
+
+        // Act
+        await Transport.SendAsync(MessageDestination.Queue(name), [new OutgoingMessage { MessageId = "mebibyte", Body = body, Headers = new Dictionary<string, string>() }], TestCancellationToken);
+        var message = await ReceiveOneAsync(receiver);
+
+        // Assert
+        Assert.Equal(1024 * 1024 - 4096, limit);
+        Assert.Equal(256 * 1024 - 4096, Transport.GetCapabilities(MessageDestination.Topic(name)).MaxMessageSize);
+        Assert.Equal(256 * 1024 - 4096, Transport.Capabilities.MaxMessageSize);
+        Assert.True(message.Body.Span.SequenceEqual(body));
+        var maximum = await sqs.GetQueueAttributesAsync(queueUrl, [QueueAttributeName.MaximumMessageSize], TestCancellationToken);
+        Assert.Equal("1048576", maximum.Attributes[QueueAttributeName.MaximumMessageSize]);
+        await Assert.ThrowsAsync<MessageTooLargeException>(() => Transport.SendAsync(MessageDestination.Topic(name),
+            [new OutgoingMessage { MessageId = "too-big", Body = new byte[256 * 1024], Headers = new Dictionary<string, string>() }], TestCancellationToken));
     }
 
     [Fact]
@@ -798,9 +829,9 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
     {
         Assert.SkipWhen(Fifo, "FIFO queues cannot delay a single message, so an early one is always hidden.");
 
-        // Arrange: four 60 KB messages fill a send batch, since SQS accepts 256 KiB per batch.
+        // Arrange: four 240 KB messages fill a send batch, since SQS accepts 1 MiB per batch.
         var backlog = new FakeSqsBacklog { OtherInFlight = 100_000 };
-        backlog.AddEarly(10, DateTimeOffset.UtcNow.AddMinutes(20), bodySize: 60_000);
+        backlog.AddEarly(10, DateTimeOffset.UtcNow.AddMinutes(20), bodySize: 240_000);
         var (receivers, sqsInterceptor) = await CreateBacklogReceiversAsync(backlog, "send-again-batch");
 
         // Act
@@ -1091,15 +1122,15 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
         {
             MessageId = "many-headers",
             Headers = headers,
-            Body = new byte[(int)(Transport.Capabilities.MaxMessageSize!.Value - MessageSize.Of("many-headers", ReadOnlySpan<byte>.Empty, headers))]
+            Body = new byte[(int)(Transport.GetCapabilities(MessageDestination.Queue("envelope")).MaxMessageSize!.Value - MessageSize.Of("many-headers", ReadOnlySpan<byte>.Empty, headers))]
         };
 
         // Act
         var exception = await Assert.ThrowsAsync<MessageTooLargeException>(() => Transport.SendAsync(MessageDestination.Queue(NewName("envelope")), [message], TestCancellationToken));
 
         // Assert
-        Assert.Equal(MaxSqsMessageSize, exception.Limit);
-        Assert.True(exception.Size > MaxSqsMessageSize);
+        Assert.Equal(MaxSqsQueueMessageSize, exception.Limit);
+        Assert.True(exception.Size > MaxSqsQueueMessageSize);
     }
 
     [Fact]
