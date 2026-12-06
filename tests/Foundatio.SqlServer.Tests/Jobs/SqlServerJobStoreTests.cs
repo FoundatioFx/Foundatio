@@ -195,6 +195,45 @@ public class SqlServerJobStoreTests(ITestOutputHelper output) : JobStoreTestsBas
     }
 
     [Fact]
+    public async Task SubscribeToWork_WhenAnotherProcessCreatesAJob_CallsBackOnceItIsCommittedAndDue()
+    {
+        // Arrange: the store of another process, and a subscription whose worker found nothing to claim.
+        string name = NewName();
+        IJobStore other = new SqlServerJobStore(ConnectionString);
+        using var signal = new SemaphoreSlim(0);
+        Assert.Empty(await Store.ClaimAsync(Claim(name), 10, TestCancellationToken));
+        await using var subscription = await Store.SubscribeToWorkAsync([name], () => signal.Release(), TestCancellationToken);
+        Assert.NotNull(subscription);
+        await other.CreateAsync(NewJob(NewName()), TimeSpan.Zero, TestCancellationToken);
+        var timeout = TimeSpan.FromSeconds(5);
+
+        // Act and assert: a delayed job, or one of another name, doesn't call back; a due one does.
+        await other.CreateAsync(NewJob(name), TimeSpan.FromMinutes(5), TestCancellationToken);
+        Assert.False(await signal.WaitAsync(TimeSpan.FromMilliseconds(300), TestCancellationToken), "A call for a delayed job or another name.");
+        await other.CreateAsync(NewJob(name), TimeSpan.Zero, TestCancellationToken);
+        Assert.True(await signal.WaitAsync(timeout, TestCancellationToken), "No call when another process created a due job.");
+
+        // A job created in an open transaction calls back once it commits, without the watch waiting for the transaction.
+        Assert.Single(await Store.ClaimAsync(Claim(name), 10, TestCancellationToken));
+        Assert.Empty(await Store.ClaimAsync(Claim(name), 10, TestCancellationToken));
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(TestCancellationToken);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(TestCancellationToken);
+        using (new SqlServerTransactionScope(transaction))
+            await other.CreateAsync(NewJob(name), TimeSpan.Zero, TestCancellationToken);
+        Assert.False(await signal.WaitAsync(TimeSpan.FromMilliseconds(300), TestCancellationToken), "A call before the transaction committed.");
+        await transaction.CommitAsync(TestCancellationToken);
+        Assert.True(await signal.WaitAsync(timeout, TestCancellationToken), "No call when the transaction committed.");
+    }
+
+    [Fact]
+    public async Task SubscribeToWork_WithWatchForNewJobsOff_ReturnsNoSubscription()
+    {
+        IJobStore store = new SqlServerJobStore(ConnectionString, new SqlServerJobStoreOptions { WatchForNewJobs = false });
+        Assert.Null(await store.SubscribeToWorkAsync([NewName()], () => { }, TestCancellationToken));
+    }
+
+    [Fact]
     public async Task CompleteBatch_WhileAnotherRunningJobIsLocked_DoesNotWaitForIt()
     {
         // Arrange: a store of its own, so its statements are compiled for a table of many queued jobs and a few running

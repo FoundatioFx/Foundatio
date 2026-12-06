@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
@@ -75,6 +76,10 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
     private Task _sweep = Task.CompletedTask;
     private long _nextSweep;
     private long _nextSweepWarning;
+    private readonly bool _watchForNewJobs;
+    private readonly ConcurrentDictionary<WorkSubscription, byte> _subscriptions = new();
+    // Whether the last claim found nothing, so workers wait for work and new jobs are worth watching for.
+    private volatile bool _claimsIdle = true;
 
     /// <summary>Whether a job created now is written in <paramref name="scope"/>'s transaction: in any <see cref="SqlServerTransactionScope"/>.</summary>
     bool ITransactionalScopeParticipant.CanJoin(TransactionalScope scope) => scope is SqlServerTransactionScope;
@@ -89,6 +94,7 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
         _database = new SqlServerDatabase(connectionString, options.Schema, "job store", options.CreateSchema ? GetSchemaScript(options) : null, _logger);
         _jobs = _database.Table("jobs");
         _keys = _database.Table("job_keys");
+        _watchForNewJobs = options.WatchForNewJobs;
 
         const string Now = "DECLARE @now datetime2(7) = SYSUTCDATETIME();\n";
         string unparkNext = $"""
@@ -513,7 +519,7 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
             var lease = await _database.OpenForWriteAsync(cancellationToken).AnyContext();
             await using (lease.ConfigureAwait(false))
             {
-                return await SqlServerDatabase.RetryOnDeadlockAsync(async () =>
+                string? created = await SqlServerDatabase.RetryOnDeadlockAsync(async () =>
                 {
                     await using var command = SqlServerDatabase.Command(lease.Connection, _createSql, lease.Transaction);
                     var parameters = command.Parameters;
@@ -540,6 +546,12 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
                     object? result = await command.ExecuteScalarAsync(CancellationToken.None).AnyContext();
                     return result is string id ? id : null;
                 }, canRetry: !lease.IsCallers).AnyContext();
+
+                // A job created in a caller's transaction isn't claimable before it commits; watchers see it then.
+                if (created == job.Id && !lease.IsCallers && (availableAfter is { } after ? after <= TimeSpan.Zero : job.AvailableAt <= DateTimeOffset.UtcNow))
+                    SignalWork(job.Name);
+
+                return created;
             }
         }
         catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
@@ -704,6 +716,7 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
                         claimed.Add((ReadJob(reader), reader.GetDateTime(24), reader.GetInt64(25)));
                 }
 
+                SetClaimsIdle(claimed.Count == 0);
                 return (IReadOnlyList<JobInfo>)claimed.OrderBy(c => c.Due).ThenBy(c => c.Sequence).Select(c => c.Job).ToList();
             }, retryOnDuplicateKey: true).AnyContext();
         }
@@ -713,9 +726,75 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
         }
     }
 
-    /// <summary>SQL Server has no cheap way to tell other processes that a job was created, so workers poll.</summary>
+    /// <summary>
+    /// With <see cref="SqlServerJobStoreOptions.WatchForNewJobs"/>, watches for due jobs of <paramref name="names"/> that
+    /// any process creates, while claims find nothing: one long-running query on a connection of its own reads the end
+    /// of the jobs table every few milliseconds. This store's own creates, immediate retries and releases, cancellations
+    /// and deletes call back at once; other processes' retries and releases, delayed jobs coming due and expired leases
+    /// are left to polls. Null, so workers only poll, when the option is off.
+    /// </summary>
     Task<IAsyncDisposable?> IJobStore.SubscribeToWorkAsync(IReadOnlyCollection<string> names, Action onWorkAvailable, CancellationToken cancellationToken)
-        => Task.FromResult<IAsyncDisposable?>(null);
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        ArgumentNullException.ThrowIfNull(onWorkAvailable);
+        cancellationToken.ThrowIfCancellationRequested();
+        var watched = names.Where(n => !String.IsNullOrEmpty(n) && n.Length <= MaxNameLength).Distinct(StringComparer.Ordinal).ToList();
+        if (!_watchForNewJobs || watched.Count == 0)
+            return Task.FromResult<IAsyncDisposable?>(null);
+
+        var subscription = new WorkSubscription(this, watched.ToHashSet(StringComparer.Ordinal), onWorkAvailable);
+        subscription.Watcher = new RowWatcher(_database, _jobs, "name", "r.due_at <= SYSUTCDATETIME()", () => _claimsIdle ? watched : [], _ =>
+        {
+            // Watch again once a claim finds nothing more.
+            _claimsIdle = false;
+            onWorkAvailable();
+        }, "jobs", _logger);
+        _subscriptions.TryAdd(subscription, 0);
+        subscription.Watcher.Start();
+        return Task.FromResult<IAsyncDisposable?>(subscription);
+    }
+
+    private void SetClaimsIdle(bool idle)
+    {
+        if (_claimsIdle == idle)
+            return;
+
+        _claimsIdle = idle;
+        if (idle)
+        {
+            foreach (var subscription in _subscriptions.Keys)
+                subscription.Watcher.Changed();
+        }
+    }
+
+    /// <summary>
+    /// Tells this store's own subscribers at once that a job may have become claimable: one created due now (of
+    /// <paramref name="name"/>), retried or released at once, or cancelled or deleted, which may free its key.
+    /// </summary>
+    private void SignalWork(string? name = null)
+    {
+        if (_subscriptions.IsEmpty)
+            return;
+
+        foreach (var subscription in _subscriptions.Keys)
+        {
+            if (name is null || subscription.Names.Contains(name))
+                subscription.OnWorkAvailable();
+        }
+    }
+
+    private sealed class WorkSubscription(SqlServerJobStore store, HashSet<string> names, Action onWorkAvailable) : IAsyncDisposable
+    {
+        public HashSet<string> Names { get; } = names;
+        public Action OnWorkAvailable { get; } = onWorkAvailable;
+        public RowWatcher Watcher { get; set; } = null!;
+
+        public ValueTask DisposeAsync()
+        {
+            store._subscriptions.TryRemove(this, out _);
+            return Watcher.DisposeAsync();
+        }
+    }
 
     /// <inheritdoc />
     async Task<JobLeaseStatus> IJobStore.RenewAsync(string jobId, string claimToken, TimeSpan leaseDuration, CancellationToken cancellationToken)
@@ -788,6 +867,9 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
         try
         {
             await _completions.SendAsync(new Completion(jobId, claimToken, completion), cancellationToken).AnyContext();
+            if (completion.State == JobState.Queued && completion.RetryDelay <= TimeSpan.Zero)
+                SignalWork();
+
             return true;
         }
         catch (FencedException)
@@ -888,7 +970,11 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
 
         try
         {
-            return await ExecuteByIdAsync(_cancelSql, jobId, ToMicroseconds(retainFor), cancellationToken).AnyContext();
+            bool cancelled = await ExecuteByIdAsync(_cancelSql, jobId, ToMicroseconds(retainFor), cancellationToken).AnyContext();
+            if (cancelled)
+                SignalWork();
+
+            return cancelled;
         }
         catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
         {
@@ -906,7 +992,11 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
 
         try
         {
-            return await ExecuteByIdAsync(_deleteSql, jobId, null, cancellationToken).AnyContext();
+            bool deleted = await ExecuteByIdAsync(_deleteSql, jobId, null, cancellationToken).AnyContext();
+            if (deleted)
+                SignalWork();
+
+            return deleted;
         }
         catch (Exception ex) when (SqlServerDatabase.IsFailure(ex))
         {

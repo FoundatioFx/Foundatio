@@ -28,4 +28,12 @@ public sealed record SqlServerJobStoreOptions
     /// takes it from the service provider when unset.
     /// </summary>
     public ILoggerFactory? LoggerFactory { get; init; }
+
+    /// <summary>
+    /// True, the default, so a worker that finds no jobs starts one another process creates within about 10 ms rather
+    /// than at its next poll (<c>JobsOptions.PollInterval</c>). Each worker process then keeps one connection running a
+    /// query, up to 30 seconds at a time, that reads the end of the jobs table every few milliseconds; it reads only
+    /// rows other transactions don't hold, and stops while the worker is busy. Set it to false to rely on polling.
+    /// </summary>
+    public bool WatchForNewJobs { get; init; } = true;
 }

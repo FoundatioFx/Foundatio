@@ -141,6 +141,52 @@ public class SqlServerMessageTransportTests(ITestOutputHelper output) : MessageT
     }
 
     [Fact]
+    public async Task Receive_OfMessagesAnotherProcessSends_DoesNotWaitForAPoll()
+    {
+        // Arrange: receivers that would not poll again for a minute, and a transport of another process.
+        var options = CreateOptions() with { MinPollInterval = TimeSpan.FromMinutes(1), MaxPollInterval = TimeSpan.FromMinutes(1) };
+        await using var receiving = new SqlServerMessageTransport(ConnectionString, options);
+        await using var sending = new SqlServerMessageTransport(ConnectionString, CreateOptions());
+        var queue = MessageSource.Queue("watch-" + Guid.NewGuid().ToString("N")[..8]);
+        var topic = "watch-topic-" + Guid.NewGuid().ToString("N")[..8];
+        var subscription = MessageSource.Subscription(topic, "service");
+        await using var queueReceiver = await ((IMessageTransport)receiving).CreateReceiverAsync(queue, new ReceiverOptions(), TestCancellationToken);
+        await using var subscriptionReceiver = await ((IMessageTransport)receiving).CreateReceiverAsync(subscription, new ReceiverOptions(), TestCancellationToken);
+        var queued = queueReceiver.ReceiveAsync(10, TimeSpan.FromSeconds(30), TestCancellationToken);
+        var published = subscriptionReceiver.ReceiveAsync(10, TimeSpan.FromSeconds(30), TestCancellationToken);
+        await Task.Delay(300, TestCancellationToken);
+        Assert.False(queued.IsCompleted);
+
+        // Act
+        await ((IMessageTransport)sending).SendAsync(MessageDestination.Queue(queue.Name), [Outgoing("sent")], TestCancellationToken);
+        await ((IMessageTransport)sending).SendAsync(MessageDestination.Topic(topic), [Outgoing("published")], TestCancellationToken);
+
+        // Assert
+        var timeout = TimeSpan.FromSeconds(5);
+        Assert.Equal(["sent"], (await queued.WaitAsync(timeout, TestCancellationToken)).Select(m => m.MessageId));
+        Assert.Equal(["published"], (await published.WaitAsync(timeout, TestCancellationToken)).Select(m => m.MessageId));
+    }
+
+    [Fact]
+    public async Task Receive_WithWatchForNewMessagesOff_WaitsForItsPoll()
+    {
+        var options = CreateOptions() with { WatchForNewMessages = false, MinPollInterval = TimeSpan.FromMinutes(1), MaxPollInterval = TimeSpan.FromMinutes(1) };
+        await using var receiving = new SqlServerMessageTransport(ConnectionString, options);
+        await using var sending = new SqlServerMessageTransport(ConnectionString, CreateOptions());
+        var queue = MessageSource.Queue("nowatch-" + Guid.NewGuid().ToString("N")[..8]);
+        await using var receiver = await ((IMessageTransport)receiving).CreateReceiverAsync(queue, new ReceiverOptions(), TestCancellationToken);
+        var received = receiver.ReceiveAsync(10, TimeSpan.FromSeconds(2), TestCancellationToken);
+        await Task.Delay(300, TestCancellationToken);
+
+        await ((IMessageTransport)sending).SendAsync(MessageDestination.Queue(queue.Name), [Outgoing("sent")], TestCancellationToken);
+
+        // Found by the poll the receive makes once its wait is over.
+        await Task.Delay(600, TestCancellationToken);
+        Assert.False(received.IsCompleted);
+        Assert.Equal(["sent"], (await received.WaitAsync(TimeSpan.FromSeconds(5), TestCancellationToken)).Select(m => m.MessageId));
+    }
+
+    [Fact]
     public async Task InstanceSubscriptionReceivers_WhenDisposed_LeaveNoWakeUpEntriesBehind()
     {
         await using var transport = new SqlServerMessageTransport(ConnectionString, CreateOptions());

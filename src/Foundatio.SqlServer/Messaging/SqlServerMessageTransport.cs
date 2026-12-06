@@ -31,7 +31,8 @@ namespace Foundatio.Messaging.Transport;
 /// <para>
 /// Receivers poll, backing off from <see cref="SqlServerMessageTransportOptions.MinPollInterval"/> to
 /// <see cref="SqlServerMessageTransportOptions.MaxPollInterval"/>; sends through this transport wake its own receivers
-/// at once. Queue, topic and subscription names are at most 200 characters, and compare case-sensitively.
+/// at once, and with <see cref="SqlServerMessageTransportOptions.WatchForNewMessages"/> one query per transport notices
+/// messages other processes send within milliseconds. Queue, topic and subscription names are at most 200 characters, and compare case-sensitively.
 /// </para>
 /// </remarks>
 public sealed class SqlServerMessageTransport : IMessageTransport, ITransactionalScopeParticipant
@@ -53,6 +54,9 @@ public sealed class SqlServerMessageTransport : IMessageTransport, ITransactiona
     private readonly string _deleteSql;
     private readonly string _pruneSql;
     private readonly object _pruneLock = new();
+    private readonly ConcurrentDictionary<string, int> _waiting = new(StringComparer.Ordinal);
+    private readonly object _watcherLock = new();
+    private RowWatcher? _watcher;
     private Task? _pruning;
     private int _disposed;
 
@@ -360,6 +364,7 @@ public sealed class SqlServerMessageTransport : IMessageTransport, ITransactiona
 
         var receiver = new SqlServerMessageReceiver(this, source, receiveFrom.Kind == MessageSourceKind.InstanceSubscription ? InstanceKey(receiveFrom.Topic!, receiveFrom.Name) : SourceKey(source), options.LeaseDuration);
         _receivers.TryAdd(receiver, 0);
+        StartWatching();
         return receiver;
     }
 
@@ -452,6 +457,12 @@ public sealed class SqlServerMessageTransport : IMessageTransport, ITransactiona
             return;
 
         await _disposing.CancelAsync().AnyContext();
+        RowWatcher? watcher;
+        lock (_watcherLock)
+            watcher = _watcher;
+        if (watcher is not null)
+            await watcher.DisposeAsync().AnyContext();
+
         foreach (var receiver in _receivers.Keys)
             await receiver.DisposeAsync().AnyContext();
 
@@ -475,6 +486,62 @@ public sealed class SqlServerMessageTransport : IMessageTransport, ITransactiona
     }
 
     internal int PulseCount => _pulses.Count;
+
+    /// <summary>
+    /// With <see cref="SqlServerMessageTransportOptions.WatchForNewMessages"/>, starts the one query that notices messages
+    /// other processes send to the sources this process's receivers wait on, once per transport.
+    /// </summary>
+    private void StartWatching()
+    {
+        if (!Options.WatchForNewMessages || _watcher is not null)
+            return;
+
+        lock (_watcherLock)
+        {
+            if (_watcher is not null || IsDisposed)
+                return;
+
+            _watcher = new RowWatcher(Database, Messages, "source", "r.due_at <= SYSUTCDATETIME() AND r.lease_token IS NULL", () => GetWaitingSources(), hits =>
+            {
+                foreach (string sourceKey in hits)
+                    Wake(sourceKey);
+            }, "messages", Logger);
+            _watcher.Start();
+        }
+    }
+
+    private IReadOnlyCollection<string> GetWaitingSources()
+    {
+        if (_waiting.IsEmpty)
+            return [];
+
+        var sources = new List<string>(_waiting.Count);
+        foreach (var (sourceKey, waiting) in _waiting)
+        {
+            if (waiting > 0)
+                sources.Add(sourceKey);
+        }
+
+        return sources;
+    }
+
+    /// <summary>A receive of <paramref name="sourceKey"/> found nothing and waits to be woken; end it with <see cref="EndWait"/>.</summary>
+    internal void BeginWait(string sourceKey)
+    {
+        if (_watcher is not { } watcher)
+            return;
+
+        if (_waiting.AddOrUpdate(sourceKey, 1, static (_, count) => count + 1) == 1)
+            watcher.Changed();
+    }
+
+    internal void EndWait(string sourceKey)
+    {
+        if (_watcher is null)
+            return;
+
+        _waiting.AddOrUpdate(sourceKey, 0, static (_, count) => Math.Max(count - 1, 0));
+    }
 
     internal Pulse GetPulse(string sourceKey) => _pulses.GetOrAdd(sourceKey, _ => new Pulse());
 

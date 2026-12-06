@@ -48,10 +48,19 @@ public sealed record SqlServerMessageTransportOptions
     public TimeSpan MinPollInterval { get; init; } = TimeSpan.FromMilliseconds(20);
 
     /// <summary>
-    /// The longest wait between polls of an empty source, and so about the longest a message sent from another process
-    /// waits before it is received. Each idle receiver runs one indexed query per interval. Defaults to a second.
+    /// The longest wait between polls of an empty source, and so about the longest a message another process sends
+    /// waits before it is received when <see cref="WatchForNewMessages"/> is off or misses it. Each idle receiver runs one indexed query per interval. Defaults to a second.
     /// </summary>
     public TimeSpan MaxPollInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// True, the default, so a waiting receiver gets a message another process sends within about 10 ms rather than at
+    /// its next poll. Each process then keeps one connection per transport running a query, up to 30 seconds at a time,
+    /// that reads the end of the messages table every few milliseconds, only while a receiver waits; it reads only rows
+    /// other transactions don't hold. Delayed messages coming due and retries are still found by polls. Set it to false
+    /// to rely on polling.
+    /// </summary>
+    public bool WatchForNewMessages { get; init; } = true;
 
     /// <summary>Turns <see cref="OutgoingMessage.DeliverAt"/> into a delay; delays are then timed by the database's clock.</summary>
     public TimeProvider? TimeProvider { get; init; }

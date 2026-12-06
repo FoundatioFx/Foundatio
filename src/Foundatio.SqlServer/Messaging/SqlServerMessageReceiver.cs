@@ -160,6 +160,7 @@ internal sealed class SqlServerMessageReceiver : IMessageReceiver
 
             var interval = TimeSpan.FromTicks(Interlocked.Read(ref _pollTicks));
             Interlocked.Exchange(ref _pollTicks, Math.Min(interval.Ticks * 2, _transport.Options.MaxPollInterval.Ticks));
+            _transport.BeginWait(SourceKey);
             try
             {
                 await wake.WaitAsync(interval < remaining ? interval : remaining, receiveCancellation.Token).AnyContext();
@@ -171,6 +172,10 @@ internal sealed class SqlServerMessageReceiver : IMessageReceiver
             catch (OperationCanceledException) when (_disposing.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
                 return [];
+            }
+            finally
+            {
+                _transport.EndWait(SourceKey);
             }
         }
     }

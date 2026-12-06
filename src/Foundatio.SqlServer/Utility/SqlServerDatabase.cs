@@ -28,6 +28,7 @@ internal sealed class SqlServerDatabase
     private const long MinSchemaRetryMilliseconds = 1000;
     private const long MaxSchemaRetryMilliseconds = 30_000;
     private readonly string _connectionString;
+    private string? _unpooledConnectionString;
     private readonly string _component;
     private readonly string? _schemaScript;
     private readonly ILogger _logger;
@@ -75,6 +76,27 @@ internal sealed class SqlServerDatabase
     {
         await EnsureSchemaAsync(cancellationToken).AnyContext();
         var connection = new SqlConnection(_connectionString);
+        try
+        {
+            await connection.OpenAsync(cancellationToken).AnyContext();
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync().AnyContext();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Opens a connection outside the pool, creating the tables first when this is the first call, for a caller that
+    /// keeps it open and cancels statements on it: a cancelled statement then can't leave a pooled connection that
+    /// another caller gets in a bad state.
+    /// </summary>
+    public async Task<SqlConnection> OpenUnpooledAsync(CancellationToken cancellationToken)
+    {
+        await EnsureSchemaAsync(cancellationToken).AnyContext();
+        var connection = new SqlConnection(_unpooledConnectionString ??= new SqlConnectionStringBuilder(_connectionString) { Pooling = false }.ConnectionString);
         try
         {
             await connection.OpenAsync(cancellationToken).AnyContext();
