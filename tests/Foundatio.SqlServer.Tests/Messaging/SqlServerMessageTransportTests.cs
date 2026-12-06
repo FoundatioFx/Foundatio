@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Foundatio.Messaging;
 using Foundatio.Messaging.Transport;
 using Foundatio.Tests.Messaging;
+using Foundatio.Tests.Utility;
 using Microsoft.Data.SqlClient;
 using Xunit;
 
@@ -175,6 +176,35 @@ public class SqlServerMessageTransportTests(ITestOutputHelper output) : MessageT
         Assert.Equal(["after-lapse"], await ReceiveIdsAsync(live, "after-lapse"));
         Assert.Equal(1, await CountSubscriptionsAsync(topic));
         await Assert.ThrowsAsync<MessageReceiverFaultedException>(() => lapsed.ReceiveAsync(10, TimeSpan.FromSeconds(1), TestCancellationToken));
+    }
+
+    /// <summary>
+    /// Idle receivers poll, and instance subscriptions heartbeat, on timers; every statement they run is recognisable,
+    /// so a tracing filter can drop the spans they would otherwise produce several times a second.
+    /// </summary>
+    [Fact]
+    public async Task IdleReceivers_TagEveryStatementTheyRunOnATimer()
+    {
+        // Arrange
+        string schema = "idle_" + Guid.NewGuid().ToString("N")[..8];
+        string topic = "idle-" + Guid.NewGuid().ToString("N")[..8];
+        await using var transport = new SqlServerMessageTransport(ConnectionString, CreateOptions() with { Schema = schema, InstanceSubscriptionTimeout = TimeSpan.FromSeconds(1.2) });
+        IMessageTransport receiving = transport;
+        await using var queue = await receiving.CreateReceiverAsync(MessageSource.Queue(topic), new ReceiverOptions(), TestCancellationToken);
+        await using var instance = await receiving.CreateReceiverAsync(MessageSource.InstanceSubscription(topic, "instance"), new ReceiverOptions(), TestCancellationToken);
+        using var recorder = new SqlClientCommandRecorder(command => command.CommandText.Contains($"[{schema}]", StringComparison.Ordinal));
+        recorder.Start();
+
+        // Act
+        await Task.WhenAll(
+            queue.ReceiveAsync(10, TimeSpan.FromMilliseconds(1500), TestCancellationToken),
+            instance.ReceiveAsync(10, TimeSpan.FromMilliseconds(1500), TestCancellationToken));
+
+        // Assert
+        var commands = recorder.Commands;
+        Assert.True(commands.Count >= 4, recorder.ToString());
+        Assert.Contains(commands, c => c.Text.Contains("SET expires_at", StringComparison.Ordinal));
+        Assert.All(commands, c => Assert.True(c.IsBackground, c.Text));
     }
 
     [Fact]

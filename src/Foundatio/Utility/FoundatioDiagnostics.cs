@@ -1,4 +1,5 @@
 using System;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Reflection;
@@ -11,6 +12,31 @@ public static class FoundatioDiagnostics
     internal static readonly string AssemblyVersion = typeof(FoundatioDiagnostics).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? AssemblyName.Version?.ToString() ?? "0.0.0";
     public static readonly ActivitySource ActivitySource = new(AssemblyName.Name ?? "Foundatio", AssemblyVersion);
     public static readonly Meter Meter = new("Foundatio", AssemblyVersion);
+
+    /// <summary>
+    /// Starts the text of every SQL statement Foundatio runs on a timer rather than for your code: the polls of the
+    /// outbox dispatcher, the SQL Server job store and the SQL Server transport, and their sweeps and heartbeats. Each
+    /// process runs them about once a second even when idle, so a database tracing integration records a span for each;
+    /// filter them with <see cref="IsBackgroundCommand"/>. They also show up under this comment in Query Store.
+    /// </summary>
+    public const string BackgroundCommandTag = "/* foundatio:background */";
+
+    /// <summary>
+    /// Whether <paramref name="command"/>, a <see cref="DbCommand"/> or its text, is one Foundatio runs on a timer (see
+    /// <see cref="BackgroundCommandTag"/>), for the command filter of a database tracing integration:
+    /// <c>AddSqlClientInstrumentation(o => o.Filter = command => !FoundatioDiagnostics.IsBackgroundCommand(command))</c>.
+    /// </summary>
+    public static bool IsBackgroundCommand(object? command)
+    {
+        string? text = command switch
+        {
+            DbCommand dbCommand => dbCommand.CommandText,
+            string commandText => commandText,
+            _ => null
+        };
+
+        return text is not null && text.StartsWith(BackgroundCommandTag, StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// Sets the activity status to Error and records the exception details.

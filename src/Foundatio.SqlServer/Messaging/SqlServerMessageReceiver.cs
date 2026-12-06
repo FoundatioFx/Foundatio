@@ -52,7 +52,7 @@ internal sealed class SqlServerMessageReceiver : IMessageReceiver
 
         string messages = transport.Messages;
         string leaseExpires = Jobs.Store.SqlServerJobStore.AddMicroseconds("@now", "@lease_us");
-        _receiveSql = $"""
+        _receiveSql = SqlServerDatabase.Background + $"""
             SET NOCOUNT ON;
             DECLARE @now datetime2(7) = SYSUTCDATETIME();
             WITH next AS (
@@ -399,7 +399,7 @@ internal sealed class SqlServerMessageReceiver : IMessageReceiver
     {
         var token = _disposing.Token;
         var timeout = _transport.Options.InstanceSubscriptionTimeout;
-        string sql = $"UPDATE {_transport.Subscriptions} SET expires_at = {Jobs.Store.SqlServerJobStore.AddMicroseconds("SYSUTCDATETIME()", "@timeout_us")} WHERE source = @source AND expires_at > SYSUTCDATETIME(); SELECT @@ROWCOUNT;";
+        string sql = SqlServerDatabase.Background + $"UPDATE {_transport.Subscriptions} SET expires_at = {Jobs.Store.SqlServerJobStore.AddMicroseconds("SYSUTCDATETIME()", "@timeout_us")} WHERE source = @source AND expires_at > SYSUTCDATETIME(); SELECT @@ROWCOUNT;";
         while (!token.IsCancellationRequested)
         {
             try

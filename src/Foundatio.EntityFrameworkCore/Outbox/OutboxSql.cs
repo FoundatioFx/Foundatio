@@ -26,6 +26,9 @@ internal sealed class OutboxSql
     public const string PostgreSqlProvider = "Npgsql.EntityFrameworkCore.PostgreSQL";
     public const string SqliteProvider = "Microsoft.EntityFrameworkCore.Sqlite";
 
+    /// <summary>Starts the claim, which every dispatcher runs on a timer, so tracing filters can tell it apart.</summary>
+    private const string Background = FoundatioDiagnostics.BackgroundCommandTag + "\n";
+
     /// <summary>The columns every claim returns, in this order.</summary>
     public static readonly string[] ClaimedProperties =
     [
@@ -46,7 +49,7 @@ internal sealed class OutboxSql
         string due = $"{parkedAt} IS NULL AND ({availableAt} IS NULL OR {availableAt} <= {Now})";
         string claimed = String.Join(", ", ClaimedProperties.Select(column));
 
-        Claim = dialect switch
+        Claim = Background + dialect switch
         {
             // Ordering by ParkedAt, which is null for every due row, too lets the claim read the (ParkedAt, CreatedAt) index
             // in order and stop after @max rows; PostgreSQL sorts every due row without it.

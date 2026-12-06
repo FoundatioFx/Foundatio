@@ -16,6 +16,22 @@ public class SqlServerOutboxTests(ITestOutputHelper output) : EntityFrameworkOut
 
     protected override void ConfigureDbContext(DbContextOptionsBuilder options)
         => options.UseSqlServer(TestDatabases.SqlServer(DatabaseName));
+
+    /// <summary>An idle dispatcher's polls are recognisable, so a tracing filter can drop the span each would otherwise produce.</summary>
+    [Fact]
+    public async Task IdleDispatcher_TagsEveryPoll()
+    {
+        string database = new SqlConnectionStringBuilder(TestDatabases.SqlServer(DatabaseName)).InitialCatalog;
+        using var recorder = new SqlClientCommandRecorder(command => command.Connection?.Database == database && command.CommandText.Contains("FoundatioOutbox", StringComparison.Ordinal));
+        await using var host = await StartHostAsync();
+        recorder.Start();
+
+        await Task.Delay(PollInterval * 5, TestCancellationToken);
+
+        var commands = recorder.Commands;
+        Assert.True(commands.Count >= 3, recorder.ToString());
+        Assert.All(commands, c => Assert.True(c.IsBackground, c.Text));
+    }
 }
 
 /// <summary>

@@ -202,6 +202,24 @@ With nothing listening, no span is started and no attribute is formatted.
 
 Handlers' and jobs' progress reports add `progress` events to their span.
 
+### Database polls in traces
+
+The outbox dispatcher, the SQL Server job store and the SQL Server transport poll the database on a timer, about once a second per process even when idle, and sweep and heartbeat on timers too. With database tracing, such as OpenTelemetry's SqlClient or Npgsql instrumentation, each of those statements is a span of its own. Every one starts with `/* foundatio:background */` (`FoundatioDiagnostics.BackgroundCommandTag`), so the instrumentation's filter can drop them:
+
+```csharp
+builder.Services.AddOpenTelemetry().WithTracing(t => t
+    .AddSource(FoundatioDiagnostics.ActivitySource.Name)
+    .AddSqlClientInstrumentation(o => o.Filter = command => !FoundatioDiagnostics.IsBackgroundCommand(command)));
+
+// The EF outbox on PostgreSQL: Npgsql traces through the context's data source
+builder.Services.AddDbContext<AppDbContext>(o => o.UseNpgsql(connectionString, npgsql => npgsql
+    .ConfigureDataSource(d => d.ConfigureTracing(t => t.ConfigureCommandFilter(command => !FoundatioDiagnostics.IsBackgroundCommand(command))))));
+```
+
+- Only statements that run on a timer are tagged: claims and receives (also when they find work, which then runs in its own `process` or `job` span), retention sweeps, pruning and instance-subscription heartbeats. Sends, job creates, completions, lease renewals and backlog counts are not.
+- EF Core's own instrumentation doesn't see them: the outbox runs its statements on the context's connection, not through EF Core queries.
+- They are left out of traces, not hidden from the database: Query Store and `sys.dm_exec_query_stats` show them with the comment.
+
 ### Metrics
 
 | Instrument | Type | Unit | Attributes |

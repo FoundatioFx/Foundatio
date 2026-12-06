@@ -21,6 +21,9 @@ internal sealed class SqlServerDatabase
     /// <summary>The collation of every identifier column: names and ids compare by code point, case-sensitively, as in Foundatio.</summary>
     public const string Ordinal = "COLLATE Latin1_General_100_BIN2";
 
+    /// <summary>Starts a statement that runs on a timer, such as a poll, so tracing filters and Query Store can tell it apart.</summary>
+    public const string Background = FoundatioDiagnostics.BackgroundCommandTag + "\n";
+
     private const int MaxDeadlockRetries = 5;
     private const long MinSchemaRetryMilliseconds = 1000;
     private const long MaxSchemaRetryMilliseconds = 30_000;

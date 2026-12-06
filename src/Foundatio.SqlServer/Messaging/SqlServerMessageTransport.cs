@@ -128,7 +128,7 @@ public sealed class SqlServerMessageTransport : IMessageTransport, ITransactiona
             END
             """;
 
-        _pruneSql = $"""
+        _pruneSql = SqlServerDatabase.Background + $"""
             SET NOCOUNT ON;
             DECLARE @now datetime2(7) = SYSUTCDATETIME(), @source nvarchar(450);
             WITH expired AS (

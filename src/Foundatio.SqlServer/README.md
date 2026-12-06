@@ -42,6 +42,7 @@ builder.Services.AddFoundatioMessaging(m => m
 - A receive leases the messages due longest with `UPDLOCK, READPAST` and a new lease token; a stale settlement, whose token no longer matches, throws `MessageLeaseLostException` and leaves the newer delivery alone. Completions are batched.
 - Delays and retry delays are unlimited and timed by the database. `DeduplicationId` is remembered per destination for `DeduplicationWindow` (5 minutes) in `message_deduplication`, in the send's transaction. Groups are not ordered.
 - Receivers poll, backing off from `MinPollInterval` (20 ms) to `MaxPollInterval` (1 s) while a source is empty; sends through the same transport wake its receivers at once. Instance subscriptions heartbeat every third of `InstanceSubscriptionTimeout` (30 s), and lapsed ones are removed with their messages.
+- The polls, heartbeats and sweeps of the transport and the job store start with `/* foundatio:background */`, so a tracing filter can drop their spans: `AddSqlClientInstrumentation(o => o.Filter = c => !FoundatioDiagnostics.IsBackgroundCommand(c))`.
 - `GetStatsAsync` counts queued (including deliveries whose lease ran out), delayed, in-flight and dead-lettered messages, and `OldestQueuedAt` is when the longest-waiting queued message became ready. Rows locked by other transactions are skipped, so a count never waits.
 - Messages are at most `MaxMessageSize` (16 MiB, up to 1 GiB) with their headers; names are at most 200 characters.
 

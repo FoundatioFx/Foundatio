@@ -3,6 +3,9 @@
     <NoWarn>$(NoWarn);FOUNDATIO0001</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\Shared\SqlClientCommandRecorder.cs" Link="SqlClientCommandRecorder.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Foundatio.EntityFrameworkCore\Foundatio.EntityFrameworkCore.csproj" />
     <ProjectReference Include="..\..\src\Foundatio.TestHarness\Foundatio.TestHarness.csproj" />
   </ItemGroup>

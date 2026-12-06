@@ -145,7 +145,7 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
                 started_at = ISNULL(j.started_at, @now), updated_at = @now, deduplication_active = 0
             """;
         string claimOutput = String.Join(", ", Columns.Split(", ").Select(c => "inserted." + c));
-        _claimSql = $"""
+        _claimSql = SqlServerDatabase.Background + $"""
             SET NOCOUNT ON; SET XACT_ABORT ON; SET DEADLOCK_PRIORITY LOW;
             {Now}DECLARE @lease_expires datetime2(7) = {AddMicroseconds("@now", "@lease_us")};
 
@@ -422,7 +422,7 @@ public sealed class SqlServerJobStore : IJobStore, ITransactionalScopeParticipan
             SELECT CASE WHEN EXISTS (SELECT 1 FROM @r WHERE expires_at IS NULL OR expires_at > @now) THEN 1 ELSE 0 END;
             """;
 
-        _sweepSql = $"""
+        _sweepSql = SqlServerDatabase.Background + $"""
             SET DEADLOCK_PRIORITY LOW;
             WITH expired AS (
                 SELECT TOP ({SweepBatchSize}) id FROM {_jobs} WITH (ROWLOCK, READPAST, INDEX([IX_jobs_expires]))
