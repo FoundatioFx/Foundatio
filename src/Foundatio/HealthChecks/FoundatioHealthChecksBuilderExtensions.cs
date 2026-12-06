@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Foundatio.HealthChecks;
 using Foundatio.Jobs;
 using Foundatio.Messaging;
@@ -127,7 +128,8 @@ public static class FoundatioHealthChecksBuilderExtensions
     /// <summary>
     /// Reports whether the CRON schedule of <typeparamref name="TJob"/> has succeeded recently, as
     /// <see cref="AddFoundatioCronJob(IHealthChecksBuilder, string, TimeSpan, string?, HealthStatus?, IEnumerable{string}?)"/>
-    /// does for the schedule named <see cref="JobNames.Of{TJob}"/>: the one <c>AddCronJob&lt;TJob&gt;</c> registers without
+    /// does for the schedule named <see cref="JobNames.Of{TJob}"/>, or as <see cref="FoundatioJobsBuilder.UseJobConventions"/>
+    /// names it when <c>AddFoundatioJobs</c> was called first: the one <c>AddCronJob&lt;TJob&gt;</c> registers without
     /// a <see cref="CronJobOptions.Name"/>. A legacy job's schedule can be given as <c>TJob</c> or <c>LegacyJob&lt;TJob&gt;</c>,
     /// and a schedule of job arguments (<c>AddCronJob(cronExpression, arguments)</c>) as their type or the
     /// <see cref="IJobHandler{TArgs}"/> class that handles them.
@@ -147,7 +149,8 @@ public static class FoundatioHealthChecksBuilderExtensions
         HealthStatus? failureStatus = null, IEnumerable<string>? tags = null) where TJob : class
     {
         ArgumentNullException.ThrowIfNull(builder);
-        return builder.AddFoundatioCronJob(JobNames.Of<TJob>(), succeededWithin, name, failureStatus, tags);
+        var conventions = (builder.Services.FirstOrDefault(d => d.ServiceType == typeof(JobsRegistrations))?.ImplementationInstance as JobsRegistrations)?.Conventions;
+        return builder.AddFoundatioCronJob(JobNames.Of(typeof(TJob), conventions), succeededWithin, name, failureStatus, tags);
     }
 
     private static void AddRequirement(IHealthChecksBuilder builder, HealthCheckRequirement requirement)

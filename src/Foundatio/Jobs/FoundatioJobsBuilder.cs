@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Extensions;
@@ -71,6 +72,36 @@ public sealed class FoundatioJobsBuilder
     {
         ArgumentNullException.ThrowIfNull(configure);
         Services.Configure(configure);
+        return this;
+    }
+
+    /// <summary>
+    /// Names every job that doesn't name itself with <see cref="JobAttribute.Name"/>, for example after its module,
+    /// so moving a class doesn't rename its job: a job class, an arguments type, and the legacy job a
+    /// <see cref="LegacyJob{TJob}"/> runs. Set the same conventions in every service that shares the jobs, before
+    /// registering any job or schedule. Each call changes the same <see cref="JobConventions"/>.
+    /// </summary>
+    /// <remarks>
+    /// The names apply wherever this app names a job: registrations, enqueues, CRON schedules (whose default name is the
+    /// job's), <see cref="AddBacklogMetrics"/> and the CRON health check of a job type (added after
+    /// <c>AddFoundatioJobs</c>). <see cref="JobNames.Of{TJob}"/>, which knows no app's conventions, still gives the default name.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">A job or schedule is already registered, with the name it had before.</exception>
+    /// <example>
+    /// <code>
+    /// j.UseJobConventions(c => c.Name = type => $"{type.Namespace!.Split('.')[1].ToLowerInvariant()}.{type.Name}");
+    /// </code>
+    /// </example>
+    public FoundatioJobsBuilder UseJobConventions(Action<JobConventions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        if (_registrations.Jobs.Count > 0 || _registrations.Schedules.Count > 0)
+        {
+            throw new InvalidOperationException("Call UseJobConventions before registering any job or CRON schedule: "
+                + $"{String.Join(", ", _registrations.Jobs.Keys.Concat(_registrations.Schedules.Keys).Distinct().Take(5))} already have their names.");
+        }
+
+        configure(_registrations.Conventions ??= new JobConventions());
         return this;
     }
 
@@ -231,7 +262,7 @@ public sealed class FoundatioJobsBuilder
         bool hasOptions = options is not null;
         options ??= new JobTypeOptions();
         options.Validate();
-        return AddRegistrations(jobType, JobRegistration.For(jobType, options, hasOptions));
+        return AddRegistrations(jobType, JobRegistration.For(jobType, options, hasOptions, conventions: _registrations.Conventions));
     }
 
     /// <summary>
@@ -253,7 +284,7 @@ public sealed class FoundatioJobsBuilder
     {
         ValidateJobType(jobType);
         ArgumentNullException.ThrowIfNull(options);
-        return AddRegistrations(jobType, JobRegistration.For(jobType, new JobTypeOptions(), hasOptions: true, options));
+        return AddRegistrations(jobType, JobRegistration.For(jobType, new JobTypeOptions(), hasOptions: true, options, _registrations.Conventions));
     }
 
     private static void ValidateJobType(Type jobType)
@@ -332,7 +363,7 @@ public sealed class FoundatioJobsBuilder
 
         options ??= new CronJobOptions();
         AddJob(jobType, options.JobTypeOptions);
-        return AddSchedule(JobNaming.GetName(jobType), cronExpression, null, options);
+        return AddSchedule(JobNaming.GetName(jobType, _registrations.Conventions), cronExpression, null, options);
     }
 
     /// <summary>
@@ -359,7 +390,7 @@ public sealed class FoundatioJobsBuilder
             JobClient.ValidateKey(keys, keys.DeduplicationKey, nameof(IHaveJobKeys.DeduplicationKey));
         }
 
-        return AddSchedule(JobNaming.GetName(arguments.GetType()), cronExpression, arguments, options ?? new CronJobOptions());
+        return AddSchedule(JobNaming.GetName(arguments.GetType(), _registrations.Conventions), cronExpression, arguments, options ?? new CronJobOptions());
     }
 
     private FoundatioJobsBuilder AddSchedule(string jobName, string cronExpression, object? arguments, CronJobOptions options)

@@ -391,6 +391,38 @@ public class CronJobHealthCheckTests : TestWithLoggingBase
         Assert.Contains(legacyName, unscheduled.Description);
     }
 
+    /// <summary>The check of a job type's schedule finds the schedule job conventions named.</summary>
+    [Fact]
+    public async Task AddFoundatioCronJob_WithJobConventions_ChecksTheScheduleTheyNamed()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(Log);
+        services.AddSingleton(typeof(ILogger<>), typeof(Logger<>));
+        services.AddFoundatioJobs(j => j
+            .UseStore(_store)
+            .UseJobConventions(c => c.Name = type => type == typeof(UnscheduledJob) ? "conventions.unscheduled" : null)
+            .Configure(o => { o.TimeProvider = _time; o.ShutdownTimeout = TimeSpan.Zero; })
+            .AddCronJob<UnscheduledJob>("*/5 * * * * *"));
+        services.AddHealthChecks().AddFoundatioCronJob<UnscheduledJob>(TimeSpan.FromSeconds(15));
+        var provider = services.BuildServiceProvider();
+        _providers.Add(provider);
+        foreach (var service in provider.GetServices<IHostedService>())
+        {
+            await service.StartAsync(TestCancellationToken);
+            _hostedServices.Add(service);
+        }
+
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (await _store.CountAsync(JobState.Succeeded, "conventions.unscheduled", TestCancellationToken) < 1)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The job did not succeed in time.");
+            await Task.Delay(10, TestCancellationToken);
+        }
+
+        var report = await provider.GetRequiredService<HealthCheckService>().CheckHealthAsync(TestCancellationToken);
+        Assert.Equal(HealthStatus.Healthy, report.Entries["foundatio-cron-conventions.unscheduled"].Status);
+    }
+
     /// <summary>
     /// API13-3: a job with arguments is named after its arguments type, so the handler class passed to <c>AddJob</c>
     /// names the job, and the schedule, of the arguments it handles.

@@ -9,6 +9,9 @@ internal sealed class JobsRegistrations
     public Dictionary<string, JobRegistration> Jobs { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, CronSchedule> Schedules { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>How jobs without a <see cref="JobAttribute.Name"/> are named, from <see cref="FoundatioJobsBuilder.UseJobConventions"/>.</summary>
+    public JobConventions? Conventions { get; set; }
+
     /// <summary>Resolve each <see cref="IJobMiddleware"/> from a run's scope, outermost first.</summary>
     public List<Func<IServiceProvider, IJobMiddleware>> Middleware { get; } = [];
 

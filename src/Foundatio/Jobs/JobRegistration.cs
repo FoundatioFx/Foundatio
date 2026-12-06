@@ -77,7 +77,8 @@ internal sealed class JobRegistration
     private static readonly Func<IJobMiddleware, object?, IJobContext, Func<Task>, CancellationToken, Task> InvokeMiddleware =
         static (middleware, arguments, context, next, cancellationToken) => middleware.InvokeAsync(arguments, context, next, cancellationToken);
 
-    public static IReadOnlyList<JobRegistration> For(Type jobType, JobTypeOptions options, bool hasOptions = false, Func<IServiceProvider, JobTypeOptions>? optionsFactory = null)
+    public static IReadOnlyList<JobRegistration> For(Type jobType, JobTypeOptions options, bool hasOptions = false, Func<IServiceProvider, JobTypeOptions>? optionsFactory = null,
+        JobConventions? conventions = null)
     {
         if (jobType.IsAbstract || jobType.IsInterface)
             throw new ArgumentException($"{jobType.FullName} must be a concrete class.", nameof(jobType));
@@ -87,7 +88,7 @@ internal sealed class JobRegistration
         var registrations = GetArgumentsTypes(jobType)
             .Select(argumentsType => new JobRegistration
             {
-                Name = JobNaming.GetName(argumentsType),
+                Name = JobNaming.GetName(argumentsType, conventions),
                 JobType = jobType,
                 ArgumentsType = argumentsType,
                 Options = options,
@@ -117,7 +118,7 @@ internal sealed class JobRegistration
             ThrowIfJobAttributeSetsHostedProperties(jobType);
             registrations.Add(new JobRegistration
             {
-                Name = JobNaming.GetName(jobType),
+                Name = JobNaming.GetName(jobType, conventions),
                 JobType = jobType,
                 Options = options,
                 ConfiguredOptions = options,

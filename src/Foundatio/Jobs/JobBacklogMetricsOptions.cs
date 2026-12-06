@@ -28,11 +28,21 @@ public sealed class JobBacklogMetricsOptions
     /// <summary>Job names counted besides those registered in this process.</summary>
     internal HashSet<string> JobNames { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>Job classes and arguments types counted besides those registered in this process, named when the host starts.</summary>
+    internal List<Type> JobTypes { get; } = [];
+
     /// <summary>
     /// Also counts the jobs of <typeparamref name="TJobOrArgs"/>, a job class or the arguments a job takes, such as one
-    /// this process only enqueues and another runs, so an autoscaler can start the other from zero.
+    /// this process only enqueues and another runs, so an autoscaler can start the other from zero. It is named as
+    /// <see cref="FoundatioJobsBuilder.UseJobConventions"/> names it.
     /// </summary>
-    public JobBacklogMetricsOptions AddJob<TJobOrArgs>() where TJobOrArgs : class => AddJob(Jobs.JobNames.Of<TJobOrArgs>());
+    /// <exception cref="ArgumentException">The type handles several arguments types, each a job of its own: add the arguments type.</exception>
+    public JobBacklogMetricsOptions AddJob<TJobOrArgs>() where TJobOrArgs : class
+    {
+        Jobs.JobNames.Of<TJobOrArgs>();
+        JobTypes.Add(typeof(TJobOrArgs));
+        return this;
+    }
 
     /// <summary>Also counts the jobs named <paramref name="jobName"/>.</summary>
     public JobBacklogMetricsOptions AddJob(string jobName)

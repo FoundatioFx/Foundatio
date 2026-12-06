@@ -79,6 +79,7 @@ internal sealed class JobBacklogMetrics : BackgroundService
         return jobs
             .Concat(schedules.Select(s => s.JobName))
             .Concat(_options.JobNames)
+            .Concat(_options.JobTypes.Select(type => JobNames.Of(type, _runtime.Registrations.Conventions)))
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToList();

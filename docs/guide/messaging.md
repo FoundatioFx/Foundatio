@@ -634,7 +634,7 @@ m.UseMessageConventions(c =>
 });
 ```
 
-A convention fills only what a type leaves unset: `MapMessage` wins, then `[Message]`, then the convention, then the default. Returning null leaves that type to the next rule. `Topic` works like `Queue`, and `Kind` declares [commands and events](#send-or-publish). A convention runs once per type, so it may use reflection; it must give the same answer in every service that shares the type, so put it in shared code. A name that isn't valid fails at startup for handled types, and on the first send of others.
+A convention fills only what a type leaves unset: `MapMessage` wins, then `[Message]`, then the convention, then the default. Returning null leaves that type to the next rule. `Topic` works like `Queue`, and `Kind` declares [commands and events](#send-or-publish). A convention runs once per type, so it may use reflection; it must give the same answer in every service that shares the type, so put it in shared code. A name that isn't valid fails at startup for handled types, and on the first send of others. Jobs have the same with [`UseJobConventions`](./durable-jobs#naming-jobs).
 
 ## Registering handlers found by reflection
 

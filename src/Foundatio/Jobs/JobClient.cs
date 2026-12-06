@@ -98,7 +98,7 @@ internal sealed class JobClient : IJobClient, IDisposable
         return CreateAsync(name.Name, ReadOnlyMemory<byte>.Empty, options, cancellationToken, enqueuedName: name);
     }
 
-    private EnqueuedJobName AddName(ConcurrentDictionary<Type, EnqueuedJobName> names, Type type) => AddName(names, type, JobNaming.GetName(type));
+    private EnqueuedJobName AddName(ConcurrentDictionary<Type, EnqueuedJobName> names, Type type) => AddName(names, type, JobNaming.GetName(type, _runtime.Registrations.Conventions));
 
     private EnqueuedJobName AddName<TKey>(ConcurrentDictionary<TKey, EnqueuedJobName> names, TKey key, string jobName) where TKey : notnull
     {

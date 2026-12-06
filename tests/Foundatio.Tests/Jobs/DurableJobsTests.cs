@@ -288,6 +288,56 @@ public class DurableJobsTests : TestWithLoggingBase
         Assert.Throws<ArgumentNullException>(() => JobNames.Of(null!));
     }
 
+    /// <summary>
+    /// Job conventions name every job that doesn't name itself with <see cref="JobAttribute"/>, as message conventions
+    /// name messages: a job class, an arguments type and the legacy job a <see cref="LegacyJob{TJob}"/> runs, wherever
+    /// the name is used (registration, enqueue, CRON schedules, the backlog gauge and the CRON health check).
+    /// </summary>
+    [Fact]
+    public async Task UseJobConventions_NamesEveryJobWithoutAJobAttribute()
+    {
+        await using var host = await StartAsync(j => j
+            .UseJobConventions(c => c.Name = type => type.Name.StartsWith("Convention", StringComparison.Ordinal) ? $"conventions.{type.Name}" : null)
+            .AddJob<ConventionNamedJob>()
+            .AddJob<ConventionArgsJob>()
+            .AddLegacyJob<ConventionLegacyJob>()
+            .AddJob<TickJob>()
+            .AddCronJob<ConventionScheduledJob>("0 0 1 1 *"));
+
+        var named = await host.Jobs.EnqueueAsync<ConventionNamedJob>(cancellationToken: TestCancellationToken);
+        var arguments = await host.Jobs.EnqueueAsync(new ConventionArgs(1), cancellationToken: TestCancellationToken);
+        var legacy = await host.Jobs.EnqueueAsync<LegacyJob<ConventionLegacyJob>>(cancellationToken: TestCancellationToken);
+        var byName = await host.Jobs.EnqueueByNameAsync("conventions.ConventionNamedJob", cancellationToken: TestCancellationToken);
+        var tick = await host.Jobs.EnqueueAsync<TickJob>(cancellationToken: TestCancellationToken);
+
+        foreach (var (handle, name) in new[] { (named, "conventions.ConventionNamedJob"), (arguments, "conventions.ConventionArgs"),
+                     (legacy, "conventions.ConventionLegacyJob"), (byName, "conventions.ConventionNamedJob"), (tick, "tick") })
+        {
+            var job = await handle.WaitForCompletionAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+            Assert.Equal(JobState.Succeeded, job.State);
+            Assert.Equal(name, job.Name);
+        }
+
+        Assert.Equal(["conventions.ConventionScheduledJob"], host.Services.GetRequiredService<JobsStatus>().GetSchedules().Select(s => s.Name));
+        Assert.Equal(["conventions.ConventionArgs", "conventions.ConventionLegacyJob", "conventions.ConventionNamedJob", "conventions.ConventionScheduledJob", "tick"],
+            host.Services.GetRequiredService<JobsRuntime>().Jobs.Keys.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void UseJobConventions_AfterAJobIsRegisteredOrGivingAnInvalidName_Throws()
+    {
+        var services = new ServiceCollection();
+
+        var late = Assert.Throws<InvalidOperationException>(() => services.AddFoundatioJobs(j => j.AddJob<TickJob>().UseJobConventions(c => c.Name = _ => "late")));
+        var invalid = Assert.Throws<ArgumentException>(() => new ServiceCollection().AddFoundatioJobs(j => j
+            .UseJobConventions(c => c.Name = _ => "not a name!")
+            .AddJob<ConventionNamedJob>()));
+
+        Assert.Contains("before", late.Message);
+        Assert.Contains("JobConventions.Name", invalid.Message);
+        Assert.Contains(nameof(ConventionNamedJob), invalid.Message);
+    }
+
     [Fact]
     public async Task EnqueueByNameAsync_RunsTheArgumentFreeJobInWhicheverProcessRunsIt()
     {
@@ -2232,6 +2282,28 @@ public class DurableJobsTests : TestWithLoggingBase
     public sealed class LegacyCleanupJob(ILoggerFactory loggerFactory) : JobBase(loggerFactory)
     {
         protected override Task<JobResult> RunInternalAsync(JobContext context) => Task.FromResult(JobResult.SuccessWithMessage("cleaned up"));
+    }
+
+    public sealed class ConventionNamedJob : IJobHandler
+    {
+        public Task HandleAsync(IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class ConventionScheduledJob : IJobHandler
+    {
+        public Task HandleAsync(IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public record ConventionArgs(int Id);
+
+    public sealed class ConventionArgsJob : IJobHandler<ConventionArgs>
+    {
+        public Task HandleAsync(ConventionArgs arguments, IJobContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class ConventionLegacyJob(ILoggerFactory loggerFactory) : JobBase(loggerFactory)
+    {
+        protected override Task<JobResult> RunInternalAsync(JobContext context) => Task.FromResult(JobResult.Success);
     }
 
     public sealed class GenericJob<T> : IJobHandler

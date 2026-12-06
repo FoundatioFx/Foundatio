@@ -1011,11 +1011,12 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
         ? $"{what} not running: startup failed"
         : $"{what} not started (has the host started, and has the startup gate opened?)";
 
-    private static IReadOnlyCollection<string> GetJobNames(Type type)
+    private IReadOnlyCollection<string> GetJobNames(Type type)
     {
-        var names = JobRegistration.GetArgumentsTypes(type).Select(JobNaming.GetName).ToList();
+        var conventions = Jobs?.Registrations.Conventions;
+        var names = JobRegistration.GetArgumentsTypes(type).Select(t => JobNaming.GetName(t, conventions)).ToList();
         if (names.Count == 0 || typeof(IJobHandler).IsAssignableFrom(type))
-            names.Add(JobNaming.GetName(type));
+            names.Add(JobNaming.GetName(type, conventions));
 
         return names;
     }

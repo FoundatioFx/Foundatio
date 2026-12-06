@@ -93,6 +93,22 @@ public class JobBacklogMetricsTests : TestWithLoggingBase
     }
 
     [Fact]
+    public async Task AddBacklogMetrics_WithJobConventions_CountsTheJobsItAddsByTheirConventionalNames()
+    {
+        await StartAsync(j => j
+            .UseJobConventions(c => c.Name = type => type == typeof(MetricsUnnamed) ? "metrics.conventional" : null)
+            .AddBacklogMetrics(b =>
+            {
+                b.Interval = TimeSpan.FromMilliseconds(50);
+                b.AddJob<MetricsUnnamed>();
+            }));
+
+        await _provider!.GetRequiredService<IJobClient>().EnqueueAsync(new MetricsUnnamed(), cancellationToken: TestCancellationToken);
+
+        await ObserveUntilAsync(o => o.Count("metrics.conventional", "queued") == 1);
+    }
+
+    [Fact]
     public async Task AddBacklogMetrics_AfterTheHostStops_ReportsNothing()
     {
         await StartAsync(j => j.AddJob<MetricsStoppedJob>().AddBacklogMetrics(b => b.Interval = TimeSpan.FromMilliseconds(50)));
@@ -229,6 +245,8 @@ public class JobBacklogMetricsTests : TestWithLoggingBase
 
     [Job(Name = "metrics.scheduled")]
     public sealed record MetricsScheduled;
+
+    public sealed record MetricsUnnamed;
 
     [Job(Name = "metrics.enqueued-only-args")]
     public sealed record MetricsEnqueuedOnly;

@@ -7,15 +7,29 @@ namespace Foundatio.Jobs;
 internal static class JobNaming
 {
     /// <summary>
-    /// The stable name of a job: the <see cref="JobAttribute.Name"/> declared on the type itself, or the type's full name.
-    /// A derived type does not inherit its base type's name, so it is a different job. A <see cref="LegacyJob{TJob}"/>
-    /// is named after the legacy job it runs.
+    /// The stable name of a job: the <see cref="JobAttribute.Name"/> declared on the type itself, else the name
+    /// <paramref name="conventions"/> give it, else the type's full name. A derived type does not inherit its base
+    /// type's name, so it is a different job. A <see cref="LegacyJob{TJob}"/> is named after the legacy job it runs.
     /// </summary>
-    public static string GetName(Type type)
+    /// <exception cref="ArgumentException">The attribute's or the convention's name is not a valid name.</exception>
+    public static string GetName(Type type, JobConventions? conventions = null)
     {
         type = GetNamedType(type);
         if (type.GetCustomAttribute<JobAttribute>(inherit: false)?.Name is { Length: > 0 } name)
             return MessageTypeRegistry.ValidateName(name, nameof(JobAttribute.Name));
+
+        if (conventions?.Name?.Invoke(type) is { } conventional)
+        {
+            try
+            {
+                return MessageTypeRegistry.ValidateName(conventional, nameof(JobConventions.Name));
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ArgumentException($"The JobConventions.Name convention gave {type.FullName} \"{conventional}\", which is not a valid name. Use letters, digits, '.', '_' and '-'.",
+                    nameof(JobConventions.Name), ex);
+            }
+        }
 
         return MessageTypeRegistry.NormalizeName((type.FullName ?? type.Name).Replace('+', '.'));
     }
