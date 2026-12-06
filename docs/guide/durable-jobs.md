@@ -116,6 +116,7 @@ j.UseSqlServer(sp => new SqlServerJobStoreOptions
 - Ids are at most 450 characters, job names 200 and keys 400, and they compare case-sensitively whatever the database's collation.
 - Workers poll the table (`JobsOptions.PollInterval`, a second) for jobs enqueued by other processes; a job enqueued in the same process wakes its worker at once.
 - Expired jobs are deleted in the background, a few thousand a second at most. Each retained job is a row; keep retention short for high-volume jobs, as with Redis.
+- Throughput suits jobs counted in hundreds a second, not thousands. With jobs that do nothing, on a development SQL Server, one worker process at the default `MaxConcurrency` of 16 ran about 300 jobs a second and two about 480, where Redis ran 10,000 to 12,000; a job enqueued while the workers were idle started after about 45 ms (median), against about 1 ms on Redis, and one enqueued by another process waits for the next poll. Choose Redis for high-volume jobs, and SQL Server to keep jobs with your data and enqueue them in your transactions.
 
 To enqueue a job in your own transaction, so it exists only if your changes commit, open a `SqlServerTransactionScope` (or, with EF Core on any job store, the [outbox](./outbox)'s scope):
 
