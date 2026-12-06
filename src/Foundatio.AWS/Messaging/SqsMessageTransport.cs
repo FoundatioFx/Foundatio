@@ -26,9 +26,10 @@ namespace Foundatio.Messaging.Transport;
 /// queue that is unsubscribed and deleted when the receiver is disposed, or by a later receiver once its heartbeat
 /// tag goes stale. Every source has its own dead-letter queue. Queues the transport creates keep messages for 14 days.
 /// Leases are visibility timeouts. Queues, topics, subscriptions and queue policies are created on first use. With
-/// <see cref="SqsMessageTransportOptions.Fifo"/>, all of them are FIFO and group keys are ordered. Without it, a group
-/// key sent to a queue or subscription is also its SQS message group id, which SQS fair queues use to keep one busy
-/// group from delaying the others; SNS standard topics do not take a group id.
+/// <see cref="SqsMessageTransportOptions.Fifo"/>, all of them are FIFO and group keys are ordered; with
+/// <see cref="SqsMessageTransportOptions.FifoWhere"/>, the queues and topics it picks are, and a FIFO topic's
+/// subscriptions. On a standard queue, a group key sent to a queue or subscription is also its SQS message group id,
+/// which SQS fair queues use to keep one busy group from delaying the others; SNS standard topics do not take a group id.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -99,6 +100,7 @@ public sealed class SqsMessageTransport : IMessageTransport
     private readonly bool _ownsClients;
     private readonly SqsMessageTransportNames _names;
     private readonly Dictionary<string, string> _queueAttributes;
+    private readonly TransportCapabilities _fifoCapabilities;
     private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _queueUrls = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _topicArns = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _lastSweeps = new(StringComparer.Ordinal);
@@ -128,17 +130,16 @@ public sealed class SqsMessageTransport : IMessageTransport
         Sqs = sqs;
         Sns = sns;
         _ownsClients = ownsClients;
-        _names = new SqsMessageTransportNames(Options.Prefix, Options.Fifo);
+        _names = new SqsMessageTransportNames(Options.Prefix, Options.Fifo, Options.FifoWhere);
         _queueAttributes = new Dictionary<string, string>
         {
             [QueueAttributeName.MessageRetentionPeriod] = ((int)MessageRetention.TotalSeconds).ToString(CultureInfo.InvariantCulture)
         };
-        if (Options.Fifo)
-            _queueAttributes[QueueAttributeName.FifoQueue] = "true";
 
         TimeProvider = Options.TimeProvider ?? TimeProvider.System;
         Logger = (Options.LoggerFactory ?? NullLoggerFactory.Instance).CreateLogger<SqsMessageTransport>();
         Capabilities = CreateCapabilities(Options.Fifo);
+        _fifoCapabilities = Options.Fifo ? Capabilities : CreateCapabilities(fifo: true);
     }
 
     /// <summary>
@@ -151,6 +152,17 @@ public sealed class SqsMessageTransport : IMessageTransport
     /// of up to 10 messages each. FIFO mode orders groups (dead letters excepted) and deduplicates within 5 minutes.
     /// </summary>
     public TransportCapabilities Capabilities { get; }
+
+    /// <summary>
+    /// The capabilities of <see cref="Capabilities"/>, with <see cref="TransportCapabilities.OrderedGroups"/> and
+    /// <see cref="TransportCapabilities.Deduplication"/> for a destination that is FIFO: every one with
+    /// <see cref="SqsMessageTransportOptions.Fifo"/>, or those <see cref="SqsMessageTransportOptions.FifoWhere"/> picks.
+    /// </summary>
+    public TransportCapabilities GetCapabilities(MessageDestination destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        return _names.IsFifo(destination) ? _fifoCapabilities : Capabilities;
+    }
 
     internal SqsMessageTransportOptions Options { get; }
     internal IAmazonSQS Sqs { get; }
@@ -277,7 +289,7 @@ public sealed class SqsMessageTransport : IMessageTransport
             {
                 Source = source,
                 Queued = queued,
-                Delayed = Options.Fifo ? null : delayed,
+                Delayed = SqsMessageTransportNames.IsFifoName(queueName) ? null : delayed,
                 InFlight = inFlight,
                 DeadLettered = deadVisible + deadDelayed + deadInFlight
             };
@@ -369,7 +381,7 @@ public sealed class SqsMessageTransport : IMessageTransport
 
         var deadLetter = new OutgoingMessage { MessageId = message.MessageId, Body = message.Body, Headers = headers, GroupKey = message.GroupKey };
         var encoded = SqsMessageTransportCodec.Encode(deadLetter, null);
-        if (Options.Fifo)
+        if (SqsMessageTransportNames.IsFifoName(deadLetterQueueName))
         {
             string id = SqsMessageTransportNames.FifoId(deliveryId);
             encoded = encoded with { GroupId = id, DeduplicationId = id };
@@ -421,7 +433,8 @@ public sealed class SqsMessageTransport : IMessageTransport
 
         // Standard queues delay natively; a delay SQS cannot apply travels in the envelope and the receiver hides the
         // message until it is due.
-        bool nativeDelay = destination.Kind != MessageDestinationKind.Topic && !Options.Fifo;
+        bool fifo = _names.IsFifo(destination);
+        bool nativeDelay = destination.Kind != MessageDestinationKind.Topic && !fifo;
         var deliverAt = message.DeliverAt > now ? message.DeliverAt : null;
         var hideUntil = deliverAt is { } at && (!nativeDelay || at - now > MaxNativeDelay) ? deliverAt : null;
         var encoded = SqsMessageTransportCodec.Encode(message, hideUntil) with { DelaySeconds = nativeDelay ? GetDelaySeconds(deliverAt, now) : 0 };
@@ -436,7 +449,7 @@ public sealed class SqsMessageTransport : IMessageTransport
 
         // On standard queues, SQS fair queues use the group id to keep a busy group from delaying the others. SNS standard
         // topics do not take one, so a publish keeps its group key only in the envelope.
-        if (!Options.Fifo)
+        if (!fifo)
             return message.GroupKey is { } groupKey && destination.Kind != MessageDestinationKind.Topic ? encoded with { GroupId = SqsMessageTransportNames.FifoId(groupKey) } : encoded;
 
         // An ungrouped message is its own group, so it is not held behind others. Without a deduplication id, a random
@@ -467,10 +480,11 @@ public sealed class SqsMessageTransport : IMessageTransport
         string topicName = _names.Topic(source.Topic!);
         string topicArn = await GetTopicArnAsync(topicName, cancellationToken).AnyContext();
         string instancePrefix = _names.InstancePrefix(source.Topic!);
-        string queueName = _names.NewInstance(instancePrefix, source.Name);
+        bool fifo = _names.IsFifoTopic(source.Topic!);
+        string queueName = SqsMessageTransportNames.NewInstance(instancePrefix, source.Name, fifo);
 
         var attributes = new Dictionary<string, string>();
-        if (Options.Fifo)
+        if (fifo)
             attributes[QueueAttributeName.FifoQueue] = "true";
         AddTopicPolicy(attributes, queueName, topicArn);
 
@@ -671,7 +685,7 @@ public sealed class SqsMessageTransport : IMessageTransport
             var response = await Sns.CreateTopicAsync(new CreateTopicRequest
             {
                 Name = topicName,
-                Attributes = Options.Fifo ? new Dictionary<string, string> { ["FifoTopic"] = "true" } : null
+                Attributes = SqsMessageTransportNames.IsFifoName(topicName) ? new Dictionary<string, string> { ["FifoTopic"] = "true" } : null
             }).AnyContext();
 
             Logger.LogDebug("Using topic {TopicArn}", response.TopicArn);
@@ -689,6 +703,8 @@ public sealed class SqsMessageTransport : IMessageTransport
         }
 
         var attributes = new Dictionary<string, string>(_queueAttributes);
+        if (SqsMessageTransportNames.IsFifoName(queueName))
+            attributes[QueueAttributeName.FifoQueue] = "true";
         if (topicArn is not null)
             AddTopicPolicy(attributes, queueName, topicArn);
 
@@ -904,7 +920,7 @@ public sealed class SqsMessageTransport : IMessageTransport
 
         try
         {
-            var purge = await SqsMessageTransportPurge.RunAsync(Sqs, queueUrl, Options.Fifo, Logger, cancellationToken).AnyContext();
+            var purge = await SqsMessageTransportPurge.RunAsync(Sqs, queueUrl, SqsMessageTransportNames.IsFifoName(queueName), Logger, cancellationToken).AnyContext();
             if (purge.PurgedBefore is { } before)
             {
                 await Sqs.TagQueueAsync(new TagQueueRequest

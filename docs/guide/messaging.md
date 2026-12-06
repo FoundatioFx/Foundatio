@@ -98,7 +98,7 @@ m.UseSqs(sp => new SqsMessageTransportOptions
 ```
 
 - `UseSqs("Region=us-east-1")` takes the connection string alone. Without one (`UseSqs()`), the `IAmazonSQS` and `IAmazonSimpleNotificationService` registered in DI are used (`AddAWSService<IAmazonSQS>()`), or, with neither registered, the default AWS credential and region resolution, such as an IAM role. `UseSqs(sqs, sns, options)` takes the clients.
-- Standard queues neither order groups nor deduplicate. Set `Fifo = true` for both, at lower throughput.
+- Standard queues neither order groups nor deduplicate. Set `Fifo = true` for both, at lower throughput, or `FifoWhere = destination => destination.Name.StartsWith("ledger.")` for only the queues and topics that need them.
 - An empty `Prefix` shares queue names with `SQSQueue<T>` and `SQSMessageBus`. Use a prefix while they run side by side.
 - See the [AWS README](https://github.com/FoundatioFx/Foundatio/tree/main/src/Foundatio.AWS#message-transport-preview) for delays, quotas and the IAM actions the transport needs.
 

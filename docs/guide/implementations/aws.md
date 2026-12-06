@@ -204,7 +204,7 @@ There is no SQS job store: alongside this transport, store [Durable Jobs](/guide
 The transport's `GetStatsAsync` reads SQS's approximate counts for the source's queue and its `-dlq` queue, two `GetQueueAttributes` calls. They can take a minute to catch up after sends and settlements.
 
 - **Queued**: visible messages. That includes delayed messages SQS could not delay itself, until a receiver first hides them.
-- **Delayed**: the delays SQS applies, on standard queues for up to 15 minutes (the first 15 minutes of a longer delay). Null in FIFO mode.
+- **Delayed**: the delays SQS applies, on standard queues for up to 15 minutes (the first 15 minutes of a longer delay). Null on FIFO queues (`Fifo`, or those `FifoWhere` picks).
 - **InFlight**: every hidden message, so retries waiting out their delay and early messages hidden until due count here too. To scale workers, add what they are handling from the `foundatio.messaging.source.processing` gauge to `Queued`; see [What each process is handling](/guide/monitoring#what-each-process-is-handling).
 - **DeadLettered**: every message in the `-dlq` queue.
 

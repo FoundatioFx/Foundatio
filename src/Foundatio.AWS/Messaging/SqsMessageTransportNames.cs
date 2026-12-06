@@ -25,28 +25,51 @@ internal sealed class SqsMessageTransportNames
     private const int InstanceIdLength = 12;
 
     private readonly string _prefix;
-    private readonly string _suffix;
+    private readonly bool _allFifo;
+    private readonly Func<MessageDestination, bool>? _fifoWhere;
 
-    public SqsMessageTransportNames(string prefix, bool fifo)
+    public SqsMessageTransportNames(string prefix, bool fifo, Func<MessageDestination, bool>? fifoWhere = null)
     {
         ValidatePrefix(prefix, nameof(prefix));
         _prefix = prefix;
-        _suffix = fifo ? FifoSuffix : String.Empty;
+        _allFifo = fifo;
+        _fifoWhere = fifo ? null : fifoWhere;
     }
 
+    /// <summary>Whether the queue is a FIFO queue.</summary>
+    public bool IsFifoQueue(string name) => _allFifo || _fifoWhere?.Invoke(MessageDestination.Queue(name)) == true;
+
+    /// <summary>Whether the topic is a FIFO topic, and so its subscription and instance queues FIFO queues.</summary>
+    public bool IsFifoTopic(string topic) => _allFifo || _fifoWhere?.Invoke(MessageDestination.Topic(topic)) == true;
+
+    /// <summary>Whether what the destination sends to is FIFO: the queue, or the topic of a topic or subscription.</summary>
+    public bool IsFifo(MessageDestination destination) =>
+        destination.Kind == MessageDestinationKind.Queue ? IsFifoQueue(destination.Name) : IsFifoTopic(destination.TopicName!);
+
+    /// <summary>Whether the source's queue is FIFO: a queue's own choice, or its topic's for a subscription.</summary>
+    public bool IsFifo(MessageSource source) => source.Kind switch
+    {
+        MessageSourceKind.Queue => IsFifoQueue(source.Name),
+        MessageSourceKind.DeadLetter => IsFifo(source.DeadLetterOf!),
+        _ => IsFifoTopic(source.Topic!)
+    };
+
+    /// <summary>SQS and SNS require the names of FIFO queues and topics, and only theirs, to end in ".fifo".</summary>
+    public static bool IsFifoName(string nameOrUrl) => nameOrUrl.EndsWith(FifoSuffix, StringComparison.Ordinal);
+
     public string Queue(string name) =>
-        Fit(_prefix + name, $"queue:{name}", MaxQueueNameLength, alwaysHash: false);
+        Fit(_prefix + name, $"queue:{name}", MaxQueueNameLength, alwaysHash: false, IsFifoQueue(name));
 
     public string Topic(string name) =>
-        Fit(_prefix + name, $"topic:{name}", MaxTopicNameLength, alwaysHash: false);
+        Fit(_prefix + name, $"topic:{name}", MaxTopicNameLength, alwaysHash: false, IsFifoTopic(name));
 
     public string Subscription(string topic, string name) =>
-        Fit($"{_prefix}{topic}-{name}", $"subscription:{topic}/{name}", MaxQueueNameLength, alwaysHash: true);
+        Fit($"{_prefix}{topic}-{name}", $"subscription:{topic}/{name}", MaxQueueNameLength, alwaysHash: true, IsFifoTopic(topic));
 
     public string DeadLetter(MessageSource source) => source.Kind switch
     {
-        MessageSourceKind.Queue => Fit($"{_prefix}{source.Name}-dlq", $"deadletter:queue:{source.Name}", MaxQueueNameLength, alwaysHash: true),
-        MessageSourceKind.Subscription => Fit($"{_prefix}{source.Topic}-{source.Name}-dlq", $"deadletter:subscription:{source.Topic}/{source.Name}", MaxQueueNameLength, alwaysHash: true),
+        MessageSourceKind.Queue => Fit($"{_prefix}{source.Name}-dlq", $"deadletter:queue:{source.Name}", MaxQueueNameLength, alwaysHash: true, IsFifoQueue(source.Name)),
+        MessageSourceKind.Subscription => Fit($"{_prefix}{source.Topic}-{source.Name}-dlq", $"deadletter:subscription:{source.Topic}/{source.Name}", MaxQueueNameLength, alwaysHash: true, IsFifoTopic(source.Topic!)),
         MessageSourceKind.DeadLetter => DeadLetter(source.DeadLetterOf!),
         _ => throw new ArgumentException($"{source.Kind} sources do not have a dead-letter queue.", nameof(source))
     };
@@ -56,15 +79,16 @@ internal sealed class SqsMessageTransportNames
         FitWithoutSuffix(_prefix + topic, $"instance:{topic}", InstanceTopicLength, alwaysHash: true) + "-i-";
 
     /// <summary>A unique instance queue name; the hint is shortened to leave room for the ".fifo" suffix.</summary>
-    public string NewInstance(string instancePrefix, string hint)
+    public static string NewInstance(string instancePrefix, string hint, bool fifo)
     {
+        string suffix = fifo ? FifoSuffix : String.Empty;
         string sanitizedHint = Sanitize(hint);
-        int hintLength = InstanceHintLength - _suffix.Length;
+        int hintLength = InstanceHintLength - suffix.Length;
         if (sanitizedHint.Length > hintLength)
             sanitizedHint = sanitizedHint[..hintLength];
 
         string id = Guid.NewGuid().ToString("N")[..InstanceIdLength];
-        return (sanitizedHint.Length > 0 ? $"{instancePrefix}{sanitizedHint}-{id}" : instancePrefix + id) + _suffix;
+        return (sanitizedHint.Length > 0 ? $"{instancePrefix}{sanitizedHint}-{id}" : instancePrefix + id) + suffix;
     }
 
     /// <summary>
@@ -97,8 +121,9 @@ internal sealed class SqsMessageTransportNames
             throw new ArgumentException($"The name prefix \"{prefix}\" must be at most {MaxNamePrefixLength} letters, digits, '_' or '-'.", parameterName);
     }
 
-    private string Fit(string readable, string key, int maxLength, bool alwaysHash) =>
-        FitWithoutSuffix(readable, key, maxLength - _suffix.Length, alwaysHash) + _suffix;
+    private string Fit(string readable, string key, int maxLength, bool alwaysHash, bool fifo) => fifo
+        ? FitWithoutSuffix(readable, key, maxLength - FifoSuffix.Length, alwaysHash) + FifoSuffix
+        : FitWithoutSuffix(readable, key, maxLength, alwaysHash);
 
     private string FitWithoutSuffix(string readable, string key, int maxLength, bool alwaysHash)
     {

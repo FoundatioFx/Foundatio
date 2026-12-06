@@ -116,7 +116,7 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
         _deadLetterQueueName = deadLetterQueueName;
         _instance = instance;
         _purgedBefore = purgedBefore;
-        _fifo = transport.Options.Fifo;
+        _fifo = SqsMessageTransportNames.IsFifoName(queueUrl);
         _leaseSeconds = ToSeconds(options.LeaseDuration, minimum: 1);
         _completions = new SettlementBatcher<SqsIncomingMessage>(SqsMessageTransport.MaxBatchSize, DeleteDeliveriesAsync);
         _visibilityChanges = new SettlementBatcher<(SqsIncomingMessage Delivery, int Seconds)>(SqsMessageTransport.MaxBatchSize, ChangeDeliveryVisibilityAsync);

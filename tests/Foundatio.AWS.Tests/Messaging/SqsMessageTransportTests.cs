@@ -49,6 +49,51 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
     protected override bool StaleCompleteMayRemoveTheMessage => true;
 
     [Fact]
+    public async Task FifoWhere_PickedQueueAndTopic_AreFifoWithTheirSubscriptionsAndDeadLetterQueues_AndTheOthersStandard()
+    {
+        // Arrange
+        Assert.SkipWhen(Fifo, "Every destination is FIFO.");
+        string name = NewName("fifo-where");
+        string ordered = name + "-ordered";
+        var transport = Track(new SqsMessageTransport(CreateOptions() with { FifoWhere = d => d.Name.EndsWith("-ordered", StringComparison.Ordinal) }));
+        await using var orderedQueue = await transport.CreateReceiverAsync(MessageSource.Queue(ordered), new ReceiverOptions { LeaseDuration = TimeSpan.FromSeconds(30) }, TestCancellationToken);
+        await using var plainQueue = await transport.CreateReceiverAsync(MessageSource.Queue(name), new ReceiverOptions { LeaseDuration = TimeSpan.FromSeconds(30) }, TestCancellationToken);
+        await using var orderedSubscription = await transport.CreateReceiverAsync(MessageSource.Subscription(ordered, "sub"), new ReceiverOptions { LeaseDuration = TimeSpan.FromSeconds(30) }, TestCancellationToken);
+        await using var plainSubscription = await transport.CreateReceiverAsync(MessageSource.Subscription(name, "sub"), new ReceiverOptions { LeaseDuration = TimeSpan.FromSeconds(30) }, TestCancellationToken);
+
+        // Act
+        await transport.SendAsync(MessageDestination.Queue(ordered), [Message("a", "a1") with { GroupKey = "g", DeduplicationId = "same" }, Message("b", "a2") with { GroupKey = "g", DeduplicationId = "same" }], TestCancellationToken);
+        await transport.SendAsync(MessageDestination.Queue(name), [Message("c", "c1") with { DeduplicationId = "same" }, Message("d", "c2") with { DeduplicationId = "same" }], TestCancellationToken);
+        await transport.SendAsync(MessageDestination.Topic(ordered), [Message("e", "e1") with { GroupKey = "g" }], TestCancellationToken);
+        await transport.SendAsync(MessageDestination.Topic(name), [Message("f", "f1")], TestCancellationToken);
+        var orderedMessage = await ReceiveOneAsync(orderedQueue);
+        await orderedQueue.DeadLetterAsync(orderedMessage, "poison", TestCancellationToken);
+
+        // Assert: the FIFO queue drops the repeated deduplication id; the standard one delivers both.
+        Assert.Equal("a1", orderedMessage.MessageId);
+        Assert.Empty(await orderedQueue.ReceiveAsync(10, TimeSpan.FromSeconds(1), TestCancellationToken));
+        var plain = await ReceiveConcurrentlyAsync(plainQueue, 1, 2, DeliveryTimeout);
+        Assert.Equal(["c1", "c2"], plain.Select(m => m.MessageId).Order());
+        Assert.Equal("e1", (await ReceiveOneAsync(orderedSubscription)).MessageId);
+        Assert.Equal("f1", (await ReceiveOneAsync(plainSubscription)).MessageId);
+
+        using var sqs = CreateSqsClient();
+        var queueUrls = (await sqs.ListQueuesAsync(new ListQueuesRequest { QueueNamePrefix = NamePrefix + name }, TestCancellationToken)).QueueUrls ?? [];
+        Assert.Equal(5, queueUrls.Count);
+        Assert.Equal(3, queueUrls.Count(url => url.EndsWith(".fifo", StringComparison.Ordinal)));
+        Assert.All(queueUrls.Where(url => url.EndsWith(".fifo", StringComparison.Ordinal)), url => Assert.Contains("-ordered", url));
+        Assert.EndsWith("/" + NamePrefix + ordered + ".fifo", queueUrls.Single(url => url.Contains("-ordered") && !url.Contains("dlq") && !url.Contains("sub")));
+
+        Assert.True(transport.GetCapabilities(MessageDestination.Queue(ordered)) is { OrderedGroups: true, Deduplication: true });
+        Assert.True(transport.GetCapabilities(MessageDestination.Topic(ordered)) is { OrderedGroups: true, Deduplication: true });
+        Assert.True(transport.GetCapabilities(MessageDestination.Subscription(ordered, "sub")) is { OrderedGroups: true, Deduplication: true });
+        Assert.True(transport.GetCapabilities(MessageDestination.Queue(name)) is { OrderedGroups: false, Deduplication: false });
+        Assert.True(transport.Capabilities is { OrderedGroups: false, Deduplication: false });
+        var orderedStats = await ((IMessageTransport)transport).GetStatsAsync(MessageSource.Queue(ordered), TestCancellationToken);
+        Assert.Null(orderedStats!.Delayed);
+    }
+
+    [Fact]
     public async Task Names_ThatOnlyDifferInPunctuationOrPastTheLengthLimit_DoNotCollide()
     {
         // Arrange

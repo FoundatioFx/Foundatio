@@ -39,6 +39,18 @@ public sealed record SqsMessageTransportOptions
     public bool Fifo { get; init; }
 
     /// <summary>
+    /// Makes the queues and topics it returns true for FIFO, as <see cref="Fifo"/> makes all of them, and leaves the
+    /// others standard. It is asked with <see cref="MessageDestination.Queue"/> for a queue and
+    /// <see cref="MessageDestination.Topic"/> for a topic, whose subscriptions follow it: SNS FIFO topics deliver only
+    /// to FIFO queues. Ignored with <see cref="Fifo"/>. It must give the same answer in every process, and changing it
+    /// for a queue or topic moves it to a new SQS queue or SNS topic (with or without ".fifo"), leaving the old one's
+    /// messages behind. <see cref="SqsMessageTransport.GetCapabilities"/> answers per destination, so group keys and
+    /// deduplication ids are honoured, and only warned about, where they apply.
+    /// </summary>
+    /// <example><c>FifoWhere = destination => destination.Name.StartsWith("ledger.", StringComparison.Ordinal)</c></example>
+    public Func<MessageDestination, bool>? FifoWhere { get; init; }
+
+    /// <summary>
     /// How long an instance subscription queue survives without a heartbeat. Its receiver tags the queue every third
     /// of this time; once the heartbeat is older than this (the process stopped), the next instance receiver for the
     /// topic unsubscribes and deletes the queue.
@@ -60,6 +72,7 @@ public sealed record SqsMessageTransportOptions
         builder.Append(nameof(ConnectionString)).Append(" = ").Append(RedactSecrets(ConnectionString))
             .Append(", ").Append(nameof(Prefix)).Append(" = ").Append(Prefix)
             .Append(", ").Append(nameof(Fifo)).Append(" = ").Append(Fifo)
+            .Append(", ").Append(nameof(FifoWhere)).Append(" = ").Append(FifoWhere)
             .Append(", ").Append(nameof(InstanceSubscriptionTimeout)).Append(" = ").Append(InstanceSubscriptionTimeout)
             .Append(", ").Append(nameof(TimeProvider)).Append(" = ").Append(TimeProvider)
             .Append(", ").Append(nameof(LoggerFactory)).Append(" = ").Append(LoggerFactory);
