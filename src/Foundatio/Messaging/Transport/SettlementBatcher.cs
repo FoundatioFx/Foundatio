@@ -11,9 +11,12 @@ namespace Foundatio.Messaging.Transport;
 /// Sends settlements (completes, abandons, renewals) in batches, as a group commit, for a transport whose broker settles
 /// several messages in one call. Foundatio settles each message on its own, as soon as its handler returns, and often
 /// many at once; a receiver whose <see cref="IMessageReceiver.CompleteAsync"/> calls <see cref="SendAsync"/> turns those
-/// into a few calls. An entry is sent at once while no call is in flight, so a lone settlement waits for nothing.
-/// Otherwise it waits for the next call, which goes out as soon as a call in flight returns or
-/// <see cref="MaxBatchSize"/> entries are waiting. Each caller gets its own entry's result.
+/// into a few calls. An entry is sent at once while no call is in flight (fewer than <see cref="MaxCallsBeforeBatching"/>),
+/// so a lone settlement waits for nothing. Otherwise it waits for the next call, which goes out as soon as a call in flight returns or
+/// <see cref="MaxBatchSize"/> entries are waiting. Each caller gets its own entry's result. With a
+/// <see cref="MinCallInterval"/>, calls that are not full also go out at most once per interval, so a steady stream of
+/// settlements fills fewer calls while a lone one still goes at once. Other calls that settle or send many entries at
+/// once, such as a transport's sends, can use it too.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -32,9 +35,12 @@ namespace Foundatio.Messaging.Transport;
 public sealed class SettlementBatcher<TEntry>
 {
     private readonly Func<IReadOnlyList<TEntry>, CancellationToken, Task<IReadOnlyList<Exception?>?>> _send;
+    private readonly TimeProvider _timeProvider;
     private readonly object _lock = new();
     private readonly List<Pending> _waiting = [];
     private int _calls;
+    private long _lastCallAt;
+    private bool _paceScheduled;
 
     /// <param name="maxBatchSize">The most entries one call sends.</param>
     /// <param name="send">
@@ -42,17 +48,42 @@ public sealed class SettlementBatcher<TEntry>
     /// entries were given (null where it succeeded), or null when every entry succeeded. An exception it throws fails
     /// every entry of the call. Called concurrently when a batch fills while a call is in flight.
     /// </param>
-    public SettlementBatcher(int maxBatchSize, Func<IReadOnlyList<TEntry>, CancellationToken, Task<IReadOnlyList<Exception?>?>> send)
+    /// <param name="minCallInterval">
+    /// How long after a call started the next call that is not full waits to go out, gathering what arrives meanwhile.
+    /// Zero, the default, sends it as soon as no call is in flight.
+    /// </param>
+    /// <param name="timeProvider">Measures <paramref name="minCallInterval"/>; the system clock when null.</param>
+    /// <param name="maxCallsBeforeBatching">How many calls may be in flight before an entry waits for one to return.</param>
+    public SettlementBatcher(int maxBatchSize, Func<IReadOnlyList<TEntry>, CancellationToken, Task<IReadOnlyList<Exception?>?>> send,
+        TimeSpan minCallInterval = default, TimeProvider? timeProvider = null, int maxCallsBeforeBatching = 1)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxBatchSize, 1);
         ArgumentNullException.ThrowIfNull(send);
+        ArgumentOutOfRangeException.ThrowIfLessThan(minCallInterval, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxCallsBeforeBatching, 1);
 
         MaxBatchSize = maxBatchSize;
+        MinCallInterval = minCallInterval;
+        MaxCallsBeforeBatching = maxCallsBeforeBatching;
         _send = send;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     /// <summary>The most entries one call sends.</summary>
     public int MaxBatchSize { get; }
+
+    /// <summary>
+    /// How many calls may be in flight while an entry still goes at once, on its own; past that, entries wait for a
+    /// call to return, or for a batch to fill. One by default, which batches the most.
+    /// </summary>
+    public int MaxCallsBeforeBatching { get; }
+
+    /// <summary>
+    /// How long after a call started the next call that is not full waits, so entries that arrive meanwhile go
+    /// together. A full batch never waits, and an entry that arrives once the interval has passed with no call in
+    /// flight goes at once. Zero when calls go out as soon as no call is in flight.
+    /// </summary>
+    public TimeSpan MinCallInterval { get; }
 
     /// <summary>
     /// Sends <paramref name="entry"/> with others waiting at the same time, and completes once its call has returned:
@@ -65,14 +96,16 @@ public sealed class SettlementBatcher<TEntry>
 
         var pending = new Pending(this, entry, cancellationToken);
         Call? call = null;
+        TimeSpan pace = TimeSpan.Zero;
         lock (_lock)
         {
-            if (_calls == 0)
+            if (_calls < MaxCallsBeforeBatching && _waiting.Count == 0 && GetPaceLocked() <= TimeSpan.Zero)
             {
                 // Nothing waits while no call is in flight, so the entry goes alone, on its caller's token.
                 call = new Call([pending]);
                 pending.Call = call;
                 _calls++;
+                _lastCallAt = _timeProvider.GetTimestamp();
             }
             else
             {
@@ -90,14 +123,53 @@ public sealed class SettlementBatcher<TEntry>
                     _waiting.Add(pending);
                     if (_waiting.Count >= MaxBatchSize)
                         call = TakeCallLocked();
+                    else if (_calls == 0)
+                        pace = SchedulePaceLocked();
                 }
             }
         }
 
         if (call is not null)
             _ = SendCallAsync(call);
+        else if (pace > TimeSpan.Zero)
+            _ = SendAfterPaceAsync(pace);
 
         return pending.Task;
+    }
+
+    /// <summary>How much longer a call that is not full waits for <see cref="MinCallInterval"/> since the last call; zero or less when it may go.</summary>
+    private TimeSpan GetPaceLocked() =>
+        MinCallInterval <= TimeSpan.Zero || _lastCallAt == 0 ? TimeSpan.Zero : MinCallInterval - _timeProvider.GetElapsedTime(_lastCallAt);
+
+    /// <summary>
+    /// Returns how long to wait before the waiting entries go when no call is in flight to send them on its return, and
+    /// marks that wait scheduled; zero when one is already scheduled. Never zero otherwise, so an entry always goes.
+    /// </summary>
+    private TimeSpan SchedulePaceLocked()
+    {
+        if (_paceScheduled)
+            return TimeSpan.Zero;
+
+        _paceScheduled = true;
+        var pace = GetPaceLocked();
+        return pace > TimeSpan.Zero ? pace : TimeSpan.FromTicks(1);
+    }
+
+    /// <summary>Sends the waiting entries once the interval since the last call has passed, unless a call in flight will.</summary>
+    private async Task SendAfterPaceAsync(TimeSpan pace)
+    {
+        await Task.Delay(pace, _timeProvider).AnyContext();
+
+        Call? call = null;
+        lock (_lock)
+        {
+            _paceScheduled = false;
+            if (_calls == 0 && _waiting.Count > 0)
+                call = TakeCallLocked();
+        }
+
+        if (call is not null)
+            await SendCallAsync(call).AnyContext();
     }
 
     private Call TakeCallLocked()
@@ -110,6 +182,7 @@ public sealed class SettlementBatcher<TEntry>
             pending.Call = call;
 
         _calls++;
+        _lastCallAt = _timeProvider.GetTimestamp();
         return call;
     }
 
@@ -133,16 +206,24 @@ public sealed class SettlementBatcher<TEntry>
         }
 
         Call? next = null;
+        TimeSpan pace = TimeSpan.Zero;
         lock (_lock)
         {
             call.Done = true;
             _calls--;
             if (_waiting.Count > 0)
-                next = TakeCallLocked();
+            {
+                if (GetPaceLocked() <= TimeSpan.Zero)
+                    next = TakeCallLocked();
+                else if (_calls == 0)
+                    pace = SchedulePaceLocked();
+            }
         }
 
         if (next is not null)
             _ = SendCallAsync(next);
+        else if (pace > TimeSpan.Zero)
+            _ = SendAfterPaceAsync(pace);
 
         bool cancelled = failure is OperationCanceledException && call.Token.IsCancellationRequested;
         for (int i = 0; i < call.Entries.Length; i++)
