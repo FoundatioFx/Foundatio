@@ -424,7 +424,7 @@ public class MessageProcessorTests : TestWithLoggingBase
         Assert.Equal([(0, 1), (1, 1), (2, 1), (3, 1)], handled);
         Assert.DoesNotContain(settled, s => s.MessageId == "held");
         Assert.Equal(1, _transport.GetMessageCount(source));
-        Assert.Equal(1, status.GetProcessors().Single().Active);
+        Assert.Equal((0, 1), (status.GetProcessors().Single().Active, status.GetProcessors().Single().Held));
 
         var stopwatch = Stopwatch.StartNew();
         await consumer.DisposeAsync();
@@ -516,9 +516,9 @@ public class MessageProcessorTests : TestWithLoggingBase
         var status = consumer.Services.GetRequiredService<MessagingStatus>();
 
         await consumer.Client.SendAsync(new RenewedCommand(1), cancellationToken: TestCancellationToken);
-        await WaitForAsync(() => Volatile.Read(ref attempts) == 1 && status.GetProcessors().Single().Active == 1, TimeSpan.FromSeconds(10));
+        await WaitForAsync(() => Volatile.Read(ref attempts) == 1 && status.GetProcessors().Single().Held == 1, TimeSpan.FromSeconds(10));
         Volatile.Write(ref revoked, true);
-        await WaitForAsync(() => status.GetProcessors().Single().Active == 0, TimeSpan.FromSeconds(10));
+        await WaitForAsync(() => status.GetProcessors().Single() is { Active: 0, Held: 0 }, TimeSpan.FromSeconds(10));
 
         Assert.Empty(settled);
         Assert.Equal(1, Volatile.Read(ref attempts));
@@ -1580,7 +1580,7 @@ public class MessageProcessorTests : TestWithLoggingBase
         failing.SetResult();
         await WaitForAsync(() => handled.Contains((1, 1)) && processor.InFlight == 1, TimeSpan.FromSeconds(5));
         var status = processor.GetStatus();
-        Assert.Equal((1, 0), (status.Active, status.Buffered));
+        Assert.Equal((0, 1, 0), (status.Active, status.Held, status.Buffered));
         Assert.DoesNotContain(settled, s => s.MessageId == "held");
         Assert.Contains(("complete", "next"), settled);
 
