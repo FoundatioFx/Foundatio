@@ -51,6 +51,27 @@ public sealed record SqsMessageTransportOptions
     public Func<MessageDestination, bool>? FifoWhere { get; init; }
 
     /// <summary>
+    /// The SQS redrive policy's <c>maxReceiveCount</c>: after SQS has handed a message out this many times without it
+    /// being settled, SQS moves it to its source's dead-letter queue itself. A backstop for a message whose handler
+    /// crashes the process (out of memory, a stack overflow, a native crash) before Foundatio can dead-letter it,
+    /// which would otherwise be received and crash a process forever. Set on the queues of queues and durable
+    /// subscriptions when the transport first uses them, including queues created before; null leaves their redrive
+    /// policies as they are. At most 1,000. Defaults to 100.
+    /// </summary>
+    /// <remarks>
+    /// Keep it above the largest <c>MaxAttempts</c> of the source's handlers plus 10, where Foundatio dead-letters a
+    /// message it keeps receiving without settling it, with its reason and <c>IDeadLetterHandler</c>; lower, and SQS
+    /// moves such a message itself, without either. Dead-letter receivers report a reason saying SQS moved it. It also
+    /// catches a crash Foundatio cannot see, such as one while reading the message. Leave more room where messages
+    /// wait long: SQS counts every receive, including the hides of a long delay (one per 11 hours, about 30 for 13
+    /// days) and, on FIFO queues, the hides of an earlier message of the group.
+    /// </remarks>
+    public int? MaxReceiveCount { get; init; } = DefaultMaxReceiveCount;
+
+    /// <summary>The default <see cref="MaxReceiveCount"/>.</summary>
+    public const int DefaultMaxReceiveCount = 100;
+
+    /// <summary>
     /// How long an instance subscription queue survives without a heartbeat. Its receiver tags the queue every third
     /// of this time; once the heartbeat is older than this (the process stopped), the next instance receiver for the
     /// topic unsubscribes and deletes the queue.
@@ -73,6 +94,7 @@ public sealed record SqsMessageTransportOptions
             .Append(", ").Append(nameof(Prefix)).Append(" = ").Append(Prefix)
             .Append(", ").Append(nameof(Fifo)).Append(" = ").Append(Fifo)
             .Append(", ").Append(nameof(FifoWhere)).Append(" = ").Append(FifoWhere)
+            .Append(", ").Append(nameof(MaxReceiveCount)).Append(" = ").Append(MaxReceiveCount)
             .Append(", ").Append(nameof(InstanceSubscriptionTimeout)).Append(" = ").Append(InstanceSubscriptionTimeout)
             .Append(", ").Append(nameof(TimeProvider)).Append(" = ").Append(TimeProvider)
             .Append(", ").Append(nameof(LoggerFactory)).Append(" = ").Append(LoggerFactory);

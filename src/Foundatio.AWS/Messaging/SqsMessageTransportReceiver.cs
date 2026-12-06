@@ -369,7 +369,7 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
                 LeaseDeadline = leaseDeadline,
                 MessageId = decoded.MessageId,
                 Body = decoded.Body,
-                Headers = decoded.Headers,
+                Headers = Source.Kind == MessageSourceKind.DeadLetter ? WithDeadLetterReason(decoded.Headers) : decoded.Headers,
                 GroupKey = decoded.GroupKey,
                 DeliveryCount = deliveryCount,
                 EnqueuedAt = sentTimestamp is { } sent ? DateTimeOffset.FromUnixTimeMilliseconds(sent) : null
@@ -383,6 +383,22 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
             await SetAsideAsync(setAside, now, leaseStarted).AnyContext();
 
         return result;
+    }
+
+    /// <summary>
+    /// The headers of a dead letter, with a reason for one SQS moved itself under the source queue's redrive policy,
+    /// which keeps the message as it was sent.
+    /// </summary>
+    private IReadOnlyDictionary<string, string> WithDeadLetterReason(IReadOnlyDictionary<string, string> headers)
+    {
+        if (headers.ContainsKey(KnownHeaders.DeadLetterReason))
+            return headers;
+
+        return new Dictionary<string, string>(headers, StringComparer.Ordinal)
+        {
+            [KnownHeaders.DeadLetterReason] = $"SQS moved it here after handing it out {_transport.Options.MaxReceiveCount?.ToString(CultureInfo.InvariantCulture) ?? "the redrive policy's maxReceiveCount"} " +
+                "times without it being settled (the queue's redrive policy); the process may have crashed handling it."
+        };
     }
 
     /// <summary>

@@ -79,8 +79,8 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
 
         using var sqs = CreateSqsClient();
         var queueUrls = (await sqs.ListQueuesAsync(new ListQueuesRequest { QueueNamePrefix = NamePrefix + name }, TestCancellationToken)).QueueUrls ?? [];
-        Assert.Equal(5, queueUrls.Count);
-        Assert.Equal(3, queueUrls.Count(url => url.EndsWith(".fifo", StringComparison.Ordinal)));
+        Assert.Equal(8, queueUrls.Count);
+        Assert.Equal(4, queueUrls.Count(url => url.EndsWith(".fifo", StringComparison.Ordinal)));
         Assert.All(queueUrls.Where(url => url.EndsWith(".fifo", StringComparison.Ordinal)), url => Assert.Contains("-ordered", url));
         Assert.EndsWith("/" + NamePrefix + ordered + ".fifo", queueUrls.Single(url => url.Contains("-ordered") && !url.Contains("dlq") && !url.Contains("sub")));
 
@@ -91,6 +91,64 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
         Assert.True(transport.Capabilities is { OrderedGroups: false, Deduplication: false });
         var orderedStats = await ((IMessageTransport)transport).GetStatsAsync(MessageSource.Queue(ordered), TestCancellationToken);
         Assert.Null(orderedStats!.Delayed);
+    }
+
+    [Fact]
+    public async Task MaxReceiveCount_MessageHandedOutThatOftenWithoutBeingSettled_IsMovedToTheDeadLetterQueueWithAReason()
+    {
+        // Arrange: a process that crashes handling a message never settles it.
+        var source = MessageSource.Queue(NewName("redrive"));
+        var transport = Track(new SqsMessageTransport(CreateOptions() with { MaxReceiveCount = 2 }));
+        var options = new ReceiverOptions { LeaseDuration = TimeSpan.FromSeconds(1) };
+        await transport.SendAsync(MessageDestination.Queue(source.Name), [Message("crashes", "poison")], TestCancellationToken);
+
+        // Act
+        for (int receive = 1; receive <= 2; receive++)
+        {
+            var receiver = await transport.CreateReceiverAsync(source, options, TestCancellationToken);
+            var message = await ReceiveOneAsync(receiver);
+            Assert.Equal(receive, message.DeliveryCount);
+            await receiver.AbandonAsync(message, TimeSpan.Zero, TestCancellationToken);
+            await receiver.DisposeAsync();
+        }
+
+        // Assert
+        await using var queue = await transport.CreateReceiverAsync(source, options, TestCancellationToken);
+        Assert.Empty(await queue.ReceiveAsync(10, TimeSpan.FromSeconds(2), TestCancellationToken));
+        await using var deadLetters = await transport.CreateReceiverAsync(MessageSource.DeadLetter(source), options, TestCancellationToken);
+        var deadLetter = await ReceiveOneAsync(deadLetters);
+        Assert.Equal("poison", deadLetter.MessageId);
+        Assert.Contains("SQS moved it here after handing it out 2 times", deadLetter.Headers[KnownHeaders.DeadLetterReason]);
+    }
+
+    [Fact]
+    public async Task MaxReceiveCount_OnQueuesCreatedWithoutARedrivePolicy_IsSetWhenTheTransportFirstUsesThem()
+    {
+        // Arrange: queues an older version created.
+        string name = NewName("redrive-existing");
+        using var sqs = CreateSqsClient();
+        var attributes = Fifo ? new Dictionary<string, string> { [QueueAttributeName.FifoQueue] = "true" } : null;
+        string queueUrl = (await sqs.CreateQueueAsync(new CreateQueueRequest { QueueName = NamePrefix + name + Suffix, Attributes = attributes }, TestCancellationToken)).QueueUrl;
+        var unmanaged = Track(new SqsMessageTransport(CreateOptions() with { MaxReceiveCount = null }));
+        await (await unmanaged.CreateReceiverAsync(MessageSource.Subscription(name, "audit"), new ReceiverOptions { LeaseDuration = TimeSpan.FromSeconds(30) }, TestCancellationToken)).DisposeAsync();
+        string subscriptionUrl = Assert.Single(WithoutDeadLetterQueues((await sqs.ListQueuesAsync(new ListQueuesRequest { QueueNamePrefix = $"{NamePrefix}{name}-audit" }, TestCancellationToken)).QueueUrls));
+        Assert.Null(await GetRedrivePolicyAsync(sqs, subscriptionUrl));
+
+        // Act
+        await Transport.SendAsync(MessageDestination.Queue(name), [Message("one")], TestCancellationToken);
+        await (await CreateReceiverAsync(MessageSource.Subscription(name, "audit"))).DisposeAsync();
+
+        // Assert
+        var queuePolicy = await GetRedrivePolicyAsync(sqs, queueUrl);
+        Assert.NotNull(queuePolicy);
+        Assert.EndsWith($":{NamePrefix}{name}-dlq-", queuePolicy["deadLetterTargetArn"]!.GetValue<string>()[..^(12 + Suffix.Length)]);
+        Assert.Equal("100", queuePolicy["maxReceiveCount"]!.ToString());
+        var subscriptionPolicy = await GetRedrivePolicyAsync(sqs, subscriptionUrl);
+        Assert.NotNull(subscriptionPolicy);
+        string deadLetterArn = subscriptionPolicy["deadLetterTargetArn"]!.GetValue<string>();
+        string deadLetterName = deadLetterArn[(deadLetterArn.LastIndexOf(':') + 1)..];
+        Assert.NotNull((await sqs.GetQueueUrlAsync(deadLetterName, TestCancellationToken)).QueueUrl);
+        Assert.Equal(Fifo, deadLetterName.EndsWith(".fifo", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -130,7 +188,8 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
             using var sqs = CreateSqsClient();
             var created = (await sqs.ListQueuesAsync(new ListQueuesRequest { QueueNamePrefix = NamePrefix + name, MaxResults = 1000 }, TestCancellationToken)).QueueUrls ?? [];
             var queueNames = created.Select(url => url[(url.LastIndexOf('/') + 1)..]).ToList();
-            Assert.Equal(receivers.Count, queueNames.Count);
+            Assert.Equal(receivers.Count * 2, queueNames.Count); // and each source's dead-letter queue, for its redrive policy
+            Assert.Equal(queueNames.Count, queueNames.Distinct().Count());
             Assert.All(queueNames, n => Assert.Matches(Fifo ? "^[A-Za-z0-9_-]{1,75}\\.fifo$" : "^[A-Za-z0-9_-]{1,80}$", n));
         }
         finally
@@ -285,7 +344,7 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
         string topic = NewName("long-delay");
         await using var receiver = await transport.CreateReceiverAsync(MessageSource.Subscription(topic, "later"), new ReceiverOptions { LeaseDuration = TimeSpan.FromSeconds(1) }, TestCancellationToken);
         using var sqs = CreateSqsClient();
-        string queueUrl = Assert.Single((await sqs.ListQueuesAsync(new ListQueuesRequest { QueueNamePrefix = $"{NamePrefix}{topic}-later" }, TestCancellationToken)).QueueUrls ?? []);
+        string queueUrl = Assert.Single(WithoutDeadLetterQueues((await sqs.ListQueuesAsync(new ListQueuesRequest { QueueNamePrefix = $"{NamePrefix}{topic}-later" }, TestCancellationToken)).QueueUrls));
 
         // Act: SQS hides a message for at most 12 hours, so this one is hidden again when it next appears.
         await transport.SendAsync(MessageDestination.Topic(topic), [Message("tomorrow") with { DeliverAt = DateTimeOffset.UtcNow.AddHours(13) }], TestCancellationToken);
@@ -850,7 +909,7 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
         await (await CreateReceiverAsync(source)).DisposeAsync();
         using var sqs = CreateSqsClient();
         using var sns = CreateSnsClient();
-        string queueUrl = Assert.Single((await sqs.ListQueuesAsync(new ListQueuesRequest { QueueNamePrefix = $"{NamePrefix}{topic}-audit" }, TestCancellationToken)).QueueUrls ?? []);
+        string queueUrl = Assert.Single(WithoutDeadLetterQueues((await sqs.ListQueuesAsync(new ListQueuesRequest { QueueNamePrefix = $"{NamePrefix}{topic}-audit" }, TestCancellationToken)).QueueUrls));
         Assert.Single(await ListSubscriptionsAsync(sns, topic));
 
         // Act
@@ -1108,9 +1167,10 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
         await using var receiver = await transport.CreateReceiverAsync(source, new ReceiverOptions(), TestCancellationToken);
 
         // Assert
-        var created = Assert.Single(sqsInterceptor.RequestsOf<CreateQueueRequest>());
+        // A durable subscription's dead-letter queue is created with it, for the redrive policy.
+        var created = Assert.Single(sqsInterceptor.RequestsOf<CreateQueueRequest>(), r => !r.QueueName.Contains("-dlq-", StringComparison.Ordinal));
         string policy = Assert.Contains(QueueAttributeName.Policy, created.Attributes ?? []);
-        Assert.Empty(sqsInterceptor.RequestsOf<SetQueueAttributesRequest>());
+        Assert.DoesNotContain(sqsInterceptor.RequestsOf<SetQueueAttributesRequest>(), r => r.Attributes.ContainsKey(QueueAttributeName.Policy));
 
         using var sqs = CreateSqsClient();
         using var sns = CreateSnsClient();
@@ -1164,7 +1224,7 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
         var source = MessageSource.Subscription(topic, "audit");
         await (await CreateReceiverAsync(source)).DisposeAsync();
         using var sqs = CreateSqsClient();
-        string queueUrl = Assert.Single((await sqs.ListQueuesAsync(new ListQueuesRequest { QueueNamePrefix = $"{NamePrefix}{topic}-audit" }, TestCancellationToken)).QueueUrls ?? []);
+        string queueUrl = Assert.Single(WithoutDeadLetterQueues((await sqs.ListQueuesAsync(new ListQueuesRequest { QueueNamePrefix = $"{NamePrefix}{topic}-audit" }, TestCancellationToken)).QueueUrls));
         string queueArn = (await sqs.GetQueueAttributesAsync(queueUrl, [QueueAttributeName.QueueArn], TestCancellationToken)).Attributes[QueueAttributeName.QueueArn];
         string operatorPolicy = new JsonObject
         {
@@ -1446,6 +1506,16 @@ public class SqsMessageTransportTests(ITestOutputHelper output) : MessageTranspo
 
         Assert.Equal(expected, stats);
     }
+
+    private async Task<JsonNode?> GetRedrivePolicyAsync(IAmazonSQS sqs, string queueUrl)
+    {
+        var attributes = await sqs.GetQueueAttributesAsync(queueUrl, [QueueAttributeName.RedrivePolicy], TestCancellationToken);
+        return attributes.Attributes?.GetValueOrDefault(QueueAttributeName.RedrivePolicy) is { Length: > 0 } policy ? JsonNode.Parse(policy) : null;
+    }
+
+    /// <summary>The queue URLs that are not the dead-letter queue of a source, which the redrive policy creates with it.</summary>
+    protected static List<string> WithoutDeadLetterQueues(List<string>? queueUrls) =>
+        (queueUrls ?? []).Where(url => !url[(url.LastIndexOf('/') + 1)..].Contains("-dlq", StringComparison.Ordinal)).ToList();
 
     /// <summary>What SQS counts against its size limit: the body plus every attribute's name, data type and value.</summary>
     private static long GetSqsSize(Amazon.SQS.Model.Message message) => Encoding.UTF8.GetByteCount(message.Body) + (message.MessageAttributes ?? new()).Sum(a =>

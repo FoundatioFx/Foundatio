@@ -126,6 +126,11 @@ public sealed class SqsMessageTransport : IMessageTransport
         Options = options ?? new SqsMessageTransportOptions();
         SqsMessageTransportNames.ValidatePrefix(Options.Prefix, nameof(options));
         ArgumentOutOfRangeException.ThrowIfLessThan(Options.InstanceSubscriptionTimeout, TimeSpan.FromSeconds(1), nameof(options));
+        if (Options.MaxReceiveCount is { } maxReceiveCount)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(maxReceiveCount, 1, nameof(options));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(maxReceiveCount, 1000, nameof(options));
+        }
 
         Sqs = sqs;
         Sns = sns;
@@ -182,7 +187,7 @@ public sealed class SqsMessageTransport : IMessageTransport
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            await SubscribeAsync(subscription.Topic!, _names.Subscription(subscription.Topic!, subscription.Name), cancellationToken).AnyContext();
+            await SubscribeAsync(subscription, _names.Subscription(subscription.Topic!, subscription.Name), cancellationToken).AnyContext();
         }
         catch (AmazonServiceException ex)
         {
@@ -207,12 +212,13 @@ public sealed class SqsMessageTransport : IMessageTransport
             switch (destination.Kind)
             {
                 case MessageDestinationKind.Queue:
-                    await SendToQueueAsync(_names.Queue(destination.Name), encoded, cancellationToken).AnyContext();
+                    await SendToQueueAsync(_names.Queue(destination.Name), encoded, cancellationToken, _names.DeadLetter(MessageSource.Queue(destination.Name))).AnyContext();
                     break;
                 case MessageDestinationKind.Subscription:
+                    var subscription = MessageSource.Subscription(destination.TopicName!, destination.Name);
                     string queueName = _names.Subscription(destination.TopicName!, destination.Name);
-                    await SubscribeAsync(destination.TopicName!, queueName, cancellationToken).AnyContext();
-                    await SendToQueueAsync(queueName, encoded, cancellationToken).AnyContext();
+                    await SubscribeAsync(subscription, queueName, cancellationToken).AnyContext();
+                    await SendToQueueAsync(queueName, encoded, cancellationToken, _names.DeadLetter(subscription)).AnyContext();
                     break;
                 default:
                     await PublishAsync(_names.Topic(destination.Name), encoded, cancellationToken).AnyContext();
@@ -463,7 +469,8 @@ public sealed class SqsMessageTransport : IMessageTransport
 
     private async Task<SqsMessageReceiver> CreateQueueReceiverAsync(MessageSource source, ReceiverOptions options, string queueName, CancellationToken cancellationToken)
     {
-        string queueUrl = await GetQueueUrlAsync(queueName, cancellationToken).AnyContext();
+        string? deadLetterQueueName = source.Kind == MessageSourceKind.DeadLetter ? null : _names.DeadLetter(source);
+        string queueUrl = await GetQueueUrlAsync(queueName, cancellationToken, deadLetterQueueName: deadLetterQueueName).AnyContext();
         long? purgedBefore = await GetPurgedBeforeAsync(queueUrl, cancellationToken).AnyContext();
         return new SqsMessageReceiver(this, source, options, queueUrl, _names.DeadLetter(source), null, purgedBefore);
     }
@@ -471,7 +478,7 @@ public sealed class SqsMessageTransport : IMessageTransport
     private async Task<SqsMessageReceiver> CreateSubscriptionReceiverAsync(MessageSource source, ReceiverOptions options, CancellationToken cancellationToken)
     {
         string queueName = _names.Subscription(source.Topic!, source.Name);
-        await SubscribeAsync(source.Topic!, queueName, cancellationToken).AnyContext();
+        await SubscribeAsync(source, queueName, cancellationToken).AnyContext();
         return await CreateQueueReceiverAsync(source, options, queueName, cancellationToken).AnyContext();
     }
 
@@ -512,14 +519,15 @@ public sealed class SqsMessageTransport : IMessageTransport
         return new SqsMessageReceiver(this, source, options, created.QueueUrl, null, instance, null);
     }
 
-    private async Task SendToQueueAsync(string queueName, IReadOnlyList<SqsEncodedMessage> messages, CancellationToken cancellationToken)
+    /// <summary>Sends to the queue, creating it if needed, with a redrive policy to <paramref name="deadLetterQueueName"/> if given.</summary>
+    private async Task SendToQueueAsync(string queueName, IReadOnlyList<SqsEncodedMessage> messages, CancellationToken cancellationToken, string? deadLetterQueueName = null)
     {
         foreach (var batch in Batch(messages))
         {
             var pending = batch;
             for (int attempt = 1; ; attempt++)
             {
-                string queueUrl = await GetQueueUrlAsync(queueName, cancellationToken).AnyContext();
+                string queueUrl = await GetQueueUrlAsync(queueName, cancellationToken, deadLetterQueueName: deadLetterQueueName).AnyContext();
                 SendMessageBatchResponse response;
                 try
                 {
@@ -629,9 +637,13 @@ public sealed class SqsMessageTransport : IMessageTransport
             yield return batch;
     }
 
-    /// <summary>Returns the queue's URL, creating the queue if needed, with the policy letting <paramref name="topicArn"/> send to it if given.</summary>
-    private Task<string> GetQueueUrlAsync(string queueName, CancellationToken cancellationToken, string? topicArn = null) =>
-        GetOrCreateAsync(_queueUrls, queueName, () => ResolveQueueUrlAsync(queueName, topicArn), cancellationToken);
+    /// <summary>
+    /// Returns the queue's URL, creating the queue if needed, with the policy letting <paramref name="topicArn"/> send to
+    /// it if given. With <paramref name="deadLetterQueueName"/>, the queue of a source, it gets the redrive policy to that
+    /// queue, whether it is created or already exists. Resolved once per queue and transport.
+    /// </summary>
+    private Task<string> GetQueueUrlAsync(string queueName, CancellationToken cancellationToken, string? topicArn = null, string? deadLetterQueueName = null) =>
+        GetOrCreateAsync(_queueUrls, queueName, () => ResolveQueueUrlAsync(queueName, topicArn, deadLetterQueueName), cancellationToken);
 
     /// <summary>Returns the queue's URL without creating it, or <c>null</c> when it does not exist. A URL found is cached.</summary>
     private async Task<string?> FindQueueUrlAsync(string queueName, CancellationToken cancellationToken)
@@ -692,7 +704,57 @@ public sealed class SqsMessageTransport : IMessageTransport
             return response.TopicArn;
         }, cancellationToken);
 
-    private async Task<string> ResolveQueueUrlAsync(string queueName, string? topicArn)
+    private async Task<string> ResolveQueueUrlAsync(string queueName, string? topicArn, string? deadLetterQueueName)
+    {
+        string queueUrl = await FindOrCreateQueueAsync(queueName, topicArn).AnyContext();
+        if (deadLetterQueueName is not null)
+            await EnsureRedrivePolicyAsync(queueName, queueUrl, deadLetterQueueName).AnyContext();
+
+        return queueUrl;
+    }
+
+    /// <summary>
+    /// Sets the redrive policy that moves a message of the queue to <paramref name="deadLetterQueueName"/> once SQS has
+    /// handed it out <see cref="SqsMessageTransportOptions.MaxReceiveCount"/> times, creating that queue, unless the
+    /// queue already has it. A failure is logged, not thrown: the policy is a backstop, and Foundatio dead-letters
+    /// messages itself.
+    /// </summary>
+    private async Task EnsureRedrivePolicyAsync(string queueName, string queueUrl, string deadLetterQueueName)
+    {
+        if (Options.MaxReceiveCount is not { } maxReceiveCount)
+            return;
+
+        try
+        {
+            var attributes = await WhenQueueIsUsableAsync(() => Sqs.GetQueueAttributesAsync(new GetQueueAttributesRequest
+            {
+                QueueUrl = queueUrl,
+                AttributeNames = [QueueAttributeName.QueueArn, QueueAttributeName.RedrivePolicy]
+            }), CancellationToken.None).AnyContext();
+
+            if (attributes.Attributes?.GetValueOrDefault(QueueAttributeName.QueueArn) is not { } queueArn
+                || SqsMessageTransportRedrive.GetQueueArn(queueArn, deadLetterQueueName) is not { } deadLetterQueueArn)
+                return;
+
+            if (SqsMessageTransportRedrive.Matches(attributes.Attributes.GetValueOrDefault(QueueAttributeName.RedrivePolicy), deadLetterQueueArn, maxReceiveCount))
+                return;
+
+            await GetQueueUrlAsync(deadLetterQueueName, CancellationToken.None).AnyContext();
+            await Sqs.SetQueueAttributesAsync(new SetQueueAttributesRequest
+            {
+                QueueUrl = queueUrl,
+                Attributes = new Dictionary<string, string> { [QueueAttributeName.RedrivePolicy] = SqsMessageTransportRedrive.Create(deadLetterQueueArn, maxReceiveCount) }
+            }).AnyContext();
+
+            Logger.LogDebug("Set the redrive policy of queue {QueueName} to move messages to {DeadLetterQueueName} after {MaxReceiveCount} receives", queueName, deadLetterQueueName, maxReceiveCount);
+        }
+        catch (AmazonServiceException ex)
+        {
+            Logger.LogWarning(ex, "Could not set the redrive policy of queue {QueueName}; a message whose handler crashes the process is still dead-lettered by Foundatio", queueName);
+        }
+    }
+
+    private async Task<string> FindOrCreateQueueAsync(string queueName, string? topicArn)
     {
         try
         {
@@ -768,10 +830,10 @@ public sealed class SqsMessageTransport : IMessageTransport
     /// subscription, not cached, so a subscription deleted by another process is restored; SNS returns the existing
     /// subscription when there is one.
     /// </summary>
-    private async Task SubscribeAsync(string topic, string queueName, CancellationToken cancellationToken)
+    private async Task SubscribeAsync(MessageSource subscription, string queueName, CancellationToken cancellationToken)
     {
-        string topicArn = await GetTopicArnAsync(_names.Topic(topic), cancellationToken).AnyContext();
-        string queueUrl = await GetQueueUrlAsync(queueName, cancellationToken, topicArn).AnyContext();
+        string topicArn = await GetTopicArnAsync(_names.Topic(subscription.Topic!), cancellationToken).AnyContext();
+        string queueUrl = await GetQueueUrlAsync(queueName, cancellationToken, topicArn, _names.DeadLetter(subscription)).AnyContext();
         await SubscribeQueueAsync(queueUrl, topicArn, cancellationToken).AnyContext();
     }
 

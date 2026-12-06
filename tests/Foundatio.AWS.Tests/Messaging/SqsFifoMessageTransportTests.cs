@@ -34,7 +34,7 @@ public class SqsFifoMessageTransportTests(ITestOutputHelper output) : SqsMessage
         using var sqs = CreateSqsClient();
         using var sns = CreateSnsClient();
         var queueUrls = (await sqs.ListQueuesAsync(new ListQueuesRequest { QueueNamePrefix = NamePrefix + name }, TestCancellationToken)).QueueUrls ?? [];
-        Assert.Equal(3, queueUrls.Count);
+        Assert.Equal(4, queueUrls.Count);
         foreach (string queueUrl in queueUrls)
         {
             Assert.EndsWith(".fifo", queueUrl);
