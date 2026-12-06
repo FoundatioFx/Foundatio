@@ -21,6 +21,12 @@ public class KafkaMessageTransportTests(ITestOutputHelper output) : MessageTrans
 
     protected override TimeSpan DeliveryTimeout => TimeSpan.FromSeconds(20);
 
+    /// <summary>
+    /// A crashed receiver writes nothing to the state topic, so the records it held are read again from the committed
+    /// offset with the delivery count they were last released with.
+    /// </summary>
+    protected override bool DeliveryCountSurvivesACrash => false;
+
     protected override IMessageTransport CreateTransport() => new KafkaMessageTransport(CreateOptions());
 
     [Theory]

@@ -103,6 +103,21 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
     /// </summary>
     protected virtual bool StaleCompleteMayRemoveTheMessage => false;
 
+    /// <summary>
+    /// True when <see cref="IncomingMessage.DeliveryCount"/> also counts a delivery whose process crashed while holding
+    /// it, so the count keeps growing while a handler that kills its process crash-loops, and Foundatio can dead-letter
+    /// the message. False for a broker that tracks progress by offset and restarts the count after a crash (Kafka),
+    /// which skips the tests of it. True by default.
+    /// </summary>
+    protected virtual bool DeliveryCountSurvivesACrash => true;
+
+    /// <summary>
+    /// How many times the broker delivers a message before it dead-letters it on its own, as a Service Bus entity's
+    /// <c>MaxDeliveryCount</c> does, or null when it never does (the default). Skips the end-to-end crash-loop test when
+    /// the broker would dead-letter the message before Foundatio does.
+    /// </summary>
+    protected virtual int? BrokerMaxDeliveryCount => null;
+
     /// <summary>The transport under test, created by <see cref="CreateTransport"/> on first use and disposed after the test.</summary>
     protected IMessageTransport Transport => _transport ??= Track(CreateTransport());
 
@@ -514,6 +529,47 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
         finally
         {
             await stopped.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A message whose processes keep crashing while they hold it, never settling or releasing it, is delivered again
+    /// each time with a higher delivery count, to a new transport over the same broker. A crash leaves the leases to
+    /// lapse, or, without <see cref="TransportCapabilities.LeaseExpiration"/>, closes the connection.
+    /// </summary>
+    [Fact]
+    public async Task DeliveryCount_WhenProcessesKeepCrashingWhileHoldingTheMessage_KeepsGrowing()
+    {
+        Assert.SkipUnless(DeliveryCountSurvivesACrash, "The transport's delivery count does not survive a crash.");
+        var source = MessageSource.Queue(NewName("crashes"));
+        DeleteAfterTest(source);
+        await Transport.SendAsync(MessageDestination.Queue(source.Name), [Message("crash", "id-crash")], TestCancellationToken);
+
+        var processes = new List<CrashingTransport>();
+        try
+        {
+            int previous = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                var process = new CrashingTransport(CreatePeerTransport());
+                processes.Add(process);
+                var receiver = await process.CreateReceiverAsync(source, new ReceiverOptions { LeaseDuration = ShortLease }, TestCancellationToken);
+                var held = await ReceiveOneAsync(receiver, ShortLease + DeliveryTimeout);
+                Assert.Equal("id-crash", held.MessageId);
+                Assert.True(held.DeliveryCount > previous, $"DeliveryCount stayed at {held.DeliveryCount} after {i} crashes.");
+                previous = held.DeliveryCount;
+                await process.CrashAsync();
+            }
+
+            await using var survivor = await CreateReceiverAsync(source);
+            var message = await ReceiveOneAsync(survivor, ShortLease + DeliveryTimeout);
+            Assert.True(message.DeliveryCount > previous, $"DeliveryCount stayed at {message.DeliveryCount} after the third crash.");
+            await survivor.CompleteAsync(message, TestCancellationToken);
+        }
+        finally
+        {
+            foreach (var process in processes)
+                await process.DisposeAsync();
         }
     }
 
@@ -2014,6 +2070,74 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
         Assert.Equal(name, deadLetter.Headers[KnownHeaders.MessageType]);
     }
 
+    /// <summary>
+    /// End to end: a message whose handler kills its process every time is dead-lettered without running the handler
+    /// again once its deliveries pass the retry policy's attempts plus the allowance for deliveries that are not
+    /// attempts, and its dead-letter handler runs. The test releases the message unsettled until at most the last two
+    /// deliveries within the limit are left; each of those crashes a process, whose lease then lapses, and the next
+    /// process dead-letters the message.
+    /// </summary>
+    [Fact]
+    public async Task Messaging_HandlerThatCrashesTheProcessEveryTime_IsDeadLetteredOnceDeliveriesPassTheLimit()
+    {
+        Assert.SkipUnless(DeliveryCountSurvivesACrash, "The transport's delivery count does not survive a crash.");
+        const int crashes = 2;
+        var policy = RetryPolicy.None;
+        int limit = policy.MaxAttempts + MessageDispatcher.MaxUncountedDeliveries;
+        Assert.SkipWhen(BrokerMaxDeliveryCount <= limit, $"The broker dead-letters a message after {BrokerMaxDeliveryCount} deliveries, before Foundatio would.");
+        string name = NewName("crash-loop");
+        var source = MessageSource.Queue(name);
+        DeleteAfterTest(source);
+        var log = new CrashLog();
+        await using (var web = await MessagingTestHost.StartAsync(Transport, Log, "web", m => m.MapMessage<ConformanceMessage>(name)))
+            await web.Client.SendAsync(new ConformanceMessage(1), cancellationToken: TestCancellationToken);
+
+        await using (var receiver = await CreateReceiverAsync(source))
+        {
+            IncomingMessage delivery;
+            while ((delivery = await ReceiveOneAsync(receiver)).DeliveryCount < limit - crashes)
+                await receiver.AbandonAsync(delivery, TimeSpan.Zero, TestCancellationToken);
+
+            await receiver.AbandonAsync(delivery, TimeSpan.Zero, TestCancellationToken);
+        }
+
+        await using var deadLetters = await CreateReceiverAsync(MessageSource.DeadLetter(source));
+        var processes = new List<(MessagingTestHost Host, CrashingTransport Transport)>();
+        try
+        {
+            // Processes that may crash lease briefly, so their leases lapse soon; the one that dead-letters leases as usual.
+            while (!log.DeadLettered.Task.IsCompleted)
+            {
+                Assert.True(processes.Count <= crashes, $"The message was not dead-lettered after {processes.Count} processes; their handlers saw attempts {String.Join(", ", log.Attempts)}.");
+                bool mayCrash = log.Attempts.IsEmpty || log.Attempts.Last() < limit;
+                var process = new CrashingTransport(CreatePeerTransport());
+                var host = await MessagingTestHost.StartAsync(process, Log, "worker", m => m
+                    .MapMessage<ConformanceMessage>(name)
+                    .AddConsumer<CrashingHandler>(new HandlerOptions { RetryPolicy = policy, MaxConcurrency = 1, LeaseDuration = mayCrash ? ShortLease : null }),
+                    s => s.AddSingleton(log).AddSingleton(process));
+                processes.Add((host, process));
+                await Task.WhenAny(process.Crashed.Task, log.DeadLettered.Task).WaitAsync(ShortLease + DeliveryTimeout * 2, TestCancellationToken);
+            }
+
+            string reason = await log.DeadLettered.Task;
+            var deadLetter = await ReceiveOneAsync(deadLetters, DeliveryTimeout);
+
+            Assert.InRange(log.Attempts.Count, 1, crashes);
+            Assert.All(log.Attempts, attempt => Assert.InRange(attempt, limit - crashes + 1, limit));
+            Assert.Contains("the process may have crashed handling it", reason);
+            Assert.Equal(reason, deadLetter.Headers[KnownHeaders.DeadLetterReason]);
+            await deadLetters.CompleteAsync(deadLetter, TestCancellationToken);
+        }
+        finally
+        {
+            foreach (var (host, process) in processes)
+            {
+                await host.DisposeAsync();
+                await process.DisposeAsync();
+            }
+        }
+    }
+
     /// <summary>End to end: a delayed send is handled no earlier than its delay.</summary>
     [Fact]
     public async Task Messaging_DelayedSendIsHandledAfterTheDelay()
@@ -2549,6 +2673,149 @@ public abstract class MessageTransportTestsBase : TestWithLoggingBase
     }
 
     private static string PadToMaxIdLength(string prefix, char fill) => prefix + new string(fill, OutgoingMessage.MaxIdLength - prefix.Length);
+
+    /// <summary>What the crash-loop test's handlers saw: the attempts that crashed, and the dead-letter reason.</summary>
+    private sealed class CrashLog
+    {
+        public ConcurrentQueue<int> Attempts { get; } = new();
+        public TaskCompletionSource<string> DeadLettered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>Crashes its host's process on every attempt, and records the dead letter.</summary>
+    private sealed class CrashingHandler(CrashLog log, CrashingTransport process) : IMessageHandler<ConformanceMessage>, IDeadLetterHandler<ConformanceMessage>
+    {
+        public async Task HandleAsync(ConformanceMessage message, IMessageContext context, CancellationToken cancellationToken)
+        {
+            log.Attempts.Enqueue(context.Attempt);
+            await process.CrashAsync();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        public Task OnDeadLetteredAsync(ConformanceMessage message, IMessageContext context, string reason, Exception? exception, CancellationToken cancellationToken)
+        {
+            log.DeadLettered.TrySetResult(reason);
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>
+    /// One process's transport, which can crash. From <see cref="CrashAsync"/> on, its receivers hand out, settle and
+    /// renew nothing, and disposing them releases nothing, as if the process had died. A transport whose leases expire
+    /// stays open until the test ends, so the crashed process's leases lapse; one without lease expiry is disposed at
+    /// once, as the broker sees the connection of a crashed process close.
+    /// </summary>
+    private sealed class CrashingTransport(IMessageTransport inner) : IMessageTransport
+    {
+        private readonly CancellationTokenSource _crashed = new();
+        private int _disposed;
+
+        /// <summary>Completes when the process crashes.</summary>
+        public TaskCompletionSource Crashed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TransportCapabilities Capabilities => inner.Capabilities;
+
+        public async Task CrashAsync()
+        {
+            await _crashed.CancelAsync();
+            if (!inner.Capabilities.LeaseExpiration)
+                await DisposeInnerAsync();
+
+            Crashed.TrySetResult();
+        }
+
+        public Task SendAsync(MessageDestination destination, IReadOnlyList<OutgoingMessage> messages, CancellationToken cancellationToken = default)
+        {
+            ThrowIfCrashed();
+            return inner.SendAsync(destination, messages, cancellationToken);
+        }
+
+        public Task EnsureSubscriptionAsync(MessageSource subscription, CancellationToken cancellationToken = default)
+        {
+            ThrowIfCrashed();
+            return inner.EnsureSubscriptionAsync(subscription, cancellationToken);
+        }
+
+        public async Task<IMessageReceiver> CreateReceiverAsync(MessageSource source, ReceiverOptions options, CancellationToken cancellationToken = default)
+        {
+            ThrowIfCrashed();
+            return new Receiver(this, await inner.CreateReceiverAsync(source, options, cancellationToken));
+        }
+
+        public Task<MessageSourceStats?> GetStatsAsync(MessageSource source, CancellationToken cancellationToken = default)
+        {
+            ThrowIfCrashed();
+            return inner.GetStatsAsync(source, cancellationToken);
+        }
+
+        public Task DeleteAsync(MessageSource source, CancellationToken cancellationToken = default)
+        {
+            ThrowIfCrashed();
+            return inner.DeleteAsync(source, cancellationToken);
+        }
+
+        /// <summary>Disposes the inner transport, unless the crash already did. Only the test calls it: hosts leave transports they are given open.</summary>
+        public ValueTask DisposeAsync() => DisposeInnerAsync();
+
+        private ValueTask DisposeInnerAsync() => Interlocked.Exchange(ref _disposed, 1) == 0 ? inner.DisposeAsync() : ValueTask.CompletedTask;
+
+        private void ThrowIfCrashed()
+        {
+            if (_crashed.IsCancellationRequested)
+                throw new ObjectDisposedException(nameof(CrashingTransport), "The process crashed.");
+        }
+
+        private sealed class Receiver(CrashingTransport process, IMessageReceiver inner) : IMessageReceiver
+        {
+            public MessageSource Source => inner.Source;
+
+            public async Task<IReadOnlyList<IncomingMessage>> ReceiveAsync(int maxMessages, TimeSpan maxWait, CancellationToken cancellationToken = default)
+            {
+                if (!process._crashed.IsCancellationRequested)
+                {
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, process._crashed.Token);
+                    try
+                    {
+                        var messages = await inner.ReceiveAsync(maxMessages, maxWait, linked.Token);
+                        if (!process._crashed.IsCancellationRequested)
+                            return messages;
+                    }
+                    catch (Exception) when (process._crashed.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                    {
+                    }
+                }
+
+                // A crashed process receives nothing more; what its last receive got lapses with the rest.
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return [];
+            }
+
+            public Task CompleteAsync(IncomingMessage message, CancellationToken cancellationToken = default)
+            {
+                process.ThrowIfCrashed();
+                return inner.CompleteAsync(message, cancellationToken);
+            }
+
+            public Task AbandonAsync(IncomingMessage message, TimeSpan delay, CancellationToken cancellationToken = default)
+            {
+                process.ThrowIfCrashed();
+                return inner.AbandonAsync(message, delay, cancellationToken);
+            }
+
+            public Task DeadLetterAsync(IncomingMessage message, string reason, CancellationToken cancellationToken = default)
+            {
+                process.ThrowIfCrashed();
+                return inner.DeadLetterAsync(message, reason, cancellationToken);
+            }
+
+            public Task RenewAsync(IncomingMessage message, CancellationToken cancellationToken = default)
+            {
+                process.ThrowIfCrashed();
+                return inner.RenewAsync(message, cancellationToken);
+            }
+
+            public ValueTask DisposeAsync() => process._crashed.IsCancellationRequested ? ValueTask.CompletedTask : inner.DisposeAsync();
+        }
+    }
 
     /// <summary>The message the end-to-end tests send.</summary>
     /// <param name="Value">Tells the messages of a test apart.</param>

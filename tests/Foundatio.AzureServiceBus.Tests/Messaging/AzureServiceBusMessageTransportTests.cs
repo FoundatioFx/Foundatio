@@ -37,6 +37,9 @@ public class AzureServiceBusMessageTransportTests(ITestOutputHelper output) : Me
     /// <summary>The lock duration of every entity the tests create, so lease tests wait for it.</summary>
     protected override TimeSpan ShortLease => TimeSpan.FromSeconds(5);
 
+    /// <summary>Every entity the tests create dead-letters a message after <see cref="EmulatorMaxDeliveryCount"/> deliveries.</summary>
+    protected override int? BrokerMaxDeliveryCount => EmulatorMaxDeliveryCount;
+
     protected override IMessageTransport CreateTransport() => new AzureServiceBusMessageTransport(CreateOptions());
 
     /// <summary>A client of its own, as another producer or consumer of the namespace would use.</summary>
