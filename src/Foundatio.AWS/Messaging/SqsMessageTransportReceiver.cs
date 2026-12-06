@@ -370,7 +370,8 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
             {
                 Owner = this,
                 ReceiptHandle = message.ReceiptHandle,
-                DeliveryId = $"{message.MessageId}-{receiveCount.ToString(CultureInfo.InvariantCulture)}",
+                SqsMessageId = message.MessageId,
+                ReceiveCount = receiveCount,
                 ReceivedAt = receivedAt,
                 LeaseDeadline = leaseDeadline,
                 MessageId = decoded.MessageId,
@@ -1087,8 +1088,11 @@ internal sealed class SqsMessageReceiver : IMessageReceiver
         public required SqsMessageReceiver Owner { get; init; }
         public required string ReceiptHandle { get; init; }
 
+        public required string SqsMessageId { get; init; }
+        public required long ReceiveCount { get; init; }
+
         /// <summary>Identifies this delivery of the SQS message, so a retried dead-lettering is deduplicated on FIFO queues.</summary>
-        public required string DeliveryId { get; init; }
+        public string DeliveryId => $"{SqsMessageId}-{ReceiveCount.ToString(CultureInfo.InvariantCulture)}";
 
         /// <summary>When the receive request was sent, as a <see cref="Stopwatch"/> timestamp.</summary>
         public required long ReceivedAt { get; init; }

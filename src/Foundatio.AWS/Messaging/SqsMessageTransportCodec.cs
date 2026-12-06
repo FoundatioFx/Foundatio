@@ -186,13 +186,19 @@ internal static class SqsMessageTransportCodec
         if (!reader.TryReadVarInt(out int headerCount))
             return false;
 
-        var headers = new Dictionary<string, string>(Math.Min(headerCount, 64), StringComparer.Ordinal);
-        for (int i = 0; i < headerCount; i++)
+        var headers = EmptyHeaders;
+        if (headerCount > 0)
         {
-            if (!reader.TryReadString(out string? name) || !reader.TryReadString(out string? value))
-                return false;
+            var read = new Dictionary<string, string>(Math.Min(headerCount, 64), StringComparer.Ordinal);
+            for (int i = 0; i < headerCount; i++)
+            {
+                if (!reader.TryReadString(out string? name) || !reader.TryReadString(out string? value))
+                    return false;
 
-            headers[name] = value;
+                read[name] = value;
+            }
+
+            headers = read;
         }
 
         byte[] bytes;
