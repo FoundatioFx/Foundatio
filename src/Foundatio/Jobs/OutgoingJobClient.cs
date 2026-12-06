@@ -15,22 +15,22 @@ internal sealed class OutgoingJobClient(JobClient inner, OutgoingPipeline pipeli
     {
         ArgumentNullException.ThrowIfNull(arguments);
         string name = inner.GetArgumentsName(arguments).Name;
-        return pipeline.InvokeAsync(OutgoingKind.Enqueue, [], name, arguments, options?.Headers, scope,
-            headers => inner.EnqueueAsync(arguments, WithHeaders(options, headers), cancellationToken), cancellationToken);
+        return pipeline.InvokeAsync(OutgoingKind.Enqueue, [], name, arguments, options?.Headers, null, scope,
+            context => inner.EnqueueAsync(arguments, WithHeaders(options, context), cancellationToken), cancellationToken);
     }
 
     public Task<JobHandle> EnqueueAsync<TJob>(EnqueueOptions? options = null, CancellationToken cancellationToken = default) where TJob : class, IJobHandler
     {
         string name = inner.GetJobName(typeof(TJob)).Name;
-        return pipeline.InvokeAsync(OutgoingKind.Enqueue, [], name, null, options?.Headers, scope,
-            headers => inner.EnqueueAsync<TJob>(WithHeaders(options, headers), cancellationToken), cancellationToken);
+        return pipeline.InvokeAsync(OutgoingKind.Enqueue, [], name, null, options?.Headers, null, scope,
+            context => inner.EnqueueAsync<TJob>(WithHeaders(options, context), cancellationToken), cancellationToken);
     }
 
     public Task<JobHandle> EnqueueByNameAsync(string jobName, EnqueueOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(jobName);
-        return pipeline.InvokeAsync(OutgoingKind.Enqueue, [], jobName, null, options?.Headers, scope,
-            headers => inner.EnqueueByNameAsync(jobName, WithHeaders(options, headers), cancellationToken), cancellationToken);
+        return pipeline.InvokeAsync(OutgoingKind.Enqueue, [], jobName, null, options?.Headers, null, scope,
+            context => inner.EnqueueByNameAsync(jobName, WithHeaders(options, context), cancellationToken), cancellationToken);
     }
 
     public Task<JobDetails?> GetAsync(string jobId, CancellationToken cancellationToken = default) => inner.GetAsync(jobId, cancellationToken);
@@ -41,6 +41,9 @@ internal sealed class OutgoingJobClient(JobClient inner, OutgoingPipeline pipeli
 
     public Task<bool> CancelAsync(string jobId, CancellationToken cancellationToken = default) => inner.CancelAsync(jobId, cancellationToken);
 
-    private static EnqueueOptions? WithHeaders(EnqueueOptions? options, IReadOnlyDictionary<string, string>? headers)
-        => headers is null && options?.Headers is null ? options : options is null ? new EnqueueOptions { Headers = headers } : options with { Headers = headers };
+    private static EnqueueOptions? WithHeaders(EnqueueOptions? options, OutgoingContext context)
+    {
+        var headers = context.HeaderValues.Count > 0 ? context.HeaderValues : null;
+        return headers is null && options?.Headers is null ? options : options is null ? new EnqueueOptions { Headers = headers } : options with { Headers = headers };
+    }
 }

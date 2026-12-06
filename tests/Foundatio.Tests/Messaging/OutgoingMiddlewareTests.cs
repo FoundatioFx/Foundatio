@@ -163,6 +163,50 @@ public class OutgoingMiddlewareTests : TestWithLoggingBase
         Assert.Equal("INITECH", Assert.Single(harness.JobRuns).Headers[TenantHeader]);
     }
 
+    /// <summary>
+    /// A middleware groups every message by the caller's tenant (for SQS fair queues) without each call site passing
+    /// it: a caller's own key, from the options or a batch's selector, wins where the middleware keeps it, and setting
+    /// one on a job enqueue throws.
+    /// </summary>
+    [Fact]
+    public async Task UseOutgoingMiddleware_SetsTheGroupKey_ForMessagesWithoutTheirOwn()
+    {
+        var seen = new ConcurrentQueue<string>();
+        string? enqueueError = null;
+        var harness = await StartAsync(seen, m => m.UseOutgoingMiddleware<TenantHeaderMiddleware>().UseOutgoingMiddleware((context, next, _) =>
+        {
+            if (context.Kind == OutgoingKind.Enqueue)
+            {
+                enqueueError = Assert.Throws<InvalidOperationException>(() => context.GroupKey = "tenant").Message;
+                Assert.Null(context.GroupKey);
+            }
+            else
+            {
+                context.GroupKey ??= context.Headers.TryGetValue(TenantHeader, out string? tenant) ? tenant : null;
+            }
+
+            return next();
+        }));
+
+        await using (var request = _host!.Services.CreateAsyncScope())
+        {
+            request.ServiceProvider.GetRequiredService<TenantContext>().TenantId = "acme";
+            var client = request.ServiceProvider.GetRequiredService<IMessageClient>();
+            await client.PublishAsync(new OrderPlaced(1), cancellationToken: TestCancellationToken);
+            await client.PublishAsync(new OrderPlaced(2), new PublishOptions { GroupKey = "order-2" }, TestCancellationToken);
+            await client.PublishBatchAsync([new OrderPlaced(3), new OrderPlaced(4)], o => new MessageKeys { GroupKey = o.OrderId == 3 ? "order-3" : null }, cancellationToken: TestCancellationToken);
+            await request.ServiceProvider.GetRequiredService<IJobClient>().EnqueueAsync(new RecordTenant("request job", 5), cancellationToken: TestCancellationToken);
+        }
+
+        await harness.WaitForIdleAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+
+        Assert.Equal(["1 acme", "2 order-2", "3 order-3", "4 acme"],
+            harness.PublishedMessages.Select(m => $"{((OrderPlaced)m.Message!).OrderId} {m.GroupKey}").Order(StringComparer.Ordinal));
+        Assert.Equal(["1 acme", "2 order-2", "3 order-3", "4 acme"],
+            harness.HandledMessages.Where(m => m.Message is OrderPlaced).Select(m => $"{((OrderPlaced)m.Message!).OrderId} {m.GroupKey}").Order(StringComparer.Ordinal));
+        Assert.Contains("jobs have no group key", enqueueError);
+    }
+
     [Fact]
     public async Task UseOutgoingMiddleware_ThatThrowsOrSkipsNext_FailsTheCallAndSendsNothing()
     {

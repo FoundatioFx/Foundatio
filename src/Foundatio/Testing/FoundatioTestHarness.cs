@@ -404,6 +404,7 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
             Address = destination.ToString(),
             CorrelationId = outgoing.Headers.GetValueOrDefault(KnownHeaders.CorrelationId),
             Headers = outgoing.Headers,
+            GroupKey = outgoing.GroupKey,
             DeliverAt = TryGetTime(outgoing.Headers, KnownHeaders.DeliverAt) ?? outgoing.DeliverAt,
             IsLegacyTopicCopy = isLegacyTopicCopy
         };
@@ -461,6 +462,7 @@ public sealed class FoundatioTestHarness : IMessagingObserver, IJobsObserver, In
             CorrelationId = message.Headers.GetValueOrDefault(KnownHeaders.CorrelationId),
             Attempt = Math.Max(1, message.DeliveryCount),
             Headers = message.Headers,
+            GroupKey = message.GroupKey,
             Outcome = result,
             Error = DescribeError(result, outcome, reason, error),
             Exception = error,

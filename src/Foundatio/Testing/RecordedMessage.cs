@@ -30,6 +30,9 @@ public sealed record RecordedMessage
     /// <summary>Every header, including <see cref="Foundatio.Messaging.KnownHeaders"/>.</summary>
     public required IReadOnlyDictionary<string, string> Headers { get; init; }
 
+    /// <summary>The <see cref="Foundatio.Messaging.DeliveryOptions.GroupKey"/> the message was sent with, after outgoing middleware, or null.</summary>
+    public string? GroupKey { get; init; }
+
     /// <summary>For sent and published messages, the requested delivery time of a delayed message.</summary>
     public DateTimeOffset? DeliverAt { get; init; }
 

@@ -401,6 +401,8 @@ public sealed class SqsMessageTransport : IMessageTransport
         MaxLeaseDuration = TimeSpan.FromSeconds(MaxVisibilityTimeoutSeconds),
         LeaseExpiration = true,
         OrderedGroups = fifo,
+        // Standard queues give a send's group key to SQS fair queues as its MessageGroupId (see Encode).
+        FairGroups = !fifo,
         Deduplication = fifo
     };
 

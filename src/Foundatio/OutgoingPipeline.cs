@@ -37,12 +37,13 @@ internal sealed class OutgoingPipeline
     public IServiceProvider? ScopeOf(IServiceProvider services) => ReferenceEquals(services, _root) ? null : services;
 
     /// <summary>
-    /// Runs the middleware for one call, then <paramref name="send"/> with the headers they leave, and returns what it
-    /// returned. The call runs in <paramref name="scope"/>, else the handler's or job's scope of the async flow, else a
-    /// scope created for it.
+    /// Runs the middleware for one call, then <paramref name="send"/> with the context they leave, whose headers
+    /// (<see cref="OutgoingContext.HeaderValues"/>) and group key the call sends with, and returns what it returned.
+    /// The call runs in <paramref name="scope"/>, else the handler's or job's scope of the async flow, else a scope
+    /// created for it.
     /// </summary>
     public async Task<TResult> InvokeAsync<TResult>(OutgoingKind kind, IReadOnlyList<object> messages, string? jobName, object? arguments,
-        IReadOnlyDictionary<string, string>? headers, IServiceProvider? scope, Func<IReadOnlyDictionary<string, string>?, Task<TResult>> send,
+        IReadOnlyDictionary<string, string>? headers, string? groupKey, IServiceProvider? scope, Func<OutgoingContext, Task<TResult>> send,
         CancellationToken cancellationToken)
     {
         scope ??= MessageContext.Current?.Services ?? JobRunContext.Current?.Services;
@@ -55,13 +56,13 @@ internal sealed class OutgoingPipeline
 
         try
         {
-            var context = new OutgoingContext(kind, messages, jobName, arguments, headers, scope);
+            var context = new OutgoingContext(kind, messages, jobName, arguments, headers, groupKey, scope);
             var result = default(TResult);
             bool sent = false;
             Func<Task> next = async () =>
             {
                 sent = true;
-                result = await send(context.HeaderValues.Count > 0 ? context.HeaderValues : null).AnyContext();
+                result = await send(context).AnyContext();
             };
 
             for (int i = _middleware.Count - 1; i >= 0; i--)

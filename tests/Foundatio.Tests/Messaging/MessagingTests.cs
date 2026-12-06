@@ -1529,6 +1529,28 @@ public class MessagingTests : TestWithLoggingBase
         Assert.DoesNotContain(Log.LogEntries, e => e.Message.Contains("was sent with a"));
     }
 
+    /// <summary>
+    /// On a transport that uses a queue send's group key to share its receivers fairly between groups without ordering
+    /// them (SQS standard fair queues), a grouped send is what the app asked for: it neither warns nor throws, and the
+    /// process says once at Information that groups are not ordered there. A publish, whose group key such a transport
+    /// does not use, still does.
+    /// </summary>
+    [Fact]
+    public async Task Send_WithAGroupKeyOnATransportWithFairGroups_DoesNotWarnOrThrowButAPublishStillDoes()
+    {
+        await using var transport = new InMemoryMessageTransport(new TransportCapabilities { FairGroups = true });
+        await using var host = await MessagingTestHost.StartAsync(transport, Log, "tests", m => m.Configure(o => o.RequireTransportCapabilities = true));
+
+        await host.Client.SendAsync(new PlaceOrder(1), new SendOptions { GroupKey = "tenant-1" }, TestCancellationToken);
+        await host.Client.SendBatchAsync([new PlaceOrder(2), new PlaceOrder(3)], o => new MessageKeys { GroupKey = $"tenant-{o.OrderId}" }, cancellationToken: TestCancellationToken);
+        var publish = await Assert.ThrowsAsync<MessageBusException>(() => host.Client.PublishAsync(new OrderShipped(1), new PublishOptions { GroupKey = "tenant-1" }, TestCancellationToken));
+
+        Assert.Contains("does not keep groups in order", publish.Message);
+        Assert.Equal(3, transport.GetMessageCount(MessageSource.Queue(QueueName<PlaceOrder>())));
+        Assert.DoesNotContain(Log.LogEntries, e => e.LogLevel >= Microsoft.Extensions.Logging.LogLevel.Warning && e.Message.Contains("GroupKey"));
+        Assert.Single(Log.LogEntries, e => e.LogLevel == Microsoft.Extensions.Logging.LogLevel.Information && e.Message.Contains("share its receivers fairly between groups"));
+    }
+
     [Fact]
     public async Task Send_WithRequireTransportCapabilities_ThrowsInsteadOfSendingWhatTheTransportIgnores()
     {

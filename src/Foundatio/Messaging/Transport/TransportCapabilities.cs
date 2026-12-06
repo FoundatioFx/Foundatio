@@ -188,6 +188,16 @@ public sealed record TransportCapabilities
     public bool OneOutstandingPerGroup { get; init; }
 
     /// <summary>
+    /// True when the broker uses the <see cref="OutgoingMessage.GroupKey"/> of messages sent to a queue to share the
+    /// queue's receivers fairly between groups, so that one busy group, such as a tenant's burst, does not delay the
+    /// others, without ordering a group's messages (SQS fair queues on standard queues). A send with a group key to
+    /// such a transport without <see cref="OrderedGroups"/> is then not warned about, nor rejected by
+    /// <see cref="MessagingOptions.RequireTransportCapabilities"/>, since it does what the key asks there. Publishes
+    /// are still checked against <see cref="OrderedGroups"/>. Defaults to false.
+    /// </summary>
+    public bool FairGroups { get; init; }
+
+    /// <summary>
     /// True when the broker drops messages whose <see cref="OutgoingMessage.DeduplicationId"/> was already sent to the
     /// same destination, from any process, within its deduplication window.
     /// </summary>
