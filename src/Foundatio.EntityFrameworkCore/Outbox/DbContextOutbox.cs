@@ -8,6 +8,7 @@ using System.Transactions;
 using Foundatio.Messaging;
 using Foundatio.Messaging.Outbox;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Foundatio.EntityFrameworkCore;
 
@@ -17,15 +18,23 @@ namespace Foundatio.EntityFrameworkCore;
 /// at the completion of an ambient <see cref="Transaction"/>. A commit it doesn't see, such as of a transaction the app
 /// began on the connection itself, is picked up by the dispatcher's poll.
 /// </summary>
+/// <remarks>
+/// The interceptor depends on it, and every context's options resolve the interceptor, so it resolves messaging (the
+/// dispatcher, and through it the logger factory) only when a save that staged messages commits. Building a context
+/// never pulls in messaging, so a logger provider that writes through the same context doesn't form a cycle.
+/// </remarks>
 internal sealed class DbContextOutbox : IOutbox
 {
     private readonly ConditionalWeakTable<DbContext, StagingState> _states = new();
-    private readonly IOutboxStaging _staging;
+    private readonly IServiceProvider _services;
+    private IOutboxStaging? _staging;
 
-    public DbContextOutbox(IOutboxStaging staging)
+    public DbContextOutbox(IServiceProvider services)
     {
-        _staging = staging;
+        _services = services;
     }
+
+    private IOutboxStaging Staging => _staging ??= _services.GetRequiredService<IOutboxStaging>();
 
     public TransactionalScope Begin(DbContext db)
     {
@@ -55,7 +64,7 @@ internal sealed class DbContextOutbox : IOutbox
             return;
         }
 
-        _staging.NotifyCommitted();
+        Staging.NotifyCommitted();
     }
 
     /// <summary>After an EF Core transaction committed.</summary>
@@ -64,7 +73,7 @@ internal sealed class DbContextOutbox : IOutbox
         if (_states.TryGetValue(db, out var state) && state.HasUncommittedMessages)
         {
             state.HasUncommittedMessages = false;
-            _staging.NotifyCommitted();
+            Staging.NotifyCommitted();
         }
     }
 
@@ -78,7 +87,7 @@ internal sealed class DbContextOutbox : IOutbox
     private void OnAmbientCompleted(object? sender, TransactionEventArgs e)
     {
         if (e.Transaction?.TransactionInformation.Status == TransactionStatus.Committed)
-            _staging.NotifyCommitted();
+            Staging.NotifyCommitted();
     }
 
     private void Stage(DbContext db, IReadOnlyList<StagedMessage> messages)
