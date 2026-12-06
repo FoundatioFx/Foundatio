@@ -74,6 +74,42 @@ public class BacklogMetricsTests : TestWithLoggingBase
         Assert.Equal("subscription", observed.Messages.First(m => m.Destination == "backlog.left-out-event").Tags["foundatio.source.kind"]);
     }
 
+    /// <summary>
+    /// The sources of the handlers RunHandlersWhere leaves out are counted, by default, only in a process that runs none
+    /// of the registered handlers, such as the web app, so workers that each run a group don't all count every queue.
+    /// </summary>
+    [Theory]
+    [InlineData(null, true, true)]
+    [InlineData(null, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, false)]
+    public async Task AddBacklogMetrics_WithHandlersRunHandlersWhereLeavesOut_CountsTheirSourcesWhereCountLeftOutSays(bool? countLeftOut, bool runsNone, bool countsLeftOut)
+    {
+        // Arrange
+        await using var transport = new InMemoryMessageTransport();
+        string suffix = $"{countLeftOut}-{runsNone}".ToLowerInvariant();
+        await using var host = await MessagingTestHost.StartAsync(transport, Log, "backlog", m => m
+            .MapMessage<BacklogWork>($"backlog.run-work-{suffix}")
+            .MapMessage<BacklogExport>($"backlog.left-out-export-{suffix}")
+            .MapMessage<BacklogUndated>($"backlog.marker-{suffix}")
+            .AddConsumer<BacklogWork>((_, _, _) => Task.CompletedTask)
+            .AddConsumer<BacklogExport>((_, _, _) => Task.CompletedTask)
+            .RunHandlersWhere((_, handler) => !runsNone && handler.MessageType == typeof(BacklogWork))
+            .AddBacklogMetrics(b =>
+            {
+                b.Interval = TimeSpan.FromMilliseconds(50);
+                b.CountLeftOut = countLeftOut;
+                b.AddQueue<BacklogUndated>();
+            }));
+
+        // Act
+        var observed = await ObserveUntilAsync(o => o.Messages.Any(m => m.Destination == $"backlog.marker-{suffix}"));
+
+        // Assert
+        Assert.Equal(countsLeftOut, observed.Messages.Any(m => m.Destination == $"backlog.left-out-export-{suffix}"));
+        Assert.Equal(!runsNone || countsLeftOut, observed.Messages.Any(m => m.Destination == $"backlog.run-work-{suffix}"));
+    }
+
     [Fact]
     public async Task AddBacklogMetrics_WithAnEmptySubscription_ReportsZeroCountsAndAge()
     {

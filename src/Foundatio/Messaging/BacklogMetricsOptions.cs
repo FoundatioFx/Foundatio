@@ -16,6 +16,16 @@ public sealed class BacklogMetricsOptions
     /// </summary>
     public TimeSpan Interval { get; set; } = TimeSpan.FromSeconds(15);
 
+    /// <summary>
+    /// Whether to count the queues and durable subscriptions of the handlers <see cref="FoundatioMessagingBuilder.RunHandlersWhere"/>
+    /// leaves out of this process. By default (null) only a process that runs none of the registered handlers counts
+    /// them, such as the web app of a web and workers split, so that workers which each run a group of handlers don't
+    /// all count every source: their counts are the same, and each costs broker calls (two per source on SQS). Set it
+    /// to true in one process that always runs when no process runs none, so a source whose workers are scaled to zero
+    /// is still counted; set it to false to count only this process's own sources and those added here.
+    /// </summary>
+    public bool? CountLeftOut { get; set; }
+
     /// <summary>Sources counted besides those of this process's handlers, resolved when the host starts.</summary>
     internal List<Func<IMessageAdmin, MessageSource>> Sources { get; } = [];
 

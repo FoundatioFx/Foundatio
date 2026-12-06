@@ -42,6 +42,7 @@ public class JobBacklogMetricsTests : TestWithLoggingBase
             .AddBacklogMetrics(b =>
             {
                 b.Interval = TimeSpan.FromMilliseconds(50);
+                b.CountLeftOut = true;
                 b.AddJob("metrics.enqueued-only").AddJob<MetricsEnqueuedOnly>();
             }));
 
@@ -61,6 +62,34 @@ public class JobBacklogMetricsTests : TestWithLoggingBase
         Assert.Equal(["failed", "queued", "running"], observed.Measured.Where(m => m.JobName == "metrics.scheduled").Select(m => m.State).Order());
         Assert.All(observed.Measured.Where(m => m.JobName == "metrics.scheduled"), m => Assert.Equal(0, m.Value));
         gate.SetResult();
+    }
+
+    /// <summary>
+    /// The jobs RunJobsWhere leaves out are counted, by default, only in a process that runs none of the registered
+    /// jobs, such as the web app, so the workers that each run a group don't all count every job name.
+    /// </summary>
+    [Theory]
+    [InlineData(null, true, true)]
+    [InlineData(null, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, false)]
+    public async Task AddBacklogMetrics_WithJobsRunJobsWhereLeavesOut_CountsThemWhereCountLeftOutSays(bool? countLeftOut, bool runsNone, bool countsLeftOut)
+    {
+        await StartAsync(j => j
+            .AddJob<MetricsStoppedJob>()
+            .AddJob<MetricsLeftOutJob>()
+            .RunJobsWhere((_, job) => !runsNone && job.JobType != typeof(MetricsLeftOutJob))
+            .AddBacklogMetrics(b =>
+            {
+                b.Interval = TimeSpan.FromMilliseconds(50);
+                b.CountLeftOut = countLeftOut;
+                b.AddJob("metrics.enqueued-only");
+            }));
+
+        var observed = await ObserveUntilAsync(o => o.Measured.Any(m => m.JobName == "metrics.enqueued-only"));
+
+        Assert.Equal(countsLeftOut, observed.Measured.Any(m => m.JobName == "metrics.left-out"));
+        Assert.Equal(!runsNone || countsLeftOut, observed.Measured.Any(m => m.JobName == "metrics.stopped"));
     }
 
     [Fact]

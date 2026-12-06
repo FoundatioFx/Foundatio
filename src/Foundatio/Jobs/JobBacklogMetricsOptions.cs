@@ -15,6 +15,16 @@ public sealed class JobBacklogMetricsOptions
     /// </summary>
     public TimeSpan Interval { get; set; } = TimeSpan.FromSeconds(15);
 
+    /// <summary>
+    /// Whether to count the jobs <see cref="FoundatioJobsBuilder.RunJobsWhere"/> leaves out of this process, and those
+    /// of the CRON schedules it leaves out. By default (null) only a process that runs none of the registered jobs
+    /// counts them, such as the web app of a web and workers split, so that workers which each run a group of jobs
+    /// don't all count every job name: their counts are the same, and each costs three store calls. Set it to true in
+    /// one process that always runs when no process runs none, so the jobs of workers scaled to zero are still
+    /// counted; set it to false to count only the jobs this process runs and those added here.
+    /// </summary>
+    public bool? CountLeftOut { get; set; }
+
     /// <summary>Job names counted besides those registered in this process.</summary>
     internal HashSet<string> JobNames { get; } = new(StringComparer.Ordinal);
 

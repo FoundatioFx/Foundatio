@@ -143,8 +143,9 @@ public sealed class FoundatioJobsBuilder
     /// gauges of the messaging builder's <c>AddBacklogMetrics</c>. Off unless added.
     /// </summary>
     /// <remarks>
-    /// Counts the jobs of every name registered in this process, including those <see cref="RunJobsWhere"/> leaves
-    /// out, of the jobs its CRON schedules enqueue, and those <paramref name="configure"/> adds, every
+    /// Counts the jobs of every name this process runs, of the jobs its CRON schedules enqueue, and those
+    /// <paramref name="configure"/> adds, plus, in a process that runs none of the registered jobs (or as
+    /// <see cref="JobBacklogMetricsOptions.CountLeftOut"/> says), those <see cref="RunJobsWhere"/> leaves out, every
     /// <see cref="JobBacklogMetricsOptions.Interval"/> while the host runs, from the job store; the gauge reports the
     /// latest counts. <c>queued</c> includes jobs waiting for a delay or a retry; <c>failed</c> counts failed jobs the
     /// store still keeps (<see cref="JobsOptions.RetainFailedFor"/>). Every process that adds it reports the same

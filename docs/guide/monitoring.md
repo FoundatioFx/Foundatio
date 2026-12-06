@@ -244,7 +244,7 @@ builder.Services.AddDbContext<AppDbContext>(o => o.UseNpgsql(connectionString, n
 
 ## Scaling on the backlog
 
-`AddBacklogMetrics` publishes each source's counts as the gauges above, for dashboards, alerts and autoscalers. It counts the queues and durable subscriptions of the process's handlers, including those [`RunHandlersWhere`](./messaging#choosing-which-handlers-a-process-runs) leaves out of it, plus any you add, such as a queue of a type the process only sends and never registers a handler for, so a deployment scaled to zero is still measured by whichever process runs:
+`AddBacklogMetrics` publishes each source's counts as the gauges above, for dashboards, alerts and autoscalers. It counts the queues and durable subscriptions of the process's handlers, plus any you add, such as a queue of a type the process only sends and never registers a handler for. A process that runs none of the registered handlers, such as the web app of a web and workers split, also counts those [`RunHandlersWhere`](./messaging#choosing-which-handlers-a-process-runs) leaves out, so a deployment scaled to zero is still measured by a process that always runs:
 
 ```csharp
 builder.Services.AddFoundatioMessaging(m => m
@@ -261,6 +261,7 @@ builder.Services.AddFoundatioMessaging(m => m
 
 - Every interval it calls `IMessageAdmin.GetStatsAsync` once per source, and a gauge reports the latest counts when it is observed, so exporting or scraping never waits on the broker. A count that fails is logged as a warning, and that source reports nothing until its next count.
 - Every process that adds it reports the same counts of a shared source. Aggregate across processes with `max`, not `sum`.
+- Workers that each run a group of handlers don't count the others' sources, which would multiply the same counts, and their broker calls, by every process: on SQS, two `GetQueueAttributes` calls per source per interval, so 5 processes counting 30 queues every 15 seconds make about 1.7 million calls a day. When every process runs some handlers, set `b.CountLeftOut = true` in one that always runs, so the sources of workers scaled to zero are still counted; `false` turns the left-out sources off in a process that runs none.
 - Which counts a transport reports is in [Backlog counts](#backlog-counts). Scale on `queued` plus `in_flight` where the transport counts it separately: take `max` within each state to remove the duplicate reports, then `sum` the states. On RabbitMQ, `in_flight` includes prefetched deliveries. On SQS, `in_flight` also counts retries and delays waiting to become visible, so scale on `queued` plus what the workers [are handling](#what-each-process-is-handling) instead.
 - The `oldest_age` gauge is how long the oldest queued message has been ready: a retry or a delayed message counts from when its delay ended, so one message that keeps failing doesn't make the queue look behind. Only in-memory, Redis and SQL Server report it (0 when the source is empty). On the other transports the series is absent, never 0, so a latency alert or scaler on it must treat no data as unknown, not as healthy.
 
@@ -286,7 +287,7 @@ spec:
 
 On Redis, scale on latency instead with `max(foundatio_messaging_source_oldest_age_seconds{messaging_destination_name="reports.generate"})` and a threshold in seconds. On AWS, export the same gauges with OTLP (for example through the ADOT collector, which writes them to CloudWatch as EMF), and scale the ECS service with target tracking on a metric math expression that takes each state's `max` across tasks, adds the states, and divides by the service's running task count (SQS's own `ApproximateAgeOfOldestMessage` metric is its latency signal); target tracking cannot scale up from zero, so add a step-scaling alarm on the same metric for that. Scaling from zero needs a process that is always running, such as the web app that sends the work, to add the queue.
 
-Durable jobs have the same opt-in gauge, `foundatio.jobs.count`, from the jobs builder's `AddBacklogMetrics`. It counts every job name the process registers, including jobs [`RunJobsWhere`](./durable-jobs#choosing-which-jobs-and-schedules-a-process-runs) leaves out, the jobs its CRON schedules enqueue, and any you add:
+Durable jobs have the same opt-in gauge, `foundatio.jobs.count`, from the jobs builder's `AddBacklogMetrics`. It counts every job name the process runs, the jobs its CRON schedules enqueue, and any you add, plus, in a process that runs none of the registered jobs (or with `b.CountLeftOut = true`), the jobs and schedules [`RunJobsWhere`](./durable-jobs#choosing-which-jobs-and-schedules-a-process-runs) leaves out:
 
 ```csharp
 builder.Services.AddFoundatioJobs(j => j

@@ -89,11 +89,15 @@ internal sealed class BacklogMetrics : BackgroundService
         }
     }
 
-    /// <summary>The sources of this process's handlers, of those RunHandlersWhere leaves out, and those the options add, each once.</summary>
+    /// <summary>
+    /// The sources of this process's handlers, of those RunHandlersWhere leaves out where <see cref="BacklogMetricsOptions.CountLeftOut"/>
+    /// says so, and those the options add, each once.
+    /// </summary>
     private List<MessageSource> GetSources()
     {
+        bool countLeftOut = _options.CountLeftOut ?? _runtime.Handlers.Count == 0;
         return _admin.GetSources()
-            .Concat(_runtime.LeftOutSources)
+            .Concat(countLeftOut ? _runtime.LeftOutSources : [])
             .Concat(_options.Sources.Select(resolve => resolve(_admin)))
             .DistinctBy(s => s.ToString())
             .ToList();

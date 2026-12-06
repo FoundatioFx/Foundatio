@@ -67,13 +67,17 @@ internal sealed class JobBacklogMetrics : BackgroundService
     }
 
     /// <summary>
-    /// The names of every job registered in this process, whether or not it runs them, of the jobs its CRON schedules
-    /// enqueue, and those the options add, each once, in order.
+    /// The names of the jobs this process runs and of those its CRON schedules enqueue; of the jobs and schedules
+    /// RunJobsWhere leaves out where <see cref="JobBacklogMetricsOptions.CountLeftOut"/> says so; and those the options
+    /// add, each once, in order.
     /// </summary>
     internal List<string> GetJobNames()
     {
-        return _runtime.Registrations.Jobs.Keys
-            .Concat(_runtime.Registrations.Schedules.Values.Select(s => s.JobName))
+        bool countLeftOut = _options.CountLeftOut ?? _runtime.Jobs.Count == 0;
+        IEnumerable<string> jobs = countLeftOut ? _runtime.Registrations.Jobs.Keys : _runtime.Jobs.Keys;
+        IEnumerable<CronSchedule> schedules = countLeftOut ? _runtime.Registrations.Schedules.Values : _runtime.Schedules.Values;
+        return jobs
+            .Concat(schedules.Select(s => s.JobName))
             .Concat(_options.JobNames)
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
