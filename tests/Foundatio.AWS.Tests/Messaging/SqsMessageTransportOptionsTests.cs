@@ -1,4 +1,6 @@
+using System;
 using System.Reflection;
+using System.Threading.Tasks;
 using Foundatio.Messaging.Transport;
 using Xunit;
 
@@ -45,5 +47,37 @@ public class SqsMessageTransportOptionsTests
         // Assert
         Assert.Contains("Prefix = dev-", text);
         Assert.Contains("Fifo = True", text);
+    }
+
+    [Fact]
+    public void ConnectionString_SharedWithS3FileStorage_IgnoresTheStorageOptions()
+    {
+        // Arrange
+        const string connectionString = "ServiceUrl=http://localhost:4566;AccessKey=xxx;SecretKey=xxx;Bucket=storage;UseChunkEncoding=false;CannedACL=private";
+
+        // Act
+        var builder = new SqsMessageTransportConnectionStringBuilder(connectionString);
+
+        // Assert
+        Assert.Equal("http://localhost:4566", builder.ServiceUrl);
+        Assert.Equal("xxx", builder.AccessKey);
+        Assert.Equal("xxx", builder.SecretKey);
+    }
+
+    [Fact]
+    public async Task Constructor_WithAConnectionStringSharedWithS3FileStorage_CreatesTheTransport()
+    {
+        // Act
+        await using var transport = new SqsMessageTransport(new SqsMessageTransportOptions { ConnectionString = "ServiceUrl=http://localhost:4566;AccessKey=xxx;SecretKey=xxx;Bucket=storage" });
+
+        // Assert
+        Assert.NotNull(transport.Capabilities);
+    }
+
+    [Fact]
+    public void ConnectionString_WithAnUnknownOption_Throws()
+    {
+        var exception = Assert.Throws<ArgumentException>(() => new SqsMessageTransportConnectionStringBuilder("ServiceUrl=http://localhost:4566;Queue=orders"));
+        Assert.Contains("'Queue'", exception.Message);
     }
 }
