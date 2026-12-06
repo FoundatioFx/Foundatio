@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Jobs;
@@ -15,13 +16,14 @@ public sealed record BenchJob(BenchMessage Message);
 
 /// <summary>
 /// Durable jobs on a job store (<c>--api jobs --transport inmemory|redis|sqlserver</c>): a send enqueues a job carrying
-/// the message, and handling runs a job worker with the concurrency as its slots. Patterns, groups and delays don't apply.
+/// the message, and handling runs <c>--workers</c> job workers (default 1) with the concurrency as each one's slots, keeping
+/// succeeded jobs for <c>--retain-ms</c> (default 0). Patterns, groups and delays don't apply.
 /// </summary>
 public sealed class JobsTarget(BenchOptions options, BrokerCalls calls) : BenchTargetBase(options)
 {
     private static InMemoryJobStore? _inMemory;
     private IHost? _producer;
-    private IHost? _worker;
+    private readonly List<IHost> _workers = [];
     private IJobClient? _client;
     private static Func<BenchMessage, ValueTask>? _handler;
 
@@ -52,13 +54,19 @@ public sealed class JobsTarget(BenchOptions options, BrokerCalls calls) : BenchT
     public override async Task StartAsync(int concurrency, Func<BenchMessage, ValueTask> handler, CancellationToken cancellationToken)
     {
         _handler = handler;
-        _worker = BuildHost(concurrency, work: true);
-        await _worker.StartAsync(cancellationToken);
+        // Each worker is a host of its own, with its own runtime and store, so they share only the database, as
+        // worker processes do; a job enqueued by the producer host wakes none of them in-process.
+        for (int i = 0; i < Options.Workers; i++)
+        {
+            var worker = BuildHost(concurrency, work: true);
+            _workers.Add(worker);
+            await worker.StartAsync(cancellationToken);
+        }
     }
 
     public override async Task StopAsync()
     {
-        foreach (var host in new[] { _worker, _producer })
+        foreach (var host in _workers.Append(_producer))
         {
             if (host is null)
                 continue;
@@ -67,7 +75,8 @@ public sealed class JobsTarget(BenchOptions options, BrokerCalls calls) : BenchT
             host.Dispose();
         }
 
-        _worker = _producer = null;
+        _workers.Clear();
+        _producer = null;
         _client = null;
     }
 
@@ -95,7 +104,7 @@ public sealed class JobsTarget(BenchOptions options, BrokerCalls calls) : BenchT
             j.Configure(o =>
             {
                 o.MaxConcurrency = concurrency;
-                o.RetainSucceededFor = TimeSpan.Zero;
+                o.RetainSucceededFor = Options.Retain ?? TimeSpan.Zero;
             });
             if (work)
                 j.AddJob<BenchJobHandler>();

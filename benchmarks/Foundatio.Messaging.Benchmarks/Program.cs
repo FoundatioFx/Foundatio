@@ -131,6 +131,7 @@ public sealed class Runner(BenchOptions options, IBenchTarget target, BrokerCall
             Scenario.Latency => await LatencyAsync(cancellationToken),
             Scenario.Idle => await IdleAsync(cancellationToken),
             Scenario.Startup => await StartupAsync(cancellationToken),
+            Scenario.IdleLatency => await IdleLatencyAsync(cancellationToken),
             _ => throw new ArgumentOutOfRangeException(nameof(options))
         };
     }
@@ -345,6 +346,46 @@ public sealed class Runner(BenchOptions options, IBenchTarget target, BrokerCall
             StartMs = startMs,
             FirstMessageMs = Stopwatch.GetElapsedTime(started, _firstHandled).TotalMilliseconds,
             Note = "calls are everything from init to the first handled message"
+        };
+    }
+
+    /// <summary>
+    /// Enqueue-to-handle latency on an idle receiver: <c>--samples</c> times, wait <c>--idle-ms</c> (default 3 s) so the
+    /// receivers back off to their longest poll, plus up to a second at random, then send one message from the sending side and time its handling.
+    /// </summary>
+    private async Task<Result> IdleLatencyAsync(CancellationToken cancellationToken)
+    {
+        var idle = options.IdleBeforeFirst > TimeSpan.Zero ? options.IdleBeforeFirst : TimeSpan.FromSeconds(3);
+        await target.InitAsync(cancellationToken);
+        Reset(options.Samples + 1);
+        await target.StartAsync(options.Concurrency, HandleAsync, cancellationToken);
+        await target.SendAsync(NewMessage(0), cancellationToken);
+        while (Volatile.Read(ref _handled) < 1)
+            await Task.Delay(10, cancellationToken);
+
+        GC.Collect();
+        calls.Reset();
+        var start = Begin();
+        for (int seq = 1; seq <= options.Samples; seq++)
+        {
+            // up to a second more, so sends don't line up with the receivers' poll interval
+            await Task.Delay(idle + TimeSpan.FromMilliseconds(Random.Shared.Next(1000)), cancellationToken);
+            await target.SendAsync(NewMessage(seq), cancellationToken);
+            var sent = Stopwatch.GetTimestamp();
+            while (Volatile.Read(ref _handled) <= seq && Stopwatch.GetElapsedTime(sent) < TimeSpan.FromSeconds(30))
+                await Task.Delay(1, cancellationToken);
+        }
+
+        var end = new Snapshot();
+        var result = Measure(start, end, options.Samples);
+        var latencies = _latencies.Skip(1).Where((_, i) => _seen[i + 1] == 1).OrderBy(l => l).ToArray();
+        return result with
+        {
+            P50Ms = Percentile(latencies, 0.50),
+            P95Ms = Percentile(latencies, 0.95),
+            P99Ms = Percentile(latencies, 0.99),
+            MaxMs = latencies.Length > 0 ? latencies[^1] : null,
+            Note = $"{latencies.Length}/{options.Samples} handled, each after {idle.TotalMilliseconds} ms idle; mean {(latencies.Length > 0 ? latencies.Average() : 0):F1} ms"
         };
     }
 

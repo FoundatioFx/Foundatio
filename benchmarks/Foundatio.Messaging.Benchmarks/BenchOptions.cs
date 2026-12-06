@@ -8,7 +8,7 @@ public enum Api { V2, Legacy, Raw, Jobs }
 
 public enum Pattern { Queue, Topic }
 
-public enum Scenario { Publish, PublishBatch, Consume, Latency, Idle, Startup }
+public enum Scenario { Publish, PublishBatch, Consume, Latency, Idle, Startup, IdleLatency }
 
 /// <summary>Command-line options: <c>--transport redis --api v2 --scenario consume --concurrency 16 --payload 100</c>.</summary>
 public sealed record BenchOptions
@@ -42,6 +42,9 @@ public sealed record BenchOptions
     public string SqlServer { get; init; } = Environment.GetEnvironmentVariable("SQLSERVER_CONNECTION") ?? "Server=127.0.0.1,1433;Database=foundatio_bench;User Id=sa;Password=Foundatio!Test123;TrustServerCertificate=true";
     public string AzureStorage { get; init; } = Environment.GetEnvironmentVariable("AZURE_STORAGE_CONNECTION") ?? "UseDevelopmentStorage=true";
     public TimeSpan IdleBeforeFirst { get; init; }
+    public int Workers { get; init; } = 1;
+    public TimeSpan? Retain { get; init; }
+    public int Samples { get; init; } = 10;
     public string ServiceBus { get; init; } = Environment.GetEnvironmentVariable("SERVICEBUS_CONNECTION") ?? "Endpoint=sb://127.0.0.1:5672/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true";
 
     public static BenchOptions Parse(string[] args)
@@ -78,6 +81,9 @@ public sealed record BenchOptions
             Delay = GetTime("delay-ms", TimeSpan.Zero),
             WorkTime = GetTime("work-ms", TimeSpan.Zero),
             IdleBeforeFirst = GetTime("idle-ms", TimeSpan.Zero),
+            Workers = GetInt("workers", 1),
+            Retain = values.ContainsKey("retain-ms") ? GetTime("retain-ms", TimeSpan.Zero) : null,
+            Samples = GetInt("samples", 10),
             Fifo = values.ContainsKey("fifo"),
             KafkaConsumerProtocol = values.ContainsKey("kip848"),
             KafkaLingerMs = values.TryGetValue("kafka-linger-ms", out string? linger) ? Int32.Parse(linger, CultureInfo.InvariantCulture) : null,
@@ -91,5 +97,6 @@ public sealed record BenchOptions
     public string Describe() =>
         $"{Transport}{(KafkaConsumerProtocol ? "/kip848" : "")}{(KafkaLingerMs is { } linger ? $"/linger{linger}" : "")}{(Fifo ? "/fifo" : "")} {Api} {Pattern} {Scenario} c={Concurrency} p={Payload}B" +
         (Groups > 0 ? $" groups={Groups}" : "") + (Delay > TimeSpan.Zero ? $" delay={Delay.TotalMilliseconds}ms" : "") +
-        (WorkTime > TimeSpan.Zero ? $" work={WorkTime.TotalMilliseconds}ms" : "");
+        (WorkTime > TimeSpan.Zero ? $" work={WorkTime.TotalMilliseconds}ms" : "") + (Workers > 1 ? $" workers={Workers}" : "") +
+        (Retain is { } retain ? $" retain={retain.TotalMilliseconds}ms" : "");
 }
