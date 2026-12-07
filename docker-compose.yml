@@ -143,6 +143,7 @@ services:
       - ./build/servicebus-emulator/Config.json:/ServiceBus_Emulator/ConfigFiles/Config.json
     ports:
       - "5672:5672"
+      - "127.0.0.1:5300:5300" # management (ServiceBusAdministrationClient) and /health
     environment:
       SQL_SERVER: sqledge
       MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-YourStrong@Passw0rd}
@@ -164,6 +165,21 @@ services:
       - 10000:10000
       - 10001:10001
       - 10002:10002
+
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Foundatio!Test123"
+    ports:
+      - 1433:1433
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: foundatio
+    ports:
+      - 5432:5432
 
   ready:
     image: andrewlock/wait-for-dependencies
@@ -188,6 +204,10 @@ services:
         condition: service_started
       azurite:
         condition: service_started
+      sqlserver:
+        condition: service_started
+      postgres:
+        condition: service_started
     command: >
       redis-node-0:7000
       redis-node-1:7001
@@ -200,6 +220,8 @@ services:
       servicebus-emulator:5672
       azurite:10000
       azurite:10001
+      sqlserver:1433
+      postgres:5432
 
 volumes:
   kafkadata:
