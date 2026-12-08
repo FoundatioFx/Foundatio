@@ -7,6 +7,8 @@ using Foundatio.Caching;
 using Foundatio.Extensions.Hosting.Jobs;
 using Foundatio.Jobs;
 using Foundatio.Messaging;
+using Foundatio.Resilience;
+using Foundatio.Serializer;
 using Foundatio.Xunit;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -26,8 +28,8 @@ public class JobSchedulerObserverTests : TestWithLoggingBase
     public async Task RunJobAsync_FromObserver_RunsOnceOnRunnerAndObserverSeesState()
     {
         // Arrange
-        using var cache = new InMemoryCacheClient(o => o.LoggerFactory(Log));
-        using var messageBus = new InMemoryMessageBus(o => o.LoggerFactory(Log));
+        using var cache = CreateCache();
+        using var messageBus = CreateMessageBus();
         var runs = new ConcurrentQueue<string>();
 
         using var firstRunner = CreateHost("runner-1", runJobs: true, cache, messageBus, runs);
@@ -60,7 +62,8 @@ public class JobSchedulerObserverTests : TestWithLoggingBase
         // Arrange
         var services = new ServiceCollection();
         services.AddSingleton<ILoggerFactory>(Log);
-        services.AddSingleton<ICacheClient>(new InMemoryCacheClient(o => o.LoggerFactory(Log)));
+        using var cache = CreateCache();
+        services.AddSingleton<ICacheClient>(cache);
         services.AddSingleton(new HostName("observer"));
         services.AddSingleton(new ConcurrentQueue<string>());
         services.AddJobScheduler(o => o.RunJobs = false);
@@ -77,8 +80,8 @@ public class JobSchedulerObserverTests : TestWithLoggingBase
     public async Task RunJobRequestedMessage_DeliveredAgainAfterRunCompletes_DoesNotRunAgain()
     {
         // Arrange
-        using var cache = new InMemoryCacheClient(o => o.LoggerFactory(Log));
-        using var messageBus = new InMemoryMessageBus(o => o.LoggerFactory(Log));
+        using var cache = CreateCache();
+        using var messageBus = CreateMessageBus();
         var runs = new ConcurrentQueue<string>();
 
         using var runner = CreateHost("runner", runJobs: true, cache, messageBus, runs);
@@ -101,6 +104,8 @@ public class JobSchedulerObserverTests : TestWithLoggingBase
         await runner.StopAsync(TestCancellationToken);
     }
 
+    private InMemoryCacheClient CreateCache() => new(CreateOptions<InMemoryCacheClientOptions>());
+
     private IHost CreateHost(string name, bool runJobs, ICacheClient cache, IMessageBus messageBus, ConcurrentQueue<string> runs)
     {
         return new HostBuilder()
@@ -116,6 +121,15 @@ public class JobSchedulerObserverTests : TestWithLoggingBase
             })
             .Build();
     }
+
+    private InMemoryMessageBus CreateMessageBus() => new(CreateOptions<InMemoryMessageBusOptions>());
+
+    private TOptions CreateOptions<TOptions>() where TOptions : SharedOptions, new() => new()
+    {
+        LoggerFactory = Log,
+        Serializer = DefaultSerializer.Instance,
+        ResiliencePolicyProvider = DefaultResiliencePolicyProvider.Instance
+    };
 
     private async Task StartHostsAsync(IHost[] hosts)
     {
