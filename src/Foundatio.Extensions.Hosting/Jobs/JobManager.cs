@@ -6,9 +6,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Caching;
 using Foundatio.Jobs;
+using Foundatio.Messaging;
 using Foundatio.Utility;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Foundatio.Extensions.Hosting.Jobs;
 
@@ -32,6 +34,7 @@ public class JobManager : IJobManager
     private readonly IServiceProvider _serviceProvider;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ICacheClient _cacheClient;
+    private readonly JobSchedulerOptions _options;
     private readonly List<ScheduledJobInstance> _jobs = [];
     private ScheduledJobInstance[] _jobsArray;
     private readonly System.Threading.Lock _lock = new();
@@ -43,6 +46,7 @@ public class JobManager : IJobManager
         var cacheClient = serviceProvider.GetService<ICacheClient>();
         bool hasCacheClient = cacheClient is not null;
         _cacheClient = cacheClient ?? new InMemoryCacheClient(o => o.LoggerFactory(loggerFactory));
+        _options = serviceProvider.GetService<IOptions<JobSchedulerOptions>>()?.Value ?? new JobSchedulerOptions();
         _jobs.AddRange(serviceProvider.GetServices<ScheduledJobRegistration>().Select(j => new ScheduledJobInstance(j.Options, serviceProvider, _cacheClient, loggerFactory)));
         _jobsArray = _jobs.ToArray();
         if (_jobs.Any(j => j.Options.IsDistributed && !hasCacheClient))
@@ -201,7 +205,16 @@ public class JobManager : IJobManager
         if (job == null)
             throw new ArgumentException("Job not found.", nameof(jobName));
 
-        await job.StartAsync(true, cancellationToken).AnyContext();
+        if (_options.RunJobs)
+        {
+            await job.StartAsync(true, cancellationToken).AnyContext();
+            return;
+        }
+
+        var messageBus = _serviceProvider.GetService<IMessageBus>()
+            ?? throw new InvalidOperationException("A message bus is required to run a job from a process that doesn't run jobs.");
+
+        await messageBus.PublishAsync(new RunJobRequestedMessage { JobName = job.Options.Name, RequestId = Guid.NewGuid().ToString("N") }, cancellationToken: cancellationToken).AnyContext();
     }
 
     public async Task ReleaseLockAsync(string jobName)
@@ -219,6 +232,8 @@ public class JobManager : IJobManager
     }
 
     internal ScheduledJobInstance[] Jobs => _jobsArray;
+
+    internal JobSchedulerOptions Options => _options;
 }
 
 public class JobStatus

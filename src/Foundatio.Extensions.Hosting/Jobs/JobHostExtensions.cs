@@ -194,6 +194,14 @@ public static class JobHostExtensions
         return services;
     }
 
+    public static IServiceCollection AddJobScheduler(this IServiceCollection services, Action<JobSchedulerOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+
+        services.Configure(configure);
+        return services.AddJobScheduler();
+    }
+
     public static IServiceCollection AddJobLifetimeService(this IServiceCollection services)
     {
         services.AddSingleton<ShutdownHostIfNoJobsRunningService>();

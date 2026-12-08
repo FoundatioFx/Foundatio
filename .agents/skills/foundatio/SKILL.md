@@ -337,7 +337,7 @@ public class OrderServiceTests : TestLoggerBase
 | Package | Provides |
 | ------- | -------- |
 | `Foundatio` | Core interfaces, in-memory implementations, resilience, `SystemTextJsonSerializer` |
-| `Foundatio.Extensions.Hosting` | `AddJob`, `AddCronJob`, `AddDistributedCronJob`, startup actions, hosted services |
+| `Foundatio.Extensions.Hosting` | `AddJob`, `AddCronJob`, `AddDistributedCronJob`, `AddJobScheduler(o => o.RunJobs = false)` for processes that manage but don't run scheduled jobs, startup actions, hosted services |
 
 ### Serializers
 

@@ -448,3 +448,9 @@ public class JobStateChangedMessage : JobInstanceState
     public string? JobName { get; set; }
     public string? Reason { get; set; }
 }
+
+public class RunJobRequestedMessage
+{
+    public string? JobName { get; set; }
+    public string? RequestId { get; set; }
+}
