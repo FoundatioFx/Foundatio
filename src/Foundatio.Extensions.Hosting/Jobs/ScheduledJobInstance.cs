@@ -79,8 +79,8 @@ internal class ScheduledJobInstance
 
         try
         {
-            // 6 fields means the first field is seconds; 5 fields is the standard layout (macros like @hourly work with either format)
-            var format = _jobOptions.CronSchedule.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length == 6
+            // 6 fields means the first field is seconds; 5 fields is the standard layout (macros and the Cron helpers work with either format)
+            var format = _jobOptions.CronSchedule.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries).Length == 6
                 ? CronFormat.IncludeSeconds
                 : CronFormat.Standard;
 
@@ -195,7 +195,7 @@ internal class ScheduledJobInstance
             // using lock provider in a cluster with a distributed cache implementation keeps cron jobs from running duplicates
             try
             {
-                // the scheduled-time lock is released after the run completes; the 1 hour expiration is a safety net for crashed instances
+                // hold this lock for 1 hour to prevent duplicate runs of the same occurrence (the key is per second, so it does not block later occurrences)
                 scheduledTimeLock = await _lockProvider.TryAcquireAsync(GetLockKey(scheduledTime), TimeSpan.FromHours(1), TimeSpan.Zero).AnyContext();
 
                 if (scheduledTimeLock is not null)
@@ -258,7 +258,7 @@ internal class ScheduledJobInstance
                     using var _ = _logger.BeginScope(s => s.Property("job.name", Options.Name ?? String.Empty).Property("job.id", Id).Property("job.run_id", jobRunId));
 
                     _logger.LogDebug("{JobType} {JobName} ({JobId}) starting for time: {ScheduledTime}", Options.IsDistributed ? "Distributed job" : "Job", Options.Name,
-                        Id, isManual ? "Manual" : NextRun!.Value.ToString("t"));
+                        Id, isManual ? "Manual" : scheduledTime.ToString("t"));
 
                     await using var scope = _serviceProvider.CreateAsyncScope();
 
@@ -316,7 +316,7 @@ internal class ScheduledJobInstance
 
                     await UpdateDistributedStateAsync();
 
-                    if (scheduledTimeLock is not null)
+                    if (isManual && scheduledTimeLock is not null)
                         await scheduledTimeLock.ReleaseAsync();
                 }
             }

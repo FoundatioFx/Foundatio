@@ -155,7 +155,10 @@ public class ScheduledJobService : BackgroundService
 
                 var timeUntilRun = job.NextRun.Value - utcNow;
                 if (timeUntilRun <= TimeSpan.Zero)
-                    continue;
+                {
+                    // past due but not started here (another instance holds the lock or it is still running), check again soon
+                    timeUntilRun = TimeSpan.FromSeconds(1);
+                }
 
                 if (timeUntilRun < delay)
                     delay = timeUntilRun;

@@ -700,7 +700,7 @@ services.AddCronJob<DisabledJob>(Cron.Never());                                 
 
 #### Second-Precision Schedules
 
-Cron expressions with **six fields** include seconds and run with second precision. The format is detected automatically: six fields means the first field is seconds, five fields is the standard minute-based layout. Macros (e.g. `Cron.Hourly()`, `@hourly`) work with both.
+Cron expressions with **six fields** include seconds and run with second precision. The format is detected automatically: six fields means the first field is seconds, five fields is the standard minute-based layout. Macros (e.g. `@hourly`) and the `Cron.*` helpers keep working unchanged.
 
 ```csharp
 using Foundatio.Extensions.Hosting.Jobs;
@@ -712,7 +712,7 @@ services.AddCronJob<CleanupJob>("*/10 * * * * *");
 services.AddDistributedCronJob<ReportJob>("30 * * * * *");
 ```
 
-Sub-minute schedules require the scheduler loop and distributed lock keys to work at second precision, which Foundatio handles for you. A `*/10 * * * * *` distributed job runs every 10 seconds (not once per minute).
+Sub-minute schedules require the scheduler loop and distributed lock keys to work at second precision, which Foundatio handles for you. A `*/10 * * * * *` distributed job runs every 10 seconds (not once per minute). Non-distributed cron jobs aren't protected from overlapping themselves, so a run that takes longer than its interval can overlap the next one — easy to hit with schedules like `*/1 * * * * *`.
 
 #### Scheduled Job Options
 
