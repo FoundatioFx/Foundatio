@@ -752,6 +752,26 @@ jobManager.Remove<CleanupJob>();
 await jobManager.ReleaseLockAsync("Cleanup");
 ```
 
+### Processes That Don't Run Jobs
+
+A process that should see and manage scheduled jobs without running them, such as a web front end next to dedicated
+job workers, registers the scheduler with `RunJobs` off. It keeps distributed job state (running, last run, history,
+next run) current from the processes that do run jobs, and `RunJobAsync` asks them to start the job instead of running
+it locally. Enabling, disabling and rescheduling still work from either side through the shared distributed state.
+
+```csharp
+// web front end
+services.AddJobScheduler(o => o.RunJobs = false);
+services.AddDistributedCronJob<ReportJob>("0 0 * * *");
+
+// job workers
+services.AddDistributedCronJob<ReportJob>("0 0 * * *");
+```
+
+Every process must register the same jobs and share an `ICacheClient` and an `IMessageBus`, since run requests and
+state changes travel over the message bus. Only distributed jobs share state; a non-distributed job's status on an
+observing process is its own and never changes, and a run request starts it on every process that runs jobs.
+
 ### Manual BackgroundService
 
 When the `AddJob` extensions don't fit your needs, you can integrate any Foundatio job with `BackgroundService` directly:

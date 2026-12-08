@@ -77,6 +77,26 @@ public class ScheduledJobService : BackgroundService
             return Task.CompletedTask;
         }, cancellationToken: stoppingToken);
 
+        if (_jobManager.Options.RunJobs)
+        {
+            await _messageBus.SubscribeAsync<RunJobRequestedMessage>(async request =>
+            {
+                var job = String.IsNullOrEmpty(request.JobName) ? null : _jobManager.GetJob(request.JobName);
+                if (job is null)
+                {
+                    _logger.LogWarning("Received run request for unknown job {JobName}, ignoring", request.JobName);
+                    return;
+                }
+
+                // every process that runs jobs gets the request, and a distributed job's locks let only one of them start it
+                await job.StartAsync(true, warnIfAlreadyRunning: !job.Options.IsDistributed, stoppingToken).AnyContext();
+            }, cancellationToken: stoppingToken).AnyContext();
+        }
+        else
+        {
+            _logger.LogInformation("Job scheduler is observing jobs only, they run on processes with RunJobs enabled");
+        }
+
         try
         {
             _logger.LogDebug("Applying initial distributed job states...");
@@ -143,9 +163,12 @@ public class ScheduledJobService : BackgroundService
                 }
             }
 
-            foreach (var jobToRun in _jobManager.Jobs.Where(j => j.ShouldRun()))
+            if (_jobManager.Options.RunJobs)
             {
-                await jobToRun.StartAsync(stoppingToken).AnyContext();
+                foreach (var jobToRun in _jobManager.Jobs.Where(j => j.ShouldRun()))
+                {
+                    await jobToRun.StartAsync(stoppingToken).AnyContext();
+                }
             }
 
             // shortest cron schedule is 1 minute so only check every minute

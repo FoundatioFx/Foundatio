@@ -180,8 +180,11 @@ public static class JobHostExtensions
         })));
     }
 
-    public static IServiceCollection AddJobScheduler(this IServiceCollection services)
+    public static IServiceCollection AddJobScheduler(this IServiceCollection services, Action<JobSchedulerOptions>? configure = null)
     {
+        if (configure is not null)
+            services.Configure(configure);
+
         if (!services.Any(s => s.ServiceType == typeof(IHostedService) && s.ImplementationType == typeof(ScheduledJobService)))
             services.AddTransient<IHostedService, ScheduledJobService>();
 
