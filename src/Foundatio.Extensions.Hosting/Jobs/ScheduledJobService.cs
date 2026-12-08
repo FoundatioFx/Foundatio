@@ -112,9 +112,6 @@ public class ScheduledJobService : BackgroundService
             _logger.LogError(ex, "Error applying initial distributed job states: {Message}", ex.Message);
         }
 
-        // delay until right after next minute starts to sync with cron schedules
-        await Task.Delay(TimeSpan.FromMinutes(1) - TimeSpan.FromSeconds(_timeProvider.GetUtcNow().Second) - TimeSpan.FromMilliseconds(_timeProvider.GetUtcNow().Millisecond), _timeProvider, stoppingToken).AnyContext();
-
         while (!stoppingToken.IsCancellationRequested)
         {
             using (FoundatioDiagnostics.ActivitySource.StartActivity("Job Scheduler"))
@@ -148,8 +145,26 @@ public class ScheduledJobService : BackgroundService
                 await jobToRun.StartAsync(stoppingToken).AnyContext();
             }
 
-            // shortest cron schedule is 1 minute so only check every minute
-            await Task.Delay(TimeSpan.FromMinutes(1) - TimeSpan.FromSeconds(_timeProvider.GetUtcNow().Second) - TimeSpan.FromMilliseconds(_timeProvider.GetUtcNow().Millisecond), _timeProvider, stoppingToken).AnyContext();
+            // wait until the earliest next run across jobs, capped so schedule changes are still noticed
+            var utcNow = _timeProvider.GetUtcNowDateTime(false);
+            var delay = TimeSpan.FromMinutes(1);
+            foreach (var job in _jobManager.Jobs)
+            {
+                if (!job.NextRun.HasValue)
+                    continue;
+
+                var timeUntilRun = job.NextRun.Value - utcNow;
+                if (timeUntilRun <= TimeSpan.Zero)
+                {
+                    // past due but not started here (another instance holds the lock or it is still running), check again soon
+                    timeUntilRun = TimeSpan.FromSeconds(1);
+                }
+
+                if (timeUntilRun < delay)
+                    delay = timeUntilRun;
+            }
+
+            await Task.Delay(delay, _timeProvider, stoppingToken).AnyContext();
         }
     }
 }
