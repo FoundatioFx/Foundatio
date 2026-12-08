@@ -177,12 +177,7 @@ internal class ScheduledJobInstance
         return StartAsync(false, cancellationToken);
     }
 
-    public Task StartAsync(bool isManual, CancellationToken cancellationToken = default)
-    {
-        return StartAsync(isManual, warnIfAlreadyRunning: true, cancellationToken);
-    }
-
-    internal async Task StartAsync(bool isManual, bool warnIfAlreadyRunning, CancellationToken cancellationToken = default)
+    public async Task StartAsync(bool isManual, CancellationToken cancellationToken = default)
     {
         using var activity = FoundatioDiagnostics.ActivitySource.StartActivity("Job: " + Options.Name);
 
@@ -218,10 +213,10 @@ internal class ScheduledJobInstance
                 jobRunningLock = null;
             }
 
-            if (isManual && warnIfAlreadyRunning && (scheduledTimeLock is null || jobRunningLock is null))
+            if (isManual && (scheduledTimeLock is null || jobRunningLock is null))
                 _logger.LogWarning("Job ({JobName}) is already running, skipping manual request", Options.Name);
             else if (jobRunningLock is null || scheduledTimeLock is null)
-                _logger.LogDebug("Job ({JobName}) running or scheduled on another instance", Options.Name);
+                _logger.LogDebug("Job ({JobName}) scheduled on another instance", Options.Name);
 
             if (scheduledTimeLock is null || jobRunningLock is null)
             {
@@ -457,4 +452,5 @@ public class JobStateChangedMessage : JobInstanceState
 public class RunJobRequestedMessage
 {
     public string? JobName { get; set; }
+    public string? RequestId { get; set; }
 }

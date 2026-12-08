@@ -23,8 +23,9 @@ public class JobSchedulerObserverTests : TestWithLoggingBase
     }
 
     [Fact]
-    public async Task ObserverForwardsManualRunsToRunnersAndSeesTheirState()
+    public async Task RunJobAsync_FromObserver_RunsOnceOnRunnerAndObserverSeesState()
     {
+        // Arrange
         using var cache = new InMemoryCacheClient(o => o.LoggerFactory(Log));
         using var messageBus = new InMemoryMessageBus(o => o.LoggerFactory(Log));
         var runs = new ConcurrentQueue<string>();
@@ -33,18 +34,17 @@ public class JobSchedulerObserverTests : TestWithLoggingBase
         using var secondRunner = CreateHost("runner-2", runJobs: true, cache, messageBus, runs);
         using var observer = CreateHost("observer", runJobs: false, cache, messageBus, runs);
         var hosts = new[] { firstRunner, secondRunner, observer };
-        foreach (var host in hosts)
-            await host.StartAsync(TestCancellationToken);
-
-        await WaitUntilAsync(() => Log.LogEntries.Count(e => e.Message.StartsWith("Applying initial distributed job states", StringComparison.Ordinal)) == hosts.Length);
+        await StartHostsAsync(hosts);
 
         var observerJobs = observer.Services.GetRequiredService<IJobManager>();
-        await observerJobs.RunJobAsync<RecordingJob>(TestCancellationToken);
-
         string jobName = JobOptions.GetDefaultJobName(typeof(RecordingJob));
+
+        // Act
+        await observerJobs.RunJobAsync<RecordingJob>(TestCancellationToken);
         await WaitUntilAsync(() => observerJobs.GetJobStatus(jobName) is { LastRun: not null, Running: false });
         await Task.Delay(TimeSpan.FromMilliseconds(250), TestCancellationToken);
 
+        // Assert
         var ran = Assert.Single(runs);
         Assert.StartsWith("runner-", ran);
         Assert.Contains(observerJobs.GetJobStatus(jobName).History!, r => r.Manual == true && r.Success);
@@ -55,8 +55,9 @@ public class JobSchedulerObserverTests : TestWithLoggingBase
     }
 
     [Fact]
-    public async Task ObserverWithoutMessageBusCannotRunJobs()
+    public async Task RunJobAsync_ObserverWithoutMessageBus_ThrowsInvalidOperationException()
     {
+        // Arrange
         var services = new ServiceCollection();
         services.AddSingleton<ILoggerFactory>(Log);
         services.AddSingleton<ICacheClient>(new InMemoryCacheClient(o => o.LoggerFactory(Log)));
@@ -68,7 +69,36 @@ public class JobSchedulerObserverTests : TestWithLoggingBase
 
         var jobs = provider.GetRequiredService<IJobManager>();
 
+        // Act & Assert
         await Assert.ThrowsAsync<InvalidOperationException>(() => jobs.RunJobAsync<RecordingJob>(TestCancellationToken));
+    }
+
+    [Fact]
+    public async Task RunJobRequestedMessage_DeliveredAgainAfterRunCompletes_DoesNotRunAgain()
+    {
+        // Arrange
+        using var cache = new InMemoryCacheClient(o => o.LoggerFactory(Log));
+        using var messageBus = new InMemoryMessageBus(o => o.LoggerFactory(Log));
+        var runs = new ConcurrentQueue<string>();
+
+        using var runner = CreateHost("runner", runJobs: true, cache, messageBus, runs);
+        await StartHostsAsync([runner]);
+
+        var runnerJobs = runner.Services.GetRequiredService<IJobManager>();
+        string jobName = JobOptions.GetDefaultJobName(typeof(RecordingJob));
+        var request = new RunJobRequestedMessage { JobName = jobName, RequestId = "request-1" };
+
+        await messageBus.PublishAsync(request, cancellationToken: TestCancellationToken);
+        await WaitUntilAsync(() => runs.Count == 1 && runnerJobs.GetJobStatus(jobName) is { LastRun: not null, Running: false });
+
+        // Act
+        await messageBus.PublishAsync(request, cancellationToken: TestCancellationToken);
+        await WaitUntilAsync(() => runs.Count > 1 || Log.LogEntries.Any(e => e.Message.Contains("claimed by another instance", StringComparison.Ordinal)));
+
+        // Assert
+        Assert.Single(runs);
+
+        await runner.StopAsync(TestCancellationToken);
     }
 
     private IHost CreateHost(string name, bool runJobs, ICacheClient cache, IMessageBus messageBus, ConcurrentQueue<string> runs)
@@ -85,6 +115,14 @@ public class JobSchedulerObserverTests : TestWithLoggingBase
                 s.AddDistributedCronJob<RecordingJob>(Cron.Never());
             })
             .Build();
+    }
+
+    private async Task StartHostsAsync(IHost[] hosts)
+    {
+        foreach (var host in hosts)
+            await host.StartAsync(TestCancellationToken);
+
+        await WaitUntilAsync(() => Log.LogEntries.Count(e => e.Message.StartsWith("Applying initial distributed job states", StringComparison.Ordinal)) == hosts.Length);
     }
 
     private async Task WaitUntilAsync(Func<bool> condition)

@@ -180,11 +180,8 @@ public static class JobHostExtensions
         })));
     }
 
-    public static IServiceCollection AddJobScheduler(this IServiceCollection services, Action<JobSchedulerOptions>? configure = null)
+    public static IServiceCollection AddJobScheduler(this IServiceCollection services)
     {
-        if (configure is not null)
-            services.Configure(configure);
-
         if (!services.Any(s => s.ServiceType == typeof(IHostedService) && s.ImplementationType == typeof(ScheduledJobService)))
             services.AddTransient<IHostedService, ScheduledJobService>();
 
@@ -195,6 +192,14 @@ public static class JobHostExtensions
             services.AddSingleton<IJobManager>(sp => sp.GetRequiredService<JobManager>());
 
         return services;
+    }
+
+    public static IServiceCollection AddJobScheduler(this IServiceCollection services, Action<JobSchedulerOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+
+        services.Configure(configure);
+        return services.AddJobScheduler();
     }
 
     public static IServiceCollection AddJobLifetimeService(this IServiceCollection services)

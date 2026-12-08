@@ -214,7 +214,7 @@ public class JobManager : IJobManager
         var messageBus = _serviceProvider.GetService<IMessageBus>()
             ?? throw new InvalidOperationException("A message bus is required to run a job from a process that doesn't run jobs.");
 
-        await messageBus.PublishAsync(new RunJobRequestedMessage { JobName = job.Options.Name }, cancellationToken: cancellationToken).AnyContext();
+        await messageBus.PublishAsync(new RunJobRequestedMessage { JobName = job.Options.Name, RequestId = Guid.NewGuid().ToString("N") }, cancellationToken: cancellationToken).AnyContext();
     }
 
     public async Task ReleaseLockAsync(string jobName)

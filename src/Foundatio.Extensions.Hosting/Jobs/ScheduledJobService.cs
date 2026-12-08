@@ -88,8 +88,20 @@ public class ScheduledJobService : BackgroundService
                     return;
                 }
 
-                // every process that runs jobs gets the request, and a distributed job's locks let only one of them start it
-                await job.StartAsync(true, warnIfAlreadyRunning: !job.Options.IsDistributed, stoppingToken).AnyContext();
+                if (String.IsNullOrEmpty(request.RequestId))
+                {
+                    _logger.LogWarning("Received run request for {JobName} with no request id, ignoring", request.JobName);
+                    return;
+                }
+
+                // every process that runs jobs gets the request, so the first to claim it runs a distributed job and the rest skip it
+                if (job.Options.IsDistributed && !await _cacheClient.AddAsync($"{job.CacheKey}:run-request:{request.RequestId}", true, TimeSpan.FromHours(1)).AnyContext())
+                {
+                    _logger.LogDebug("Run request {RequestId} for {JobName} claimed by another instance, skipping", request.RequestId, request.JobName);
+                    return;
+                }
+
+                await job.StartAsync(true, stoppingToken).AnyContext();
             }, cancellationToken: stoppingToken).AnyContext();
         }
         else
