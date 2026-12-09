@@ -306,6 +306,7 @@ public class OrderServiceTests : TestLoggerBase
 
 ## Gotchas
 
+- **RabbitMQ delivery**. The default `FireAndForget` mode acknowledges before the handler finishes. The [delivery guide](../../../docs/guide/implementations/rabbitmq-delivery-safety.md) covers Automatic acknowledgements, retry limits and the candidate’s opt-in strict dispatch. Check package availability before using the new options.
 - **Lock acquisition and renewal**: An unavailable lock yields `null` from `TryAcquireAsync` or `LockAcquisitionTimeoutException` from `AcquireAsync`. Multi-resource acquisition attempts to release every acquired member on failure. Keep live lock keys safe from eviction. Cache-backed leases require at least 5 ms, except that zero requests a non-expiring acquisition. Stop protected work if `RenewAsync` throws `LockException`.
 - **Dispose streams and locks**: `ILock` is `IAsyncDisposable` -- use `await using`. Streams from `GetFileStreamAsync` are `IDisposable` -- use `using var`.
 - **Cache TTL floor**: Expiration values below 5ms are treated as already expired. Key writes remove the key; `ListAddAsync` removes only the supplied values. Guard dynamically computed TTLs against near-zero values.
