@@ -12,6 +12,12 @@ public class SharedMessageBusOptions : SharedOptions
     public string Topic { get; set; } = "messages";
 
     /// <summary>
+    /// Controls whether the activity that handles a message continues the producer's trace
+    /// or only links to it. Defaults to <see cref="Foundatio.TraceContextMode.ParentAndLink"/>.
+    /// </summary>
+    public TraceContextMode TraceContextMode { get; set; } = TraceContextMode.ParentAndLink;
+
+    /// <summary>
     /// Controls which types messages are mapped to.
     /// </summary>
     [DisallowNull]
@@ -27,6 +33,12 @@ public class SharedMessageBusOptionsBuilder<TOptions, TBuilder> : SharedOptionsB
         ArgumentException.ThrowIfNullOrEmpty(topic);
 
         Target.Topic = topic;
+        return (TBuilder)this;
+    }
+
+    public TBuilder TraceContextMode(TraceContextMode mode)
+    {
+        Target.TraceContextMode = mode;
         return (TBuilder)this;
     }
 

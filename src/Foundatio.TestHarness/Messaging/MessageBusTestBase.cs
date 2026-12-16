@@ -70,9 +70,9 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
                 Assert.True(msg.Body.Items.ContainsKey("Test"));
 
                 Assert.Equal(activity.TraceId.ToHexString(), msg.CorrelationId);
-                Assert.Equal(Activity.Current.ParentId, activity.Id);
+                Assert.Equal(activity.TraceId, Activity.Current.TraceId);
                 Assert.Contains(msg.Properties, i => i.Key == "hey" && i.Value.ToString() == "now");
-                Assert.Contains(msg.Properties, i => i.Key == "traceparent" && i.Value == activity.Id);
+                AssertTraceParent(FindProperty(msg.Properties, "traceparent"), activity.TraceId);
                 countdown.Signal();
                 _logger.LogTrace("Set event");
             });
@@ -1297,6 +1297,13 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
         return properties.FirstOrDefault(p => String.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
     }
 
+    protected static ActivityContext AssertTraceParent(string? traceParent, ActivityTraceId expectedTraceId)
+    {
+        Assert.True(ActivityContext.TryParse(traceParent, null, out var context), $"Invalid traceparent: {traceParent}");
+        Assert.Equal(expectedTraceId, context.TraceId);
+        return context;
+    }
+
     protected static (string TraceParent, ActivityTraceId TraceId, ActivitySpanId SpanId) CreateTraceParent(bool sampled = true)
     {
         var traceId = ActivityTraceId.CreateRandom();
@@ -1318,7 +1325,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
 
             var handled = await PublishAndHandleAsync(messageBus);
 
-            Assert.Equal(producer.Id, FindProperty(handled.Properties, "traceparent"));
+            AssertTraceParent(FindProperty(handled.Properties, "traceparent"), producer.TraceId);
         }
         finally
         {
@@ -1363,7 +1370,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
             var handled = await PublishAndHandleAsync(messageBus, new MessageOptions { CorrelationId = "order-42" });
 
             Assert.Equal("order-42", handled.CorrelationId);
-            Assert.Equal(producer.Id, FindProperty(handled.Properties, "traceparent"));
+            AssertTraceParent(FindProperty(handled.Properties, "traceparent"), producer.TraceId);
         }
         finally
         {
@@ -1439,9 +1446,14 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
 
             Assert.NotNull(handled.Activity);
             Assert.Equal("HandleMessage", handled.Activity.OperationName);
+            Assert.Equal(ActivityKind.Consumer, handled.Activity.Kind);
             Assert.Equal(traceId, handled.Activity.TraceId);
             Assert.Equal(spanId, handled.Activity.ParentSpanId);
             Assert.True(handled.Activity.HasRemoteParent);
+            Assert.Contains(handled.Activity.Links, l => l.Context.TraceId == traceId && l.Context.SpanId == spanId);
+            Assert.NotNull(handled.Activity.GetTagItem("messaging.system.name"));
+            Assert.Equal("process", handled.Activity.GetTagItem("messaging.operation.type"));
+            Assert.Equal("external-correlation", handled.Activity.GetTagItem("messaging.message.conversation_id"));
         }
         finally
         {
@@ -1682,6 +1694,71 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
             Assert.DoesNotContain(tags, t => String.Equals(t, "traceparent", StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain(tags, t => String.Equals(t, "tracestate", StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain(tags, t => String.Equals(t, "baggage", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(messageBus);
+        }
+    }
+
+    public virtual async Task PublishAsync_WithListener_CreatesProducerActivityAsync()
+    {
+        using var messageBus = GetMessageBus();
+        if (messageBus is null)
+            return;
+
+        try
+        {
+            using var collector = new ActivityCollector();
+            using var producer = collector.ProducerSource.StartActivity("Producer");
+            Assert.NotNull(producer);
+
+            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions { UniqueId = "unique-1" });
+
+            var publish = await collector.WaitForStoppedAsync(a => a.OperationName == "Publish" && a.TraceId == producer.TraceId);
+            Assert.Equal(ActivityKind.Producer, publish.Kind);
+            Assert.Equal(producer.SpanId, publish.ParentSpanId);
+            Assert.Equal("send", publish.GetTagItem("messaging.operation.type"));
+            Assert.Equal("publish", publish.GetTagItem("messaging.operation.name"));
+            Assert.NotNull(publish.GetTagItem("messaging.system.name"));
+            Assert.NotNull(publish.GetTagItem("messaging.destination.name"));
+            Assert.Equal("unique-1", publish.GetTagItem("messaging.message.id"));
+            Assert.Equal(producer.TraceId.ToHexString(), publish.GetTagItem("messaging.message.conversation_id"));
+
+            var context = AssertTraceParent(FindProperty(handled.Properties, "traceparent"), producer.TraceId);
+            Assert.Equal(publish.SpanId, context.SpanId);
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(messageBus);
+        }
+    }
+
+    public virtual async Task SubscribeAsync_WithLinkOnlyMode_StartsNewTraceWithLinkAsync()
+    {
+        using var messageBus = GetMessageBus(options =>
+        {
+            options.TraceContextMode = TraceContextMode.LinkOnly;
+            return options;
+        });
+        if (messageBus is null)
+            return;
+
+        try
+        {
+            using var collector = new ActivityCollector();
+            var (traceParent, traceId, spanId) = CreateTraceParent();
+
+            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions
+            {
+                Properties = new Dictionary<string, string> { { "traceparent", traceParent } }
+            });
+
+            Assert.NotNull(handled.Activity);
+            Assert.Equal(ActivityKind.Consumer, handled.Activity.Kind);
+            Assert.NotEqual(traceId, handled.Activity.TraceId);
+            Assert.False(handled.Activity.HasRemoteParent);
+            Assert.Contains(handled.Activity.Links, l => l.Context.TraceId == traceId && l.Context.SpanId == spanId);
         }
         finally
         {

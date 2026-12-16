@@ -43,7 +43,8 @@ public abstract class JobQueueTestsBase : TestWithLoggingBase
 
                 Assert.NotNull(parentActivity);
                 Assert.Equal(parentActivity.RootId, a.RootId);
-                Assert.Equal(parentActivity.SpanId, a.ParentSpanId);
+                Assert.Equal(ActivityKind.Consumer, a.Kind);
+                Assert.NotEqual(default, a.ParentSpanId);
             },
             ActivityStopped = a => { }
         };
@@ -279,5 +280,31 @@ public abstract class JobQueueTestsBase : TestWithLoggingBase
 
         var activity = await collector.WaitForStoppedAsync(a => a.OperationName == "ProcessQueueEntry" && Equals(a.GetTagItem("Id"), entryId));
         Assert.False(activity.HasRemoteParent);
+    }
+
+    public virtual async Task RunAsync_WithTraceParent_LinksDequeueActivityAsync()
+    {
+        using var queue = GetSampleWorkItemQueue(retries: 0, retryDelay: TimeSpan.Zero);
+        await queue.DeleteQueueAsync();
+        using var collector = new ActivityCollector();
+        var traceId = ActivityTraceId.CreateRandom();
+        var spanId = ActivitySpanId.CreateRandom();
+
+        await queue.EnqueueAsync(new SampleQueueWorkItem { Created = DateTime.UtcNow, Path = "somepath" }, new QueueEntryOptions
+        {
+            Properties = new Dictionary<string, string> { { "traceparent", $"00-{traceId.ToHexString()}-{spanId.ToHexString()}-01" } }
+        });
+
+        var job = new SampleQueueJob(queue, loggerFactory: Log);
+        await job.RunAsync();
+
+        var activity = await collector.WaitForStoppedAsync(a => a.OperationName == "ProcessQueueEntry" && a.TraceId == traceId);
+        var dequeue = await collector.WaitForStoppedAsync(a => a.OperationName == "DequeueQueueEntry" && a.SpanId != default && activity.Links.Any(l => l.Context.SpanId == a.SpanId));
+        Assert.Equal(ActivityKind.Consumer, activity.Kind);
+        Assert.Contains(activity.Links, l => l.Context.TraceId == traceId && l.Context.SpanId == spanId);
+        Assert.Contains(activity.Links, l => l.Context.SpanId == dequeue.SpanId);
+        Assert.Equal("process", activity.GetTagItem("messaging.operation.type"));
+        Assert.NotNull(activity.GetTagItem("messaging.system.name"));
+        Assert.NotNull(activity.GetTagItem("messaging.destination.name"));
     }
 }

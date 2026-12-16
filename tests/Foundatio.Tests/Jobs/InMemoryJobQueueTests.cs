@@ -62,4 +62,10 @@ public class InMemoryJobQueueTests : JobQueueTestsBase
     {
         return base.RunAsync_WithInvalidCorrelationId_StartsNewRootAsync();
     }
+
+    [Fact]
+    public override Task RunAsync_WithTraceParent_LinksDequeueActivityAsync()
+    {
+        return base.RunAsync_WithTraceParent_LinksDequeueActivityAsync();
+    }
 }

@@ -814,4 +814,10 @@ public class InMemoryQueueTests : QueueTestBase
     {
         return base.AbandonAsync_WithTraceContext_RetryKeepsTraceContextAsync();
     }
+
+    [Fact]
+    public override Task EnqueueAsync_WithListener_CreatesProducerActivityAsync()
+    {
+        return base.EnqueueAsync_WithListener_CreatesProducerActivityAsync();
+    }
 }

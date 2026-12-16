@@ -380,6 +380,18 @@ public class InMemoryMessageBusTests : MessageBusTestBase, IDisposable
     {
         return base.SubscribeAsync_WithTraceContext_DoesNotTagTraceKeysAsync();
     }
+
+    [Fact]
+    public override Task PublishAsync_WithListener_CreatesProducerActivityAsync()
+    {
+        return base.PublishAsync_WithListener_CreatesProducerActivityAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithLinkOnlyMode_StartsNewTraceWithLinkAsync()
+    {
+        return base.SubscribeAsync_WithLinkOnlyMode_StartsNewTraceWithLinkAsync();
+    }
 }
 
 internal class TestableInMemoryMessageBus : InMemoryMessageBus

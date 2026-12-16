@@ -50,17 +50,53 @@ internal static class TraceContext
         return LegacyTraceContext.TryGetParent(correlationId, traceState);
     }
 
-    public static Activity? StartActivity(string name, ActivityKind kind, IDictionary<string, string>? properties, string? correlationId, ILogger logger, string? messageId)
+    public static Activity? StartConsumerActivity(string name, TraceContextMode mode, IDictionary<string, string>? properties, string? correlationId, ILogger logger, string? messageId)
     {
-        var parent = Extract(properties, correlationId, logger, messageId);
-        if (parent is not { } parentContext)
-            return FoundatioDiagnostics.ActivitySource.StartActivity(name, kind);
+        var producerContext = Extract(properties, correlationId, logger, messageId);
+        var ambientContext = Activity.Current?.Context ?? default;
 
-        var activity = FoundatioDiagnostics.ActivitySource.StartActivity(name, kind, parentContext);
-        if (activity is not null)
+        var links = new List<ActivityLink>(2);
+        ActivityContext parentContext = default;
+        if (producerContext is { } producer)
+        {
+            links.Add(new ActivityLink(producer));
+            if (mode == TraceContextMode.ParentAndLink)
+            {
+                parentContext = producer;
+                if (ambientContext != default && !IsSameSpan(ambientContext, producer))
+                    links.Add(new ActivityLink(ambientContext));
+            }
+        }
+
+        var activity = FoundatioDiagnostics.ActivitySource.StartActivity(name, ActivityKind.Consumer, parentContext, links: links);
+        if (activity is not null && parentContext != default)
             ApplyBaggage(activity, properties);
 
         return activity;
+    }
+
+    public static void Enrich(Activity activity, string system, string operationType, string operationName, string? destination, string? messageId, string? conversationId)
+    {
+        if (!activity.IsAllDataRequested)
+            return;
+
+        activity.AddTag("messaging.system.name", system);
+        activity.AddTag("messaging.operation.type", operationType);
+        activity.AddTag("messaging.operation.name", operationName);
+
+        if (!String.IsNullOrEmpty(destination))
+            activity.AddTag("messaging.destination.name", destination);
+
+        if (!String.IsNullOrEmpty(messageId))
+            activity.AddTag("messaging.message.id", messageId);
+
+        if (!String.IsNullOrEmpty(conversationId))
+            activity.AddTag("messaging.message.conversation_id", conversationId);
+    }
+
+    private static bool IsSameSpan(ActivityContext first, ActivityContext second)
+    {
+        return first.TraceId == second.TraceId && first.SpanId == second.SpanId;
     }
 
     internal static string? Find(IEnumerable<KeyValuePair<string, string>>? properties, string key)
