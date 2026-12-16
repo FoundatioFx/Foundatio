@@ -317,6 +317,19 @@ public record OrderWorkItem
 }
 ```
 
+### Tracing
+
+Each entry is processed in a `ProcessQueueEntry` activity of kind `Consumer`. It continues the trace of the code that enqueued the entry and also links to it and to the `DequeueQueueEntry` activity of the current run. Override `TraceContextMode` to link without continuing the producer's trace, which suits queues with long delays or heavy fan-out. See [Distributed Tracing](/guide/distributed-tracing).
+
+```csharp
+public class OrderEmailJob : QueueJobBase<OrderEmail>
+{
+    public OrderEmailJob(IQueue<OrderEmail> queue) : base(queue) { }
+
+    protected override TraceContextMode TraceContextMode => TraceContextMode.LinkOnly;
+}
+```
+
 ### QueueEntryContext\<T\>
 
 `QueueEntryContext<T>` extends `JobContext` and is passed to `ProcessQueueEntryAsync`:
