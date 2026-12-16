@@ -481,6 +481,12 @@ public class InMemoryQueueTests : QueueTestBase
     }
 
     [Fact]
+    public override Task EnqueueAsync_WithListener_CreatesProducerActivityAsync()
+    {
+        return base.EnqueueAsync_WithListener_CreatesProducerActivityAsync();
+    }
+
+    [Fact]
     public override Task EnqueueAsync_WithReusedOptionsAndGroupIdResolver_EnqueuesEachMessageAsync()
     {
         return base.EnqueueAsync_WithReusedOptionsAndGroupIdResolver_EnqueuesEachMessageAsync();

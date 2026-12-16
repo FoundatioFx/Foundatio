@@ -60,27 +60,61 @@ internal static class TraceContext
         return null;
     }
 
-    public static Activity? StartActivity(string name, ActivityKind kind, IDictionary<string, string>? properties, string? correlationId, ILogger logger, string? messageId)
+    public static Activity? StartConsumerActivity(string name, TraceContextMode mode, IDictionary<string, string>? properties, string? correlationId, ILogger logger, string? messageId)
     {
         if (!FoundatioDiagnostics.ActivitySource.HasListeners())
             return null;
 
-        var parent = Extract(properties, correlationId, logger, messageId);
-        if (parent is not { } parentContext)
+        var producerContext = Extract(properties, correlationId, logger, messageId);
+        if (producerContext is not { } producer)
         {
             if (!IsHierarchicalId(correlationId))
-                return FoundatioDiagnostics.ActivitySource.StartActivity(name, kind);
+                return FoundatioDiagnostics.ActivitySource.StartActivity(name, ActivityKind.Consumer);
 
             // A listener without a parent id sampler does not sample a string parent at all, so fall back to a new root.
-            return FoundatioDiagnostics.ActivitySource.StartActivity(name, kind, parentId: correlationId)
-                ?? FoundatioDiagnostics.ActivitySource.StartActivity(name, kind);
+            return FoundatioDiagnostics.ActivitySource.StartActivity(name, ActivityKind.Consumer, parentId: correlationId)
+                ?? FoundatioDiagnostics.ActivitySource.StartActivity(name, ActivityKind.Consumer);
         }
 
-        var activity = FoundatioDiagnostics.ActivitySource.StartActivity(name, kind, parentContext);
-        if (activity is not null)
+        var ambientContext = Activity.Current?.Context ?? default;
+        var links = new List<ActivityLink>(2) { new(producer) };
+        ActivityContext parentContext = default;
+        if (mode == TraceContextMode.ParentAndLink)
+        {
+            parentContext = producer;
+            if (ambientContext != default && !IsSameSpan(ambientContext, producer))
+                links.Add(new ActivityLink(ambientContext));
+        }
+
+        var activity = FoundatioDiagnostics.ActivitySource.StartActivity(name, ActivityKind.Consumer, parentContext, links: links);
+        if (activity is not null && parentContext != default)
             ApplyBaggage(activity, properties);
 
         return activity;
+    }
+
+    public static void Enrich(Activity activity, string system, string operationType, string operationName, string? destination, string? messageId, string? conversationId)
+    {
+        if (!activity.IsAllDataRequested)
+            return;
+
+        activity.AddTag("messaging.system.name", system);
+        activity.AddTag("messaging.operation.type", operationType);
+        activity.AddTag("messaging.operation.name", operationName);
+
+        if (!String.IsNullOrEmpty(destination))
+            activity.AddTag("messaging.destination.name", destination);
+
+        if (!String.IsNullOrEmpty(messageId))
+            activity.AddTag("messaging.message.id", messageId);
+
+        if (!String.IsNullOrEmpty(conversationId))
+            activity.AddTag("messaging.message.conversation_id", conversationId);
+    }
+
+    private static bool IsSameSpan(ActivityContext first, ActivityContext second)
+    {
+        return first.TraceId == second.TraceId && first.SpanId == second.SpanId;
     }
 
     internal static string? Find(IEnumerable<KeyValuePair<string, string>>? properties, string key)

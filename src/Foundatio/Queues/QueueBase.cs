@@ -14,7 +14,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Foundatio.Queues;
 
-public abstract class QueueBase<T, TOptions> : MaintenanceBase, IQueue<T>, IHaveTimeProvider, IQueueActivity where T : class where TOptions : SharedQueueOptions<T>
+public abstract class QueueBase<T, TOptions> : MaintenanceBase, IQueue<T>, IHaveTimeProvider, IQueueActivity, IMessagingDiagnostics where T : class where TOptions : SharedQueueOptions<T>
 {
     protected readonly TOptions _options;
     private readonly string _metricsPrefix;
@@ -116,6 +116,13 @@ public abstract class QueueBase<T, TOptions> : MaintenanceBase, IQueue<T>, IHave
     public DateTimeOffset? LastDequeueActivity { get; protected set; }
     ISerializer IHaveSerializer.Serializer => _serializer;
     TimeProvider IHaveTimeProvider.TimeProvider => _timeProvider;
+    string IMessagingDiagnostics.MessagingSystem => MessagingSystem;
+    string IMessagingDiagnostics.DestinationName => _options.Name;
+
+    /// <summary>
+    /// The value of the <c>messaging.system.name</c> tag on enqueue and process activities.
+    /// </summary>
+    protected virtual string MessagingSystem => "foundatio";
 
     public void AttachBehavior(IQueueBehavior<T> behavior)
     {
@@ -141,12 +148,47 @@ public abstract class QueueBase<T, TOptions> : MaintenanceBase, IQueue<T>, IHave
         await EnsureQueueCreatedAsync(DisposedCancellationToken).AnyContext();
 
         LastEnqueueActivity = _timeProvider.GetUtcNow();
-        options = CreateEnqueueOptions(data, options);
 
-        if (options.GroupId is not null && !SupportsGroupId && Interlocked.Exchange(ref _groupIdUnsupportedLogged, 1) == 0)
-            _logger.LogDebug("Queue {QueueName} ({QueueType}) does not use GroupId for delivery order or fairness", _options.Name, GetType().Name);
+        using var activity = StartEnqueueActivity(data);
+        try
+        {
+            options = CreateEnqueueOptions(data, options);
+            EnrichEnqueueActivity(activity, data, options);
 
-        return await EnqueueImplAsync(data, options).AnyContext();
+            if (options.GroupId is not null && !SupportsGroupId && Interlocked.Exchange(ref _groupIdUnsupportedLogged, 1) == 0)
+                _logger.LogDebug("Queue {QueueName} ({QueueType}) does not use GroupId for delivery order or fairness", _options.Name, GetType().Name);
+
+            string? id = await EnqueueImplAsync(data, options).AnyContext();
+            if (id is not null && activity is { IsAllDataRequested: true })
+                activity.AddTag("messaging.message.id", id);
+
+            return id;
+        }
+        catch (Exception ex)
+        {
+            activity?.SetErrorStatus(ex);
+            throw;
+        }
+    }
+
+    protected virtual Activity? StartEnqueueActivity(T data)
+    {
+        var activity = FoundatioDiagnostics.ActivitySource.StartActivity("Enqueue", ActivityKind.Producer);
+        if (activity is null)
+            return null;
+
+        activity.DisplayName = $"Enqueue: {_options.Name}";
+        return activity;
+    }
+
+    protected virtual void EnrichEnqueueActivity(Activity? activity, T data, QueueEntryOptions options)
+    {
+        if (activity is null || !activity.IsAllDataRequested)
+            return;
+
+        activity.AddTag("QueueName", _options.Name);
+        activity.AddTag("EntryType", typeof(T).FullName);
+        TraceContext.Enrich(activity, MessagingSystem, "send", "enqueue", _options.Name, options.UniqueId, options.CorrelationId);
     }
 
     /// <summary>

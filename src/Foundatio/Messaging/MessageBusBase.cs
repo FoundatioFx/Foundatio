@@ -15,7 +15,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Foundatio.Messaging;
 
-public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHaveLoggerFactory, IHaveTimeProvider, IHaveResiliencePolicyProvider, IDisposable, IAsyncDisposable where TOptions : SharedMessageBusOptions
+public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHaveLoggerFactory, IHaveTimeProvider, IHaveResiliencePolicyProvider, IMessagingDiagnostics, IDisposable, IAsyncDisposable where TOptions : SharedMessageBusOptions
 {
     protected readonly ConcurrentDictionary<string, Subscriber> _subscribers = new();
     protected readonly TOptions _options;
@@ -79,6 +79,13 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
     ILoggerFactory IHaveLoggerFactory.LoggerFactory => _loggerFactory;
     TimeProvider IHaveTimeProvider.TimeProvider => _timeProvider;
     IResiliencePolicyProvider IHaveResiliencePolicyProvider.ResiliencePolicyProvider => _resiliencePolicyProvider;
+    string IMessagingDiagnostics.MessagingSystem => MessagingSystem;
+    string IMessagingDiagnostics.DestinationName => _options.Topic;
+
+    /// <summary>
+    /// The value of the <c>messaging.system.name</c> tag on publish and handle activities.
+    /// </summary>
+    protected virtual string MessagingSystem => "foundatio";
 
     /// <summary>
     /// Called before publishing to ensure the topic exists. The <paramref name="cancellationToken"/>
@@ -101,10 +108,13 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
             ? new MessageOptions()
             : options with { Properties = PropertyDictionary.Copy(options.Properties) };
 
+        using var activity = StartPublishActivity(messageType, options);
+
         if (String.IsNullOrEmpty(options.CorrelationId))
             options.CorrelationId = Activity.Current?.Id;
 
         TraceContext.Inject(Activity.Current, options.Properties);
+        EnrichPublishActivity(activity, messageType, options);
 
         try
         {
@@ -117,8 +127,33 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not MessageBusException)
         {
+            activity?.SetErrorStatus(ex);
             throw new MessageBusException($"Error publishing {messageType.Name}: {ex.Message}", ex);
         }
+        catch (MessageBusException ex)
+        {
+            activity?.SetErrorStatus(ex);
+            throw;
+        }
+    }
+
+    protected virtual Activity? StartPublishActivity(Type messageType, MessageOptions options)
+    {
+        var activity = FoundatioDiagnostics.ActivitySource.StartActivity("Publish", ActivityKind.Producer);
+        if (activity is null)
+            return null;
+
+        activity.DisplayName = $"Publish: {messageType.Name}";
+        return activity;
+    }
+
+    protected virtual void EnrichPublishActivity(Activity? activity, Type messageType, MessageOptions options)
+    {
+        if (activity is null || !activity.IsAllDataRequested)
+            return;
+
+        activity.AddTag("MessageType", GetMappedMessageType(messageType));
+        TraceContext.Enrich(activity, MessagingSystem, "send", "publish", _options.Topic, options.UniqueId, options.CorrelationId);
     }
 
     private readonly ConcurrentDictionary<Type, string> _mappedMessageTypesCache = new();
@@ -460,7 +495,7 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
 
     protected virtual Activity? StartHandleMessageActivity(IMessage message)
     {
-        var activity = TraceContext.StartActivity("HandleMessage", ActivityKind.Internal, message.Properties, message.CorrelationId, _logger, message.UniqueId);
+        var activity = TraceContext.StartConsumerActivity("HandleMessage", _options.TraceContextMode, message.Properties, message.CorrelationId, _logger, message.UniqueId);
         if (activity is null)
             return null;
 
@@ -479,6 +514,7 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
         activity.AddTag("ClrType", message.ClrType?.FullName);
         activity.AddTag("UniqueId", message.UniqueId);
         activity.AddTag("CorrelationId", message.CorrelationId);
+        TraceContext.Enrich(activity, MessagingSystem, "process", "process", _options.Topic, message.UniqueId, message.CorrelationId);
 
         if (message.Properties is not { Count: > 0 })
             return;

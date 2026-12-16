@@ -114,6 +114,12 @@ public class InMemoryMessageBusTests : MessageBusTestBase, IDisposable
     }
 
     [Fact]
+    public override Task PublishAsync_WithListener_CreatesProducerActivityAsync()
+    {
+        return base.PublishAsync_WithListener_CreatesProducerActivityAsync();
+    }
+
+    [Fact]
     public override Task PublishAsync_WithoutActivity_WritesNoTraceContextAsync()
     {
         return base.PublishAsync_WithoutActivity_WritesNoTraceContextAsync();
@@ -147,6 +153,12 @@ public class InMemoryMessageBusTests : MessageBusTestBase, IDisposable
     public override Task SubscribeAsync_WithLegacyTraceStateKey_RestoresTraceStateAsync()
     {
         return base.SubscribeAsync_WithLegacyTraceStateKey_RestoresTraceStateAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithLinkOnlyMode_StartsNewTraceWithLinkAsync()
+    {
+        return base.SubscribeAsync_WithLinkOnlyMode_StartsNewTraceWithLinkAsync();
     }
 
     [Fact]
