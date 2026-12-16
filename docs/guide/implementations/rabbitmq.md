@@ -57,6 +57,10 @@ You can schedule delivery using `DeliveryDelay` on publish options (see the [mes
 
 For durable delayed delivery on newer brokers, plan a migration (for example TTL + dead-letter exchanges or an external scheduler). See the [Foundatio.RabbitMQ README](https://github.com/FoundatioFx/Foundatio.RabbitMQ/blob/main/README.md) for the full note.
 
+## Distributed Tracing
+
+`traceparent`, `tracestate` and `baggage` are sent as message headers, and the `messaging.system.name` tag is `rabbitmq`. A message that is retried keeps the trace context of the original publish. `RabbitMQ.Client` can write `traceparent` itself when its publisher source has a listener, and Foundatio reads the same headers either way. See [Distributed Tracing](/guide/distributed-tracing).
+
 ## Next Steps
 
 - [Quorum Queue Migration](/guide/implementations/rabbitmq-quorum-migration) - Migrate from classic to quorum queues

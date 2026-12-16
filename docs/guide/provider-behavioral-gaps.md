@@ -168,6 +168,20 @@ When the provider schedules a retry on a queue with duplicate detection, the cop
 | Kafka | ✅ | FIFO per partition |
 | SQS/SNS | ⚠️ | Standard queues are best-effort ordering |
 
+### Trace Context
+
+Foundatio writes `traceparent`, `tracestate` and `baggage` into the message properties on publish and enqueue and reads them back on the consumer side. How the keys travel depends on the transport. See [Distributed Tracing](/guide/distributed-tracing).
+
+| Provider | Carried as | Notes |
+|----------|------------|-------|
+| InMemory | Message properties | |
+| Redis | Message envelope properties | |
+| Kafka | Message headers | Known headers (`CorrelationId`, `UniqueId`, `ContentType`, `MessageType`) are matched case-insensitively, so a `correlationId` header from another client is understood |
+| RabbitMQ | Message headers | `RabbitMQ.Client` also writes `traceparent` itself when its publisher source has a listener. Retried messages keep the original trace context |
+| Azure Service Bus | Application properties | The SDK's own `Diagnostic-Id` is used as the parent when there is no `traceparent`. Keys the SDK already wrote are not overwritten |
+| Azure Storage Queue | Message envelope | `Legacy` compatibility mode does not store properties, so it carries no trace context |
+| SQS and SNS | Message attributes | A message has at most ten attributes. Trace keys use the free slots and are dropped in the order `baggage`, `tracestate`, `traceparent` when they do not fit |
+
 ---
 
 ## ICacheClient
