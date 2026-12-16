@@ -409,7 +409,7 @@ await queue.EnqueueAsync(new WorkItem { Id = 1 }, new QueueEntryOptions
 });
 ```
 
-`EnqueueAsync` never modifies the options you pass in, so one instance can be reused. `Enqueuing` handlers get a per-message copy with the resolved `GroupId`, and `CorrelationId` and `TraceState` from `Activity.Current` when you don't set them.
+`EnqueueAsync` never modifies the options you pass in, so one instance can be reused. `Enqueuing` handlers get a per-message copy with the resolved `GroupId`, `Activity.Current.Id` as `CorrelationId` when you don't set one (the id of the `Enqueue` activity when a listener samples it), and the W3C `traceparent`, `tracestate` and `baggage` properties. See [Distributed Tracing](/guide/distributed-tracing).
 
 ## Message Groups
 
