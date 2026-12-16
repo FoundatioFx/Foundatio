@@ -23,9 +23,11 @@ public record MessageOptions
     public string? UniqueId { get; set; }
 
     /// <summary>
-    /// Gets or sets the correlation identifier for distributed tracing.
-    /// If not set, this is automatically populated from <see cref="System.Diagnostics.Activity.Current"/>
-    /// when the message is published, enabling end-to-end request tracing across services.
+    /// Gets or sets the correlation identifier for the message.
+    /// If not set and <see cref="System.Diagnostics.Activity.Current"/> uses the W3C id format, this is automatically
+    /// populated with the trace id when the message is published, so every message in a trace shares one value.
+    /// The W3C <c>traceparent</c>, <c>tracestate</c> and <c>baggage</c> values are added to <see cref="Properties"/>
+    /// unless the caller already set them.
     /// </summary>
     public string? CorrelationId { get; set; }
 

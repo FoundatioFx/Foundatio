@@ -9,6 +9,7 @@ using Foundatio.Caching;
 using Foundatio.Jobs;
 using Foundatio.Lock;
 using Foundatio.Queues;
+using Foundatio.Tests.Utility;
 using Foundatio.Xunit;
 using Microsoft.Extensions.Logging;
 using Xunit;
@@ -214,5 +215,69 @@ public abstract class JobQueueTestsBase : TestWithLoggingBase
         Assert.Equal(1, stats.Enqueued);
         Assert.Equal(1, stats.Abandoned);
         Assert.Equal(0, stats.Completed);
+    }
+
+    public virtual async Task RunAsync_WithTraceParent_ContinuesProducerTraceAsync()
+    {
+        using var queue = GetSampleWorkItemQueue(retries: 0, retryDelay: TimeSpan.Zero);
+        await queue.DeleteQueueAsync();
+        using var collector = new ActivityCollector();
+        var traceId = ActivityTraceId.CreateRandom();
+        var spanId = ActivitySpanId.CreateRandom();
+
+        await queue.EnqueueAsync(new SampleQueueWorkItem { Created = DateTime.UtcNow, Path = "somepath" }, new QueueEntryOptions
+        {
+            CorrelationId = "external-correlation",
+            Properties = new Dictionary<string, string> { { "traceparent", $"00-{traceId.ToHexString()}-{spanId.ToHexString()}-01" } }
+        });
+
+        var job = new SampleQueueJob(queue, loggerFactory: Log);
+        await job.RunAsync();
+
+        var activity = await collector.WaitForStoppedAsync(a => a.OperationName == "ProcessQueueEntry" && a.TraceId == traceId);
+        Assert.Equal(spanId, activity.ParentSpanId);
+        Assert.True(activity.HasRemoteParent);
+    }
+
+    public virtual async Task RunAsync_WithLegacyCorrelationIdOnly_ContinuesTraceAsync()
+    {
+        using var queue = GetSampleWorkItemQueue(retries: 0, retryDelay: TimeSpan.Zero);
+        await queue.DeleteQueueAsync();
+        using var collector = new ActivityCollector();
+        var traceId = ActivityTraceId.CreateRandom();
+        var spanId = ActivitySpanId.CreateRandom();
+
+        await queue.EnqueueAsync(new SampleQueueWorkItem { Created = DateTime.UtcNow, Path = "somepath" }, new QueueEntryOptions
+        {
+            CorrelationId = $"00-{traceId.ToHexString()}-{spanId.ToHexString()}-01"
+        });
+
+        var job = new SampleQueueJob(queue, loggerFactory: Log);
+        await job.RunAsync();
+
+        var activity = await collector.WaitForStoppedAsync(a => a.OperationName == "ProcessQueueEntry" && a.TraceId == traceId);
+        Assert.Equal(spanId, activity.ParentSpanId);
+        Assert.True(activity.HasRemoteParent);
+    }
+
+    public virtual async Task RunAsync_WithInvalidCorrelationId_StartsNewRootAsync()
+    {
+        using var queue = GetSampleWorkItemQueue(retries: 0, retryDelay: TimeSpan.Zero);
+        await queue.DeleteQueueAsync();
+        using var collector = new ActivityCollector();
+
+        string? entryId = await queue.EnqueueAsync(new SampleQueueWorkItem { Created = DateTime.UtcNow, Path = "somepath" }, new QueueEntryOptions
+        {
+            CorrelationId = "order-42",
+            Properties = new Dictionary<string, string> { { "traceparent", "not-a-trace-parent" } }
+        });
+        Assert.NotNull(entryId);
+
+        var job = new SampleQueueJob(queue, loggerFactory: Log);
+        var result = await job.RunAsync();
+        Assert.True(result.IsSuccess);
+
+        var activity = await collector.WaitForStoppedAsync(a => a.OperationName == "ProcessQueueEntry" && Equals(a.GetTagItem("Id"), entryId));
+        Assert.False(activity.HasRemoteParent);
     }
 }
