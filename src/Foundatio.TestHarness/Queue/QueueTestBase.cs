@@ -207,7 +207,6 @@ public abstract class QueueTestBase : TestWithLoggingBase
             Assert.NotNull(workItem?.Value);
             Assert.Equal("Hello", workItem.Value.Data);
             Assert.Equal("123+456", workItem.CorrelationId);
-            Assert.Single(workItem.Properties);
             Assert.Contains(workItem.Properties, i => i.Key == "hey" && i.Value.ToString() == "now");
             if (_assertStats)
             {
@@ -238,7 +237,6 @@ public abstract class QueueTestBase : TestWithLoggingBase
             Assert.Equal("Hello", workItem.Value.Data);
             Assert.Equal("123+456", workItem.CorrelationId);
             Assert.Equal(2, workItem.Attempts);
-            Assert.Single(workItem.Properties);
             Assert.Contains(workItem.Properties, i => i.Key == "hey" && i.Value.ToString() == "now");
         }
         finally
@@ -2751,6 +2749,13 @@ public abstract class QueueTestBase : TestWithLoggingBase
         GC.SuppressFinalize(this);
     }
 
+    protected static ActivityContext AssertTraceParent(string? traceParent, ActivityTraceId expectedTraceId)
+    {
+        Assert.True(ActivityContext.TryParse(traceParent, null, out var context), $"Invalid traceparent: {traceParent}");
+        Assert.Equal(expectedTraceId, context.TraceId);
+        return context;
+    }
+
     protected static string? FindProperty(IDictionary<string, string> properties, string key)
     {
         return properties.FirstOrDefault(p => String.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
@@ -2773,7 +2778,45 @@ public abstract class QueueTestBase : TestWithLoggingBase
 
             var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
             Assert.NotNull(entry);
-            Assert.Equal(producer.Id, FindProperty(entry.Properties, "traceparent"));
+            AssertTraceParent(FindProperty(entry.Properties, "traceparent"), producer.TraceId);
+            await entry.CompleteAsync();
+        }
+        finally
+        {
+            await CleanupQueueAsync(queue);
+        }
+    }
+
+    public virtual async Task EnqueueAsync_WithListener_CreatesProducerActivityAsync()
+    {
+        using var queue = GetQueue();
+        if (queue == null)
+            return;
+
+        try
+        {
+            await queue.DeleteQueueAsync();
+            using var collector = new ActivityCollector();
+            using var producer = collector.ProducerSource.StartActivity("Producer");
+            Assert.NotNull(producer);
+
+            string? id = await queue.EnqueueAsync(new SimpleWorkItem { Data = "Hello" });
+            Assert.NotNull(id);
+
+            var enqueue = await collector.WaitForStoppedAsync(a => a.OperationName == "Enqueue" && a.TraceId == producer.TraceId);
+            Assert.Equal(ActivityKind.Producer, enqueue.Kind);
+            Assert.Equal(producer.SpanId, enqueue.ParentSpanId);
+            Assert.Equal("send", enqueue.GetTagItem("messaging.operation.type"));
+            Assert.Equal("enqueue", enqueue.GetTagItem("messaging.operation.name"));
+            Assert.NotNull(enqueue.GetTagItem("messaging.system.name"));
+            Assert.NotNull(enqueue.GetTagItem("messaging.destination.name"));
+            Assert.Equal(id, enqueue.GetTagItem("messaging.message.id"));
+            Assert.Equal(producer.TraceId.ToHexString(), enqueue.GetTagItem("messaging.message.conversation_id"));
+
+            var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(entry);
+            var context = AssertTraceParent(FindProperty(entry.Properties, "traceparent"), producer.TraceId);
+            Assert.Equal(enqueue.SpanId, context.SpanId);
             await entry.CompleteAsync();
         }
         finally
@@ -2827,7 +2870,7 @@ public abstract class QueueTestBase : TestWithLoggingBase
 
             var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
             Assert.NotNull(entry);
-            Assert.Equal(producer.Id, FindProperty(entry.Properties, "traceparent"));
+            AssertTraceParent(FindProperty(entry.Properties, "traceparent"), producer.TraceId);
             Assert.Equal("vendor=value", FindProperty(entry.Properties, "tracestate"));
             string? baggage = FindProperty(entry.Properties, "baggage");
             Assert.NotNull(baggage);
@@ -2864,7 +2907,7 @@ public abstract class QueueTestBase : TestWithLoggingBase
             Assert.NotNull(entry);
             Assert.Equal(2, entry.Attempts);
             Assert.Equal(producer.TraceId.ToHexString(), entry.CorrelationId);
-            Assert.Equal(producer.Id, FindProperty(entry.Properties, "traceparent"));
+            AssertTraceParent(FindProperty(entry.Properties, "traceparent"), producer.TraceId);
             await entry.CompleteAsync();
         }
         finally
