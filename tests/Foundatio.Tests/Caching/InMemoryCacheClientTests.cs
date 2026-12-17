@@ -180,6 +180,35 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
             Assert.Equal([1], Assert.IsType<List<int>>(current[1]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetAsync_WithCachedViewsAndDefaultComparer_KeepsViewsOnEachClone(bool ordered)
+    {
+        // Arrange
+        using var cache = CreateCacheClient(o => o.CloneValues(true));
+        for (int round = 0; round < 2; round++)
+        {
+            IDictionary<int, int> source = ordered ? new OrderedDictionary<int, int>() : new SortedList<int, int>();
+            for (int i = 0; i < 1000; i++)
+                source.Add(i, i + 1);
+            _ = source.Keys;
+            _ = source.Values;
+
+            // Act
+            await cache.SetAsync("dictionary", source);
+            source.Clear();
+            var returned = (await cache.GetAsync<IDictionary<int, int>>("dictionary")).Value;
+
+            // Assert
+            Assert.Equal(Enumerable.Range(0, 1000), returned.Keys);
+            Assert.Equal(Enumerable.Range(1, 1000), returned.Values);
+            returned.Clear();
+            Assert.Empty(returned.Keys);
+            Assert.Empty(returned.Values);
+        }
+    }
+
     [Fact]
     public override Task GetAsync_WithComplexObject_PreservesPropertiesAndReturnsNewInstance()
     {

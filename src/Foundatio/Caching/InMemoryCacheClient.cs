@@ -1870,9 +1870,20 @@ public class InMemoryCacheClient : IMemoryCacheClient, IHaveTimeProvider, IHaveL
 #endif
                     _ => null
                 };
-                return comparer is not null && !IsSafeComparer<TKey>(comparer)
-                    ? CloneDictionaryWithComparer((IDictionary<TKey, TValue>)value)
-                    : value.DeepClone();
+                if (comparer is not null && !IsSafeComparer<TKey>(comparer))
+                    return CloneDictionaryWithComparer((IDictionary<TKey, TValue>)value);
+
+                // Track the root so cached Keys and Values refer to the clone even with a default comparer.
+                if (value is SortedList<TKey, TValue>
+#if NET9_0_OR_GREATER
+                    or OrderedDictionary<TKey, TValue>
+#endif
+                    )
+                {
+                    return FastCloner.FastCloner.DeepCloneTo(value, FastCloner.FastCloner.ShallowClone(value))!;
+                }
+
+                return value.DeepClone();
             }
 
             int capacity = dictionary.EnsureCapacity(0);
