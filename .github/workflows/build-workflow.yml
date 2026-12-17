@@ -32,6 +32,11 @@ on:
         default: ''
         required: false
         type: string
+      stage-nuget-packages:
+        description: 'Stage NuGet packages for the caller-owned trusted publish job'
+        default: false
+        required: false
+        type: boolean
     secrets:
       NUGET_KEY:
         description: 'Legacy nuget.org API key. Prefer trusted publishing with .github/actions/nuget-publish.'
@@ -42,6 +47,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      TRUSTED_NUGET_RELEASE: ${{ inputs.stage-nuget-packages && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
 
     steps:
     - name: Checkout
@@ -121,52 +128,91 @@ jobs:
         else
           dotnet test ${{ steps.slnx.outputs.file }} --configuration Release --no-build --logger GitHubActions
         fi
+    - name: Check NuGet Publisher Selection
+      if: env.TRUSTED_NUGET_RELEASE == 'true'
+      env:
+        NUGET_KEY: ${{ secrets.NUGET_KEY }}
+      run: |
+        if [[ -n "$NUGET_KEY" ]]; then
+          echo "::error::Do not pass NUGET_KEY to a trusted NuGet release."
+          exit 1
+        fi
     - name: Package
       if: github.event_name != 'pull_request'
-      run: dotnet pack ${{ steps.slnx.outputs.file }} --configuration Release --no-build
+      env:
+        SOLUTION: ${{ steps.slnx.outputs.file }}
+      run: |
+        args=()
+        if [[ -n "$SOLUTION" ]]; then
+          args+=("$SOLUTION")
+        fi
+        if [[ "$TRUSTED_NUGET_RELEASE" == true ]]; then
+          args+=(--output "$RUNNER_TEMP/nuget-packages")
+        fi
+        dotnet pack "${args[@]}" --configuration Release --no-build
+    - name: Record Release Packages
+      if: env.TRUSTED_NUGET_RELEASE == 'true'
+      working-directory: ${{ runner.temp }}/nuget-packages
+      env:
+        LC_ALL: C
+      run: |
+        shopt -s nullglob
+        packages=(*.nupkg)
+        if (( ${#packages[@]} == 0 )); then
+          echo "::error::No release packages were packed."
+          exit 1
+        fi
+        sha256sum -- "${packages[@]}" > SHA256SUMS
+        {
+          echo "### NuGet release packages for $MINVERVERSIONOVERRIDE"
+          echo '```'
+          cat SHA256SUMS
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
     - name: Publish CI Packages
       if: github.event_name != 'pull_request' && github.actor != 'dependabot[bot]'
       run: |
-        for package in $(find . -name "*.nupkg" | grep -v "minver" | grep -v "/EmptyFiles/"); do
+        if [[ "$TRUSTED_NUGET_RELEASE" == true ]]; then
+          shopt -s nullglob
+          packages=("$RUNNER_TEMP"/nuget-packages/*.nupkg)
+        else
+          mapfile -t packages < <(find . -name "*.nupkg" | grep -v "minver" | grep -v "/EmptyFiles/")
+        fi
+        for package in "${packages[@]}"; do
 
           # GitHub
           if [ -n "${{ secrets.GITHUB_TOKEN }}" ]; then
             echo "${0##*/}": Pushing $package to GitHub...
-            dotnet nuget push $package --source https://nuget.pkg.github.com/${{ inputs.org }}/index.json --api-key ${{ secrets.GITHUB_TOKEN }} --skip-duplicate
+            dotnet nuget push "$package" --source https://nuget.pkg.github.com/${{ inputs.org }}/index.json --api-key ${{ secrets.GITHUB_TOKEN }} --skip-duplicate
           fi
 
           # Feedz (remove once GitHub supports anonymous access)
           if [ -n "${{ secrets.FEEDZ_KEY }}" ]; then
             echo "${0##*/}": Pushing $package to Feedz...
-            dotnet nuget push $package --source https://f.feedz.io/${{ inputs.feedz-feed }}/nuget --api-key ${{ secrets.FEEDZ_KEY }} --skip-duplicate
+            dotnet nuget push "$package" --source https://f.feedz.io/${{ inputs.feedz-feed }}/nuget --api-key ${{ secrets.FEEDZ_KEY }} --skip-duplicate
           fi
 
         done
-    - name: Stage Release Packages
-      if: startsWith(github.ref, 'refs/tags/v')
-      run: |
-        mkdir -p "$RUNNER_TEMP/nuget-packages"
-        for package in $(find . -name "*.nupkg" | grep -v "minver" | grep -v "/EmptyFiles/"); do
-          cp "$package" "$RUNNER_TEMP/nuget-packages/"
-        done
     - name: Upload Release Packages
-      if: startsWith(github.ref, 'refs/tags/v')
+      if: env.TRUSTED_NUGET_RELEASE == 'true'
       uses: actions/upload-artifact@v7
       with:
         name: nuget-packages
-        path: ${{ runner.temp }}/nuget-packages/*.nupkg
+        path: |
+          ${{ runner.temp }}/nuget-packages/*.nupkg
+          ${{ runner.temp }}/nuget-packages/SHA256SUMS
         if-no-files-found: error
         retention-days: 7
     - name: Publish Release Packages (API key)
-      if: startsWith(github.ref, 'refs/tags/v')
+      if: env.TRUSTED_NUGET_RELEASE != 'true' && startsWith(github.ref, 'refs/tags/v')
       env:
         NUGET_KEY: ${{ secrets.NUGET_KEY }}
       run: |
-        if [ -z "$NUGET_KEY" ]; then
-          echo "NUGET_KEY not set; skipping. Publish with the nuget-publish action from the calling workflow."
+        if [[ -z "$NUGET_KEY" ]]; then
+          echo "NUGET_KEY not set; skipping nuget.org."
           exit 0
         fi
-        for package in "$RUNNER_TEMP"/nuget-packages/*.nupkg; do
+        while IFS= read -r package; do
           echo "Pushing $package..."
           dotnet nuget push "$package" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_KEY" --skip-duplicate
-        done
+        done < <(find . -name "*.nupkg" | grep -v "minver" | grep -v "/EmptyFiles/")

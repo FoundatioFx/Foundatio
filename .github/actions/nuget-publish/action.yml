@@ -1,26 +1,77 @@
 name: Publish to NuGet
 description: >-
-  Pushes the release packages uploaded by build-workflow.yml to nuget.org using trusted publishing.
-  Run it from a job in the calling repository's own workflow (not a reusable workflow) so the OIDC
-  token's job_workflow_ref matches that repository's trusted publishing policy.
+  Validates and pushes the release packages uploaded by build-workflow.yml.
+  Run it in a job in the calling repository's own workflow, not a reusable workflow.
 
 inputs:
   user:
-    description: The nuget.org username (not email) that owns the trusted publishing policy
+    description: The nuget.org profile name that created the trusted publishing policy
     required: true
-  artifact-name:
-    description: Name of the package artifact uploaded by build-workflow.yml
-    required: false
-    default: nuget-packages
+  package-ids:
+    description: Exact expected package IDs, separated by whitespace
+    required: true
 
 runs:
   using: composite
   steps:
+    - name: Check Release Ref
+      shell: bash
+      run: |
+        if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/tags/v* ]]; then
+          echo "::error::Trusted publishing requires a version tag push."
+          exit 1
+        fi
     - name: Download Packages
       uses: actions/download-artifact@v8
       with:
-        name: ${{ inputs.artifact-name }}
+        name: nuget-packages
         path: ${{ runner.temp }}/nuget-packages
+    - name: Validate Release Packages
+      shell: bash
+      env:
+        PACKAGE_IDS: ${{ inputs.package-ids }}
+      working-directory: ${{ runner.temp }}/nuget-packages
+      run: |
+        python3 - <<'PY'
+        import hashlib
+        import os
+        import re
+        from pathlib import Path
+        from xml.etree import ElementTree
+        from zipfile import ZipFile
+
+        version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version):
+            raise SystemExit("Expected a v-prefixed release version.")
+
+        ids = os.environ["PACKAGE_IDS"].lower().split()
+        expected = set(ids)
+        if not expected or len(ids) != len(expected):
+            raise SystemExit("Specify each expected package ID exactly once.")
+
+        packages = sorted(Path(".").glob("*.nupkg"))
+        found = set()
+        checksums = []
+        for package in packages:
+            with package.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            checksums.append(f"{digest}  {package.name}\n")
+            with ZipFile(package) as archive:
+                specs = [name for name in archive.namelist() if "/" not in name and name.endswith(".nuspec")]
+                if len(specs) != 1:
+                    raise SystemExit("Expected one root nuspec per package.")
+                root = ElementTree.fromstring(archive.read(specs[0]))
+            package_id = root.findtext("./{*}metadata/{*}id", "").lower()
+            package_version = root.findtext("./{*}metadata/{*}version", "")
+            if package_id not in expected or package_id in found or package_version.lower() != version.lower():
+                raise SystemExit("Unexpected package ID, duplicate package, or version mismatch.")
+            found.add(package_id)
+
+        if found != expected:
+            raise SystemExit("Release artifact does not contain all expected packages.")
+        if Path("SHA256SUMS").read_text().splitlines() != "".join(checksums).splitlines():
+            raise SystemExit("Release artifact differs from the build package summary.")
+        PY
     - name: NuGet Login
       id: login
       uses: NuGet/login@v1
@@ -30,15 +81,8 @@ runs:
       shell: bash
       env:
         NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
-        PACKAGES_DIR: ${{ runner.temp }}/nuget-packages
+      working-directory: ${{ runner.temp }}/nuget-packages
       run: |
-        shopt -s nullglob
-        packages=("$PACKAGES_DIR"/*.nupkg)
-        if [ ${#packages[@]} -eq 0 ]; then
-          echo "::error::No packages found in artifact '${{ inputs.artifact-name }}'"
-          exit 1
-        fi
-        for package in "${packages[@]}"; do
-          echo "Pushing $package..."
+        for package in ./*.nupkg; do
           dotnet nuget push "$package" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
         done
