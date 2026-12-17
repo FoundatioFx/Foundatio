@@ -136,6 +136,11 @@ internal class ScheduledJobInstance
         return nextRun;
     }
 
+    internal DateTime? GetNextOccurrenceAfter(DateTime utc)
+    {
+        return _cronExpression?.GetNextOccurrence(utc, _jobOptions.CronTimeZone ?? TimeZoneInfo.Local);
+    }
+
     internal bool ShouldRun()
     {
         if (!Options.IsEnabled)
@@ -314,7 +319,7 @@ internal class ScheduledJobInstance
                     Running = false;
                     AddJobRunResult(jobRunResult);
 
-                    await UpdateDistributedStateAsync();
+                    await UpdateDistributedStateAsync(true);
 
                     if (isManual && scheduledTimeLock is not null)
                         await scheduledTimeLock.ReleaseAsync();

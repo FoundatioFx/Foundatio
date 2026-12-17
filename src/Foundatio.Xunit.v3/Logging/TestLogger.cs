@@ -68,7 +68,14 @@ public class TestLogger : ILoggerFactory
         set => Options.MaxLogEntriesToWrite = value;
     }
 
-    public IReadOnlyList<LogEntry> LogEntries => _logEntries.ToArray();
+    public IReadOnlyList<LogEntry> LogEntries
+    {
+        get
+        {
+            lock (_logEntries)
+                return _logEntries.ToArray();
+        }
+    }
 
     public void Reset()
     {

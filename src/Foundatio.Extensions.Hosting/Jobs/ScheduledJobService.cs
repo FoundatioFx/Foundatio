@@ -180,26 +180,47 @@ public class ScheduledJobService : BackgroundService
                 }
             }
 
-            // wait until the earliest next run across jobs, capped so schedule changes are still noticed
-            var utcNow = _timeProvider.GetUtcNowDateTime(false);
-            var delay = TimeSpan.FromMinutes(1);
-            foreach (var job in _jobManager.Jobs)
+            await Task.Delay(GetDelayUntilNextCheck(), _timeProvider, stoppingToken).AnyContext();
+        }
+    }
+
+    /// <summary>
+    /// Gets how long the scheduler loop should wait before it checks the job schedules again.
+    /// </summary>
+    /// <returns>
+    /// The shortest time until any job's next run, capped at one minute so schedule changes are still noticed.
+    /// A job that is already due but was not started by this process (another instance is still running it)
+    /// counts as due at its next scheduled occurrence instead of immediately, so the loop does not poll the cache.
+    /// A process that does not run jobs always gets the one minute cap, because it never starts a due job.
+    /// All times are UTC, the cron time zone only decides how the schedule fields are read.
+    /// </returns>
+    private TimeSpan GetDelayUntilNextCheck()
+    {
+        // check at least once a minute so schedule changes are still noticed
+        var delay = TimeSpan.FromMinutes(1);
+
+        // an observer never starts jobs, so waking early for a due job would only poll the cache
+        if (!_jobManager.Options.RunJobs)
+            return delay;
+
+        var utcNow = _timeProvider.GetUtcNowDateTime(false);
+        foreach (var job in _jobManager.Jobs)
+        {
+            if (!job.NextRun.HasValue)
+                continue;
+
+            var delayUntilNextRun = job.NextRun.Value - utcNow;
+            if (delayUntilNextRun <= TimeSpan.Zero)
             {
-                if (!job.NextRun.HasValue)
-                    continue;
-
-                var timeUntilRun = job.NextRun.Value - utcNow;
-                if (timeUntilRun <= TimeSpan.Zero)
-                {
-                    // past due but not started here (another instance holds the lock or it is still running), check again soon
-                    timeUntilRun = TimeSpan.FromSeconds(1);
-                }
-
-                if (timeUntilRun < delay)
-                    delay = timeUntilRun;
+                // past due but not started here (another instance holds the lock or it is still running), check again at the next occurrence
+                var nextOccurrence = job.GetNextOccurrenceAfter(utcNow);
+                delayUntilNextRun = nextOccurrence.HasValue ? nextOccurrence.Value - utcNow : delay;
             }
 
-            await Task.Delay(delay, _timeProvider, stoppingToken).AnyContext();
+            if (delayUntilNextRun < delay)
+                delay = delayUntilNextRun;
         }
+
+        return delay;
     }
 }
