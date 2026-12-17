@@ -714,6 +714,8 @@ services.AddDistributedCronJob<ReportJob>("30 * * * * *");
 
 Sub-minute schedules require the scheduler loop and distributed lock keys to work at second precision, which Foundatio handles for you. A `*/10 * * * * *` distributed job runs every 10 seconds (not once per minute). Non-distributed cron jobs aren't protected from overlapping themselves, so a run that takes longer than its interval can overlap the next one — easy to hit with schedules like `*/1 * * * * *`.
 
+Distributed jobs hold one lock key per occurrence for an hour to prevent duplicate runs, so a `* * * * * *` schedule keeps about 3,600 keys alive. With `InMemoryCacheClient` (default `MaxItems` of 10,000), very frequent distributed schedules can evict other cache entries, so prefer a distributed cache such as Redis for those.
+
 #### Scheduled Job Options
 
 Cron jobs support additional configuration through `ScheduledJobOptionsBuilder`:
