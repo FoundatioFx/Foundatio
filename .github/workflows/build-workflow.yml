@@ -1,6 +1,10 @@
 name: Build
 on:
   workflow_call:
+    outputs:
+      nuget-artifact-id:
+        description: Immutable artifact from the successful trusted package build
+        value: ${{ jobs.build.outputs.nuget-artifact-id }}
     inputs:
       solution:
         description: 'The solution to build'
@@ -47,6 +51,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      nuget-artifact-id: ${{ steps.upload-nuget.outputs.artifact-id }}
     env:
       TRUSTED_NUGET_RELEASE: ${{ inputs.stage-nuget-packages && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
 
@@ -170,14 +176,9 @@ jobs:
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
     - name: Publish CI Packages
-      if: github.event_name != 'pull_request' && github.actor != 'dependabot[bot]'
+      if: env.TRUSTED_NUGET_RELEASE != 'true' && github.event_name != 'pull_request' && github.actor != 'dependabot[bot]'
       run: |
-        if [[ "$TRUSTED_NUGET_RELEASE" == true ]]; then
-          shopt -s nullglob
-          packages=("$RUNNER_TEMP"/nuget-packages/*.nupkg)
-        else
-          mapfile -t packages < <(find . -name "*.nupkg" | grep -v "minver" | grep -v "/EmptyFiles/")
-        fi
+        mapfile -t packages < <(find . -name "*.nupkg" | grep -v "minver" | grep -v "/EmptyFiles/")
         for package in "${packages[@]}"; do
 
           # GitHub
@@ -194,10 +195,11 @@ jobs:
 
         done
     - name: Upload Release Packages
+      id: upload-nuget
       if: env.TRUSTED_NUGET_RELEASE == 'true'
       uses: actions/upload-artifact@v7
       with:
-        name: nuget-packages
+        name: nuget-packages-${{ github.run_attempt }}
         path: |
           ${{ runner.temp }}/nuget-packages/*.nupkg
           ${{ runner.temp }}/nuget-packages/SHA256SUMS

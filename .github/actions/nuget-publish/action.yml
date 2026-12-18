@@ -7,24 +7,55 @@ inputs:
   user:
     description: The nuget.org profile name that created the trusted publishing policy
     required: true
+  artifact-id:
+    description: Immutable artifact ID returned by the build job in this run
+    required: true
   package-ids:
     description: Exact expected package IDs, separated by whitespace
     required: true
 
+  mirror-org:
+    description: GitHub Packages organization for the optional release mirror
+    required: false
+  feedz-feed:
+    description: Feedz account/feed for the optional release mirror
+    required: false
+  feedz-key:
+    description: Credential for the optional Feedz mirror
+    required: false
+
 runs:
   using: composite
   steps:
-    - name: Check Release Ref
+    - name: Check Release Inputs
       shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+        MIRROR_ORG: ${{ inputs.mirror-org }}
+        FEEDZ_FEED: ${{ inputs.feedz-feed }}
+        FEEDZ_KEY: ${{ inputs.feedz-key }}
       run: |
         if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/tags/v* ]]; then
           echo "::error::Trusted publishing requires a version tag push."
           exit 1
         fi
+        if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::Expected one artifact ID from the successful build job."
+          exit 1
+        fi
+        if [[ -n "$MIRROR_ORG" && ! "$MIRROR_ORG" =~ ^[A-Za-z0-9-]+$ ]] ||
+           [[ -n "$FEEDZ_FEED" && ! "$FEEDZ_FEED" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+          echo "::error::Invalid release mirror configuration."
+          exit 1
+        fi
+        if [[ -n "$FEEDZ_FEED" && -z "$FEEDZ_KEY" ]]; then
+          echo "::error::A configured Feedz mirror requires its credential."
+          exit 1
+        fi
     - name: Download Packages
       uses: actions/download-artifact@v8
       with:
-        name: nuget-packages
+        artifact-ids: ${{ inputs.artifact-id }}
         path: ${{ runner.temp }}/nuget-packages
     - name: Validate Release Packages
       shell: bash
@@ -85,4 +116,22 @@ runs:
       run: |
         for package in ./*.nupkg; do
           dotnet nuget push "$package" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
+        done
+    - name: Mirror Release Packages
+      if: inputs.mirror-org != '' || inputs.feedz-feed != ''
+      shell: bash
+      env:
+        MIRROR_ORG: ${{ inputs.mirror-org }}
+        GITHUB_TOKEN: ${{ github.token }}
+        FEEDZ_FEED: ${{ inputs.feedz-feed }}
+        FEEDZ_KEY: ${{ inputs.feedz-key }}
+      working-directory: ${{ runner.temp }}/nuget-packages
+      run: |
+        for package in ./*.nupkg; do
+          if [[ -n "$MIRROR_ORG" ]]; then
+            dotnet nuget push "$package" --source "https://nuget.pkg.github.com/$MIRROR_ORG/index.json" --api-key "$GITHUB_TOKEN" --skip-duplicate
+          fi
+          if [[ -n "$FEEDZ_FEED" ]]; then
+            dotnet nuget push "$package" --source "https://f.feedz.io/$FEEDZ_FEED/nuget" --api-key "$FEEDZ_KEY" --skip-duplicate
+          fi
         done
