@@ -7,42 +7,41 @@ validates the same-run artifact, exchanges OIDC, and pushes in one job.
 Trusted release mirrors run only after validation and the NuGet.org push.
 
 This is the job shape for Foundatio.Parsers after the shared changes land on
-Foundatio `main`. Keep the consumer's existing CI triggers and build inputs.
+Foundatio `main`. Keep the consumer's existing CI triggers and repo-specific build inputs. The shared workflow detects the test runner from global.json; the existing override remains available for older callers.
+
+For migrated repos, `stage-nuget-packages: true` selects the staged handoff only on version-tag pushes. No repository enable flag or legacy NuGet key is needed for that caller.
 
 ```yaml
 jobs:
   build:
     permissions:
       contents: read
-      packages: write # GitHub Packages mirror only
+      packages: write
     uses: FoundatioFx/Foundatio/.github/workflows/build-workflow.yml@main
     with:
-      solution: Foundatio.Parsers.slnx
-      new-test-runner: true
-      minimum-major-minor: '8.0'
-      stage-nuget-packages: ${{ vars.PARSERS_NUGET_TRUSTED_PUBLISHING == 'true' }}
+      stage-nuget-packages: true
     secrets:
       FEEDZ_KEY: ${{ secrets.FEEDZ_KEY }}
-      NUGET_KEY: ${{ !(vars.PARSERS_NUGET_TRUSTED_PUBLISHING == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) && secrets.NUGET_KEY || '' }}
+
   publish:
     needs: build
-    if: vars.PARSERS_NUGET_TRUSTED_PUBLISHING == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: nuget-release
     permissions:
       id-token: write
-      packages: write # Omit when the GitHub Packages mirror is not requested
+      packages: write
     steps:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
       - uses: FoundatioFx/Foundatio/.github/actions/nuget-publish@main
         with:
-          user: ${{ vars.NUGET_USER }}
+          user: ${{ secrets.NUGET_USER }}
           artifact-id: ${{ needs.build.outputs.nuget-artifact-id }}
           package-ids: Foundatio.Parsers.ElasticQueries Foundatio.Parsers.LuceneQueries Foundatio.Parsers.SqlQueries
           mirror-org: foundatiofx
-          feedz-feed: ${{ secrets.FEEDZ_KEY != '' && 'foundatio/foundatio' || '' }}
+          feedz-feed: foundatio/foundatio
           feedz-key: ${{ secrets.FEEDZ_KEY }}
 ```
 
@@ -59,7 +58,7 @@ jobs:
    available and active. Referencing an unknown environment in YAML creates it
    without protections. Restrict version-tag creation and updates separately.
    Match the environment, repository and `build.yml` in the NuGet trusted
-   publishing policy and scope it to the approved package IDs. Set `NUGET_USER`
+   publishing policy and scope it to the approved package IDs. Set the `NUGET_USER` secret
    to the policy creator's NuGet profile name, not necessarily the package owner.
 4. Pilot Parsers first. Test the exchange without a push using the same
    caller-owned workflow and protected environment; a test without the
@@ -79,8 +78,7 @@ jobs:
 - Rerun **all jobs** to rebuild. The build uploads under a new attempt-specific
   name and returns a fresh immutable artifact ID.
 - Rerun **only failed publish jobs** to reuse the successful build’s original
-  artifact ID. Never derive it from the publish attempt number. If the original
-  artifact expired (seven days) or was deleted, rerun all jobs instead.
+  artifact ID. Never derive it from the publish attempt number. If any feed may already have accepted packages and the original artifact is gone, reconcile every feed before another push. Only rebuild before a retry when no feed accepted packages or after reconciling the release.
 - A feed can fail after another feed accepted a package. After checking the
   existing versions, retry the publish job with the same artifact. Duplicate
   responses let retries proceed; they do not prove a fresh package was published.
