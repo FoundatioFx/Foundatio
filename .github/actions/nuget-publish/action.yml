@@ -1,26 +1,108 @@
 name: Publish to NuGet
 description: >-
-  Pushes the release packages uploaded by build-workflow.yml to nuget.org using trusted publishing.
-  Run it from a job in the calling repository's own workflow (not a reusable workflow) so the OIDC
-  token's job_workflow_ref matches that repository's trusted publishing policy.
+  Validates and pushes the release packages uploaded by build-workflow.yml.
+  Run it in a job in the calling repository's own workflow, not a reusable workflow.
 
 inputs:
   user:
-    description: The nuget.org username (not email) that owns the trusted publishing policy
+    description: The nuget.org profile name that created the trusted publishing policy
     required: true
-  artifact-name:
-    description: Name of the package artifact uploaded by build-workflow.yml
+  artifact-id:
+    description: Immutable artifact ID returned by the build job in this run
+    required: true
+  package-ids:
+    description: Exact expected package IDs, separated by whitespace
+    required: true
+
+  mirror-org:
+    description: GitHub Packages organization for the optional release mirror
     required: false
-    default: nuget-packages
+  feedz-feed:
+    description: Feedz account/feed for the optional release mirror
+    required: false
+  feedz-key:
+    description: Credential for the optional Feedz mirror
+    required: false
 
 runs:
   using: composite
   steps:
+    - name: Check Release Inputs
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+        MIRROR_ORG: ${{ inputs.mirror-org }}
+        FEEDZ_FEED: ${{ inputs.feedz-feed }}
+        FEEDZ_KEY: ${{ inputs.feedz-key }}
+      run: |
+        if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/tags/v* ]]; then
+          echo "::error::Trusted publishing requires a version tag push."
+          exit 1
+        fi
+        if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::Expected one artifact ID from the successful build job."
+          exit 1
+        fi
+        if [[ -n "$MIRROR_ORG" && ! "$MIRROR_ORG" =~ ^[A-Za-z0-9-]+$ ]] ||
+           [[ -n "$FEEDZ_FEED" && ! "$FEEDZ_FEED" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+          echo "::error::Invalid release mirror configuration."
+          exit 1
+        fi
+        if [[ -n "$FEEDZ_FEED" && -z "$FEEDZ_KEY" ]]; then
+          echo "::error::A configured Feedz mirror requires its credential."
+          exit 1
+        fi
     - name: Download Packages
       uses: actions/download-artifact@v8
       with:
-        name: ${{ inputs.artifact-name }}
+        artifact-ids: ${{ inputs.artifact-id }}
         path: ${{ runner.temp }}/nuget-packages
+    - name: Validate Release Packages
+      shell: bash
+      env:
+        PACKAGE_IDS: ${{ inputs.package-ids }}
+      working-directory: ${{ runner.temp }}/nuget-packages
+      run: |
+        python3 - <<'PY'
+        import hashlib
+        import os
+        import re
+        from pathlib import Path
+        from xml.etree import ElementTree
+        from zipfile import ZipFile
+
+        version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version):
+            raise SystemExit("Expected a v-prefixed release version.")
+
+        ids = os.environ["PACKAGE_IDS"].lower().split()
+        expected = set(ids)
+        if not expected or len(ids) != len(expected):
+            raise SystemExit("Specify each expected package ID exactly once.")
+
+        packages = sorted(Path(".").glob("*.nupkg"))
+        found = set()
+        checksums = []
+        for package in packages:
+            with package.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            checksums.append(f"{digest}  {package.name}\n")
+            with ZipFile(package) as archive:
+                specs = [name for name in archive.namelist() if "/" not in name and name.endswith(".nuspec")]
+                if len(specs) != 1:
+                    raise SystemExit("Expected one root nuspec per package.")
+                root = ElementTree.fromstring(archive.read(specs[0]))
+            package_id = root.findtext("./{*}metadata/{*}id", "").lower()
+            package_version = root.findtext("./{*}metadata/{*}version", "")
+            if package_id not in expected or package_id in found or package_version.lower() != version.lower():
+                raise SystemExit("Unexpected package ID, duplicate package, or version mismatch.")
+            found.add(package_id)
+
+        if found != expected:
+            raise SystemExit("Release artifact does not contain all expected packages.")
+        if Path("SHA256SUMS").read_text().splitlines() != "".join(checksums).splitlines():
+            raise SystemExit("Release artifact differs from the build package summary.")
+        PY
     - name: NuGet Login
       id: login
       uses: NuGet/login@v1
@@ -30,15 +112,26 @@ runs:
       shell: bash
       env:
         NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
-        PACKAGES_DIR: ${{ runner.temp }}/nuget-packages
+      working-directory: ${{ runner.temp }}/nuget-packages
       run: |
-        shopt -s nullglob
-        packages=("$PACKAGES_DIR"/*.nupkg)
-        if [ ${#packages[@]} -eq 0 ]; then
-          echo "::error::No packages found in artifact '${{ inputs.artifact-name }}'"
-          exit 1
-        fi
-        for package in "${packages[@]}"; do
-          echo "Pushing $package..."
+        for package in ./*.nupkg; do
           dotnet nuget push "$package" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
+        done
+    - name: Mirror Release Packages
+      if: inputs.mirror-org != '' || inputs.feedz-feed != ''
+      shell: bash
+      env:
+        MIRROR_ORG: ${{ inputs.mirror-org }}
+        GITHUB_TOKEN: ${{ github.token }}
+        FEEDZ_FEED: ${{ inputs.feedz-feed }}
+        FEEDZ_KEY: ${{ inputs.feedz-key }}
+      working-directory: ${{ runner.temp }}/nuget-packages
+      run: |
+        for package in ./*.nupkg; do
+          if [[ -n "$MIRROR_ORG" ]]; then
+            dotnet nuget push "$package" --source "https://nuget.pkg.github.com/$MIRROR_ORG/index.json" --api-key "$GITHUB_TOKEN" --skip-duplicate
+          fi
+          if [[ -n "$FEEDZ_FEED" ]]; then
+            dotnet nuget push "$package" --source "https://f.feedz.io/$FEEDZ_FEED/nuget" --api-key "$FEEDZ_KEY" --skip-duplicate
+          fi
         done
