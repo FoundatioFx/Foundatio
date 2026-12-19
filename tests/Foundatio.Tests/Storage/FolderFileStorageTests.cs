@@ -1,4 +1,6 @@
 ﻿using System.IO;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Storage;
 using Xunit;
@@ -138,6 +140,89 @@ public class FolderFileStorageTests : FileStorageTestsBase
     public override Task CanSaveOverExistingStoredContent()
     {
         return base.CanSaveOverExistingStoredContent();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SaveFileAsync_WhenCopyDoesNotFinish_PreservesDestination(bool alreadyExists, bool cancel)
+    {
+        // Arrange
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var storage = new FolderFileStorage(o => o.Folder(directory.FullName));
+            string destination = Path.Combine(directory.FullName, "record.json");
+            if (alreadyExists)
+                await File.WriteAllTextAsync(destination, "old complete contents", TestCancellationToken);
+
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestCancellationToken);
+            using var source = new InterruptedCopyStream(cancel ? cancellation : null);
+
+            // Act
+            bool saved = await storage.SaveFileAsync("record.json", source, cancellation.Token);
+
+            // Assert
+            Assert.False(saved);
+            Assert.Equal(cancellation.Token, source.CopyToken);
+            if (alreadyExists)
+                Assert.Equal("old complete contents", await File.ReadAllTextAsync(destination, TestCancellationToken));
+            else
+                Assert.False(File.Exists(destination));
+            Assert.Empty(Directory.EnumerateFiles(directory.FullName, "*.tmp"));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SaveFileAsync_ReplacesFileWithOnlyRemainingStreamBytes()
+    {
+        // Arrange
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var storage = new FolderFileStorage(o => o.Folder(directory.FullName));
+            string destination = Path.Combine(directory.FullName, "record.json");
+            await File.WriteAllTextAsync(destination, "old complete contents", TestCancellationToken);
+            using var source = new MemoryStream(Encoding.UTF8.GetBytes("skipnew"));
+            source.Position = 4;
+
+            // Act
+            bool saved = await storage.SaveFileAsync("record.json", source, TestCancellationToken);
+
+            // Assert
+            Assert.True(saved);
+            Assert.Equal("new", await File.ReadAllTextAsync(destination, TestCancellationToken));
+            Assert.Empty(Directory.EnumerateFiles(directory.FullName, "*.tmp"));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private sealed class InterruptedCopyStream(CancellationTokenSource? cancellation) : MemoryStream
+    {
+        public CancellationToken CopyToken { get; private set; }
+
+        public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+        {
+            CopyToken = cancellationToken;
+            await destination.WriteAsync("prefix"u8.ToArray(), cancellationToken);
+            if (cancellation is not null)
+            {
+                cancellation.Cancel();
+                cancellationToken.ThrowIfCancellationRequested();
+                return;
+            }
+
+            throw new IOException("Injected copy failure");
+        }
     }
 
     [Fact]

@@ -119,19 +119,47 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
             throw new ArgumentNullException(nameof(path));
         ArgumentNullException.ThrowIfNull(stream);
 
+        string? temporaryPath = null;
         try
         {
-            using var fileStream = await GetFileStreamAsync(path, StreamMode.Write, cancellationToken);
-            if (fileStream is null)
-                throw new StorageException($"Failed to create write stream for: {path}");
+            cancellationToken.ThrowIfCancellationRequested();
+            string fullPath = Path.Combine(Folder, path.NormalizePath());
+            EnsureDirectory(fullPath);
 
-            await stream.CopyToAsync(fileStream).AnyContext();
+            string candidate = Path.Combine(Path.GetDirectoryName(fullPath)!, $".foundatio-{Guid.NewGuid():N}.tmp");
+            using (var fileStream = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write))
+            {
+                temporaryPath = candidate;
+                await stream.CopyToAsync(fileStream, cancellationToken).AnyContext();
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporaryPath, fullPath, overwrite: true);
+            temporaryPath = null;
             return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return false;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error saving {Path}: {Message}", path, ex.Message);
             return false;
+        }
+        finally
+        {
+            if (temporaryPath is not null)
+            {
+                try
+                {
+                    File.Delete(temporaryPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Best effort: cleanup must not change the save result.
+                }
+            }
         }
     }
 
