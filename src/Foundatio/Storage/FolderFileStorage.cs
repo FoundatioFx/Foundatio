@@ -169,18 +169,7 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
 
                 string oldFullPath = Path.Combine(Folder, normalizedPath);
                 string newFullPath = Path.Combine(Folder, normalizedNewPath);
-                try
-                {
-                    File.Move(oldFullPath, newFullPath);
-                }
-                catch (IOException ex)
-                {
-                    _logger.LogDebug(ex, "Error renaming {Path} to {NewPath}: Deleting {NewFullPath}", normalizedPath, normalizedNewPath, newFullPath);
-                    File.Delete(newFullPath);
-
-                    _logger.LogTrace("Renaming {Path} to {NewPath}", normalizedPath, normalizedNewPath);
-                    File.Move(oldFullPath, newFullPath);
-                }
+                File.Move(oldFullPath, newFullPath, overwrite: true);
             }
         }
         catch (Exception ex)

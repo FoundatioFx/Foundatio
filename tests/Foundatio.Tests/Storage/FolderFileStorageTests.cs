@@ -68,6 +68,60 @@ public class FolderFileStorageTests : FileStorageTestsBase
         return base.CanRenameFilesAsync();
     }
 
+    [Theory]
+    [InlineData("missing.json")]
+    [InlineData("missing-folder/source.json")]
+    public async Task RenameFileAsync_WhenSourceIsMissing_PreservesExistingDestination(string missingSource)
+    {
+        // Arrange
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var storage = new FolderFileStorage(o => o.Folder(directory.FullName));
+            string destination = Path.Combine(directory.FullName, "destination.json");
+            await File.WriteAllTextAsync(destination, "known-good", TestCancellationToken);
+
+            // Act
+            bool renamed = await storage.RenameFileAsync(missingSource, "destination.json", TestCancellationToken);
+
+            // Assert
+            Assert.False(renamed);
+            Assert.True(File.Exists(destination));
+            Assert.Equal("known-good", await File.ReadAllTextAsync(destination, TestCancellationToken));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RenameFileAsync_WhenDestinationExists_ReplacesDestination()
+    {
+        // Arrange
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var storage = new FolderFileStorage(o => o.Folder(directory.FullName));
+            string source = Path.Combine(directory.FullName, "source.json");
+            string destination = Path.Combine(directory.FullName, "destination.json");
+            await File.WriteAllTextAsync(source, "new-complete", TestCancellationToken);
+            await File.WriteAllTextAsync(destination, "known-good", TestCancellationToken);
+
+            // Act
+            bool renamed = await storage.RenameFileAsync("source.json", "destination.json", TestCancellationToken);
+
+            // Assert
+            Assert.True(renamed);
+            Assert.False(File.Exists(source));
+            Assert.Equal("new-complete", await File.ReadAllTextAsync(destination, TestCancellationToken));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public override Task CanConcurrentlyManageFilesAsync()
     {
