@@ -6,7 +6,7 @@ description: >-
 
 inputs:
   user:
-    description: The nuget.org username (not email) that owns the trusted publishing policy
+    description: The nuget.org username (not email) of the trusted publishing policy creator
     required: true
   artifact-name:
     description: Name of the package artifact uploaded by build-workflow.yml
@@ -28,14 +28,15 @@ runs:
         user: ${{ inputs.user }}
     - name: Publish Release Packages
       shell: bash
+      working-directory: ${{ runner.temp }}/nuget-packages
       env:
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
         NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
-        PACKAGES_DIR: ${{ runner.temp }}/nuget-packages
       run: |
         shopt -s nullglob
-        packages=("$PACKAGES_DIR"/*.nupkg)
+        packages=(*.nupkg)
         if [ ${#packages[@]} -eq 0 ]; then
-          echo "::error::No packages found in artifact '${{ inputs.artifact-name }}'"
+          echo "::error::No packages found in artifact '$ARTIFACT_NAME'"
           exit 1
         fi
         for package in "${packages[@]}"; do
