@@ -126,15 +126,42 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
             string fullPath = Path.Combine(Folder, path.NormalizePath());
             EnsureDirectory(fullPath);
 
+            bool destinationExists = File.Exists(fullPath);
             string candidate = Path.Combine(Path.GetDirectoryName(fullPath)!, $".foundatio-{Guid.NewGuid():N}.tmp");
-            using (var fileStream = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write))
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+            if (destinationExists)
+            {
+                options.Access = FileAccess.ReadWrite;
+                options.Share = FileShare.None;
+                options.Options = FileOptions.DeleteOnClose;
+                if (!OperatingSystem.IsWindows())
+                    options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            using (var fileStream = new FileStream(candidate, options))
             {
                 temporaryPath = candidate;
                 await stream.CopyToAsync(fileStream, cancellationToken).AnyContext();
+
+                if (destinationExists)
+                {
+                    // Keep the original file and its permissions. Only source-side failures are
+                    // isolated for overwrites; the final in-place write is not atomic.
+                    await fileStream.FlushAsync(cancellationToken).AnyContext();
+                    fileStream.Position = 0;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    using var destination = new FileStream(fullPath, FileMode.Truncate, FileAccess.Write);
+                    await fileStream.CopyToAsync(destination).AnyContext();
+                }
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporaryPath, fullPath, overwrite: true);
+            if (!destinationExists)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                // Never replace a file that appeared while staging a new file.
+                File.Move(temporaryPath, fullPath);
+            }
+
             temporaryPath = null;
             return true;
         }
@@ -321,6 +348,9 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
         _logger.LogInformation("Deleting files matching {SearchPattern}", searchPattern);
         foreach (string file in Directory.EnumerateFiles(Folder, searchPattern, SearchOption.AllDirectories))
         {
+            if (IsSaveStagingPath(file))
+                continue;
+
             _logger.LogTrace("Deleting {Path}", file);
             File.Delete(file);
             count++;
@@ -360,7 +390,8 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
             pagingLimit++;
 
         _logger.LogTrace(s => s.Property("Limit", pagingLimit).Property("Skip", skip), "Getting file list matching {SearchPattern}...", searchPattern);
-        foreach (string path in Directory.EnumerateFiles(Folder, searchPattern, SearchOption.AllDirectories).Skip(skip).Take(pagingLimit))
+        var files = Directory.EnumerateFiles(Folder, searchPattern, SearchOption.AllDirectories);
+        foreach (string path in files.Where(static path => !IsSaveStagingPath(path)).Skip(skip).Take(pagingLimit))
         {
             var info = new FileInfo(path);
             if (!info.Exists)
@@ -390,6 +421,17 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
             Files = list,
             NextPageFunc = hasMore ? _ => Task.FromResult(GetFiles(searchPattern, page + 1, pageSize)) : null
         };
+    }
+
+    private static bool IsSaveStagingPath(string path)
+    {
+        const string prefix = ".foundatio-";
+        const string suffix = ".tmp";
+        var name = Path.GetFileName(path.AsSpan());
+        return name.Length == prefix.Length + 32 + suffix.Length
+            && name.StartsWith(prefix, StringComparison.Ordinal)
+            && name.EndsWith(suffix, StringComparison.Ordinal)
+            && Guid.TryParseExact(name.Slice(prefix.Length, 32), "N", out _);
     }
 
     public void Dispose()
