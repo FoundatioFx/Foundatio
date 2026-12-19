@@ -232,7 +232,7 @@ public class FolderFileStorageTests : FileStorageTestsBase
             {
                 await source.Paused.Task.WaitAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
                 Assert.Equal("old", await File.ReadAllTextAsync(destination, TestCancellationToken));
-                var stage = Assert.Single(Directory.EnumerateFiles(directory.FullName, ".foundatio-*.tmp").Where(path => Path.GetFileName(path).Length == 47));
+                var stage = Assert.Single(Directory.EnumerateFiles(directory.FullName, ".foundatio-*.tmp"), path => Path.GetFileName(path).Length == 47);
                 if (OperatingSystem.IsWindows())
                 {
                     Assert.ThrowsAny<IOException>(() => File.OpenRead(stage).Dispose());
@@ -259,7 +259,7 @@ public class FolderFileStorageTests : FileStorageTestsBase
             // Assert
             Assert.Equal(new[] { ".foundatio-user.tmp", "record.json" }, listed.OrderBy(path => path, StringComparer.Ordinal));
             Assert.Equal("complete", await File.ReadAllTextAsync(destination, TestCancellationToken));
-            Assert.Empty(Directory.EnumerateFiles(directory.FullName, ".foundatio-*.tmp").Where(path => Path.GetFileName(path).Length == 47));
+            Assert.DoesNotContain(Directory.EnumerateFiles(directory.FullName, ".foundatio-*.tmp"), path => Path.GetFileName(path).Length == 47);
             if (!OperatingSystem.IsWindows())
                 Assert.Equal(restricted, File.GetUnixFileMode(destination));
         }
