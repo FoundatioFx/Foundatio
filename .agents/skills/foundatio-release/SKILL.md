@@ -5,7 +5,7 @@ description: Orchestrates a coordinated, staggered release of the Foundatio core
 
 # Foundatio Release
 
-Coordinated release across the Foundatio repos under `~/code`. **Verification at every step is the point of this skill.** Never advance a phase on an assumption; every "go" is backed by a command output you can quote. When in doubt, ask the user (AskQuestion) before any irreversible action (tag push, release publish, nuget publish).
+Coordinated release across the Foundatio repos under `~/code`. **Verification at every step is the point of this skill.** Never advance a phase on an assumption; every "go" is backed by a command output you can quote. A CI status or release-readiness request stops after the read-only preflight. A green run is not authorization to push, tag, or publish.
 
 Scripts live in [scripts/](scripts/) (PowerShell 7, run from any directory). Detailed templates and failure playbook: [reference.md](reference.md). Pre-merge validation of core changes against providers (local source builds, emulators) is the separate `cross-repo-validation` skill; this skill starts once those changes are merged to `main`.
 
