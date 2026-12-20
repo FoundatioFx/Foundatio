@@ -1741,7 +1741,11 @@ public class InMemoryCacheClient : IMemoryCacheClient, IHaveTimeProvider, IHaveL
 
         internal static bool RequiresDictionaryKeyCloning(Type? type)
         {
-            if (type is null || !type.IsGenericType || type.GetGenericTypeDefinition() != typeof(Dictionary<,>))
+            if (type is null || !type.IsGenericType)
+                return false;
+
+            var definition = type.GetGenericTypeDefinition();
+            if (definition != typeof(Dictionary<,>) && definition != typeof(OrderedDictionary<,>))
                 return false;
 
             var keyType = type.GenericTypeArguments[0];
@@ -1761,7 +1765,8 @@ public class InMemoryCacheClient : IMemoryCacheClient, IHaveTimeProvider, IHaveL
         /// <list type="bullet">
         /// <item><b>Cached views.</b> A <see cref="Dictionary{TKey,TValue}"/> over 32 entries keeps its cached
         /// <c>Keys</c> and <c>Values</c> bound to the source, so the clone's <c>Keys</c> reflect later changes to the
-        /// caller's dictionary. Comparers or keys that reference the dictionary also point at the source.
+        /// caller's dictionary. <see cref="SortedList{TKey,TValue}"/> and <see cref="OrderedDictionary{TKey,TValue}"/>
+        /// also need root tracking for cached views. Comparers or keys that reference the dictionary also point at the source.
         /// <c>DeepCloneTo(dictionary, ShallowClone(dictionary))</c> tracks the root so they all point at the clone.</item>
         /// <item><b>Stale hashes.</b> Copied buckets keep the source's hash codes. When the comparer is cloned (an
         /// identity-based comparer, <see cref="ReferenceEqualityComparer"/>) or the keys are cloned (value types that
@@ -1813,10 +1818,7 @@ public class InMemoryCacheClient : IMemoryCacheClient, IHaveTimeProvider, IHaveL
                 && definition != typeof(SortedDictionary<,>)
                 && definition != typeof(SortedList<,>)
                 && definition != typeof(ConcurrentDictionary<,>)
-#if NET9_0_OR_GREATER
-                && definition != typeof(OrderedDictionary<,>)
-#endif
-                )
+                && definition != typeof(OrderedDictionary<,>))
                 return value.DeepClone();
 
             // The key and value types are only known at runtime here. Without dynamic code the vendored cloner,
@@ -1865,20 +1867,14 @@ public class InMemoryCacheClient : IMemoryCacheClient, IHaveTimeProvider, IHaveL
                     SortedDictionary<TKey, TValue> sorted => sorted.Comparer,
                     SortedList<TKey, TValue> sorted => sorted.Comparer,
                     ConcurrentDictionary<TKey, TValue> concurrent => concurrent.Comparer,
-#if NET9_0_OR_GREATER
                     OrderedDictionary<TKey, TValue> ordered => ordered.Comparer,
-#endif
                     _ => null
                 };
-                if (comparer is not null && !IsSafeComparer<TKey>(comparer))
+                if (forceDictionaryRebuild || (comparer is not null && !IsSafeComparer<TKey>(comparer)))
                     return CloneDictionaryWithComparer((IDictionary<TKey, TValue>)value);
 
                 // Track the root so cached Keys and Values refer to the clone even with a default comparer.
-                if (value is SortedList<TKey, TValue>
-#if NET9_0_OR_GREATER
-                    or OrderedDictionary<TKey, TValue>
-#endif
-                    )
+                if (value is SortedList<TKey, TValue> or OrderedDictionary<TKey, TValue>)
                 {
                     return FastCloner.FastCloner.DeepCloneTo(value, FastCloner.FastCloner.ShallowClone(value))!;
                 }
