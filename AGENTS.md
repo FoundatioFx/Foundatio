@@ -63,7 +63,7 @@ docs                                  # Documentation site
 - Follow `.editorconfig` rules and [Microsoft C# conventions](https://learn.microsoft.com/en-us/dotnet/csharp/fundamentals/coding-style/coding-conventions)
 - Run `dotnet format` to auto-format code
 - Match existing file style; minimize diffs
-- No code comments unless necessary—code should be self-explanatory
+- Prefer clear names and straightforward code. Comment when the reason or constraint isn't obvious.
 - **Control statements**: Use braces for multiline conditions or bodies. If any branch of an `if` / `else if` / `else` chain uses braces, brace every branch. A single-statement guard can omit braces.
 - **Block spacing**: Leave a blank line after a closing block (including a block lambda) before the next independent statement. Keep connected clauses such as `else`, `catch`, `finally`, and the `while` of a `do` loop together. Consecutive closing braces stay together.
 - **Field naming**: private and internal fields, including `static` and `static readonly` fields, use `_camelCase`. Never use an `s_` prefix.
@@ -117,7 +117,6 @@ The codebase has NRT enabled. Follow these patterns:
 - Methods do one thing well; extract when doing multiple things
 - Keep files focused: one primary type per file
 - Separate concerns: don't mix I/O, business logic, and presentation
-- If a method needs a comment explaining what it does, it should probably be extracted
 
 ### Performance Considerations
 
@@ -151,19 +150,6 @@ Before writing any implementation code, think critically:
 5. **Will this scale?** Consider performance under load, memory allocation patterns
 6. **Is there existing code that does this?** Search before creating new utilities
 
-### Test-First Development
-
-**Always write or extend tests before implementing changes:**
-
-1. **Find existing tests first**: Search for tests covering the code you're modifying
-2. **Extend existing tests**: Add test cases to existing test classes/methods when possible for maintainability
-3. **Write failing tests**: Create tests that demonstrate the bug or missing feature
-4. **Implement the fix**: Write minimal code to make tests pass
-5. **Refactor**: Clean up while keeping tests green
-6. **Verify edge cases**: Add tests for boundary conditions and error paths
-
-**Why extend existing tests?** Consolidates related test logic, reduces duplication, improves discoverability, maintains consistent test patterns.
-
 ### While Coding
 
 - **Minimize diffs**: Change only what's necessary, preserve formatting and structure
@@ -185,14 +171,14 @@ Before marking work complete, verify:
 7. **Feature documentation**: Add entries to [docs/](docs/) folder for new features or significant changes
 8. **Skill updated**: When changing core abstractions, interfaces, or docs, update [`.agents/skills/foundatio/SKILL.md`](.agents/skills/foundatio/SKILL.md) to keep patterns, gotchas, and the implementation matrix in sync. The skill delegates to context7 for full docs, so only compact patterns and non-obvious gotchas need maintenance.
 9. **Breaking changes flagged**: Clearly identify any breaking changes for review
-10. **Providers validated**: For changes to core abstractions or `Foundatio.TestHarness`, follow [cross-repo-validation](.agents/skills/cross-repo-validation/SKILL.md) to build and test each affected provider repo against local core, using parallel subagents
+10. **Providers validated**: For changes to core abstractions or `Foundatio.TestHarness`, follow [cross-repo-validation](.agents/skills/cross-repo-validation/SKILL.md) to build and test each affected provider repo against local core
 
 ### Error Handling
 
 - **Validate inputs**: Check for null, empty strings, invalid ranges at method entry
 - **Fail fast**: Throw exceptions immediately for invalid arguments (don't propagate bad data)
 - **Meaningful messages**: Include parameter names and expected values in exception messages
-- **Don't swallow exceptions**: Log and rethrow, or let propagate unless you can handle properly
+- Let exceptions propagate unless this layer can handle them; don't log merely to rethrow.
 - **Use guard clauses**: Early returns for invalid conditions, keep happy path unindented
 
 ## Security
@@ -342,13 +328,12 @@ The following skills are available in this repository under `.agents/skills/`:
 | Skill | Description |
 | ----- | ----------- |
 | [foundatio](.agents/skills/foundatio/SKILL.md) | Foundatio infrastructure abstractions — caching, queuing, messaging, file storage, locking, jobs, resilience |
-| [cross-repo-validation](.agents/skills/cross-repo-validation/SKILL.md) | Build and test provider repos against local core in parallel, emulator setup, preview bumps and PR updates. Use automatically for core or TestHarness changes |
+| [cross-repo-validation](.agents/skills/cross-repo-validation/SKILL.md) | Build affected provider repos sequentially against local core; their tests can run in parallel |
 | [foundatio-release](.agents/skills/foundatio-release/SKILL.md) | Staged, verified release of core and provider repos: CI on exact commits, API compat gate, nuget.org restorability, stable version bumps, tagging order |
 | [analyzing-dotnet-performance](.agents/skills/analyzing-dotnet-performance/SKILL.md) | Scans .NET code for ~50 performance anti-patterns across async, memory, strings, collections, LINQ, regex, serialization, and I/O |
 | [microbenchmarking](.agents/skills/microbenchmarking/SKILL.md) | Creating, running, configuring, or reviewing BenchmarkDotNet benchmarks |
 | [dotnet-trace-collect](.agents/skills/dotnet-trace-collect/SKILL.md) | Capturing diagnostic artifacts to diagnose production .NET performance issues |
 | [dump-collect](.agents/skills/dump-collect/SKILL.md) | Configure and collect crash dumps for modern .NET applications |
-| [migrate-nullable-references](.agents/skills/migrate-nullable-references/SKILL.md) | Enable nullable reference types in a C# project and systematically resolve all warnings |
 
 ## Resources
 

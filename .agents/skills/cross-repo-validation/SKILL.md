@@ -5,7 +5,7 @@ description: Validate a Foundatio core change across the provider repos (Redis, 
 
 # Cross-repo validation
 
-Core changes are only done when every affected provider builds and passes its tests against the local core source. Run this workflow without being asked whenever a change touches `src/Foundatio`, `src/Foundatio.TestHarness`, or provider-facing docs.
+Use local source builds and tests for providers affected by a core or TestHarness contract change. For documentation-only changes, verify the claims against the affected provider code; run a provider test if a claim needs it.
 
 ## 1. Find the affected repos
 
@@ -49,7 +49,9 @@ Meanwhile, run core yourself: `dotnet build Foundatio.slnx` and `dotnet test Fou
 - Check every changed doc statement against the code: defaults on the options class (not the builder), clamping vs. rejecting, and whether a provider actually supports the feature. Re-read `git diff origin/main...HEAD -- docs .agents`.
 - When you change core abstractions, update `.agents/skills/foundatio/SKILL.md`.
 
-## 6. Push and update the PRs
+## 6. Publish a preview only when requested
+
+Stop after local validation unless a coordinated preview rollout was requested. A branch push can publish packages. For an approved rollout:
 
 1. Push core first. CI publishes `<version>-preview.<branch>.0.<height>`.
 2. Update the `Foundatio` and `Foundatio.TestHarness` package versions in each provider's `src/*/*.csproj` and `tests/Directory.Build.props` to the new preview.
