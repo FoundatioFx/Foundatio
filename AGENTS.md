@@ -150,10 +150,6 @@ Before writing any implementation code, think critically:
 5. **Will this scale?** Consider performance under load, memory allocation patterns
 6. **Is there existing code that does this?** Search before creating new utilities
 
-### Test-First Development
-
-For a behavior change, extend the nearest test and see it fail for the expected reason. Make the smallest fix, then check the affected edge cases and run the suite.
-
 ### While Coding
 
 - **Minimize diffs**: Change only what's necessary, preserve formatting and structure
@@ -198,11 +194,28 @@ Before marking work complete, verify:
 
 ## Testing
 
+### Philosophy: Battle-Tested Code
+
+Tests are not just validation—they're **executable documentation** and **design tools**. Well-tested code is:
+
+- **Trustworthy**: Confidence to refactor and extend
+- **Documented**: Tests show how the API should be used
+- **Resilient**: Edge cases are covered before they become production bugs
+
 ### Framework
 
 - **xUnit** as the primary testing framework
 - **Foundatio.TestHarness** provides shared base classes for implementation testing
 - Follow [Microsoft unit testing best practices](https://learn.microsoft.com/en-us/dotnet/core/testing/unit-testing-best-practices)
+
+### Test-First Workflow
+
+1. **Search for existing tests**: `dotnet test --filter "FullyQualifiedName~MethodYouAreChanging"`
+2. **Extend existing test classes**: Add new `[Fact]` or `[Theory]` cases to existing files
+3. **Write the failing test first**: Verify it fails for the right reason
+4. **Implement minimal code**: Just enough to pass the test
+5. **Add edge case tests**: Null inputs, empty collections, boundary values, concurrent access
+6. **Run full test suite**: Ensure no regressions
 
 ### Test Principles (FIRST)
 
