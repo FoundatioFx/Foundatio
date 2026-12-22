@@ -173,13 +173,14 @@ Rate limit operations across all instances:
 ```csharp
 var throttledLocker = new ThrottlingLockProvider(
     cache,
-    maxHits: 10,
-    period: TimeSpan.FromMinutes(1)
+    maxHitsPerPeriod: 10,
+    throttlingPeriod: TimeSpan.FromMinutes(1)
 );
 
-// Only allows 10 operations per minute across all instances
-await using var lck = await throttledLocker.AcquireAsync("api-call");
-if (lck != null)
+// Only allows 10 operations per minute across all instances.
+// A zero acquireTimeout makes a single attempt and returns null when the limit is reached.
+await using var lck = await throttledLocker.TryAcquireAsync("api-call", acquireTimeout: TimeSpan.Zero);
+if (lck is not null)
 {
     await CallExternalApiAsync();
 }

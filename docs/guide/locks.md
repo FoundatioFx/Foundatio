@@ -89,12 +89,13 @@ using Foundatio.Lock;
 
 var throttledLocker = new ThrottlingLockProvider(
     cache,
-    maxHits: 10,           // Maximum locks allowed
-    period: TimeSpan.FromMinutes(1)  // Per time period
+    maxHitsPerPeriod: 10,                   // Maximum locks allowed
+    throttlingPeriod: TimeSpan.FromMinutes(1) // Per time period
 );
 
-// Only allows 10 operations per minute across all instances
-var lck = await throttledLocker.TryAcquireAsync("api-rate-limit");
+// Only allows 10 operations per minute across all instances.
+// acquireTimeout: TimeSpan.Zero makes a single attempt and returns null when the limit is reached.
+var lck = await throttledLocker.TryAcquireAsync("api-rate-limit", acquireTimeout: TimeSpan.Zero);
 if (lck is not null)
 {
     await CallExternalApiAsync();
@@ -106,6 +107,16 @@ else
     throw new TooManyRequestsException();
 }
 ```
+
+::: warning Waiting vs. rejecting
+When the limit for the current period has been reached, `ThrottlingLockProvider` waits for the next period and tries again. A call that has no timeout and no cancellable token, such as `TryAcquireAsync("resource")`, therefore does not return `null` when the limit is reached. It waits until a slot is available and then succeeds.
+
+`TryAcquireAsync` only returns `null` once the acquire timeout elapses or the `CancellationToken` is cancelled:
+
+- Pass `acquireTimeout: TimeSpan.Zero` (or an already-cancelled token) to make a single attempt and reject immediately. Use this when you want to return an error, such as HTTP 429, instead of waiting.
+- Pass a bounded `acquireTimeout` or a token with a deadline to wait for a slot for at most that long.
+- Omit the timeout only when waiting for the next period is the behavior you want.
+:::
 
 ### ScopedLockProvider
 
@@ -425,15 +436,16 @@ public class RateLimitedApiClient
     {
         _throttler = new ThrottlingLockProvider(
             cache,
-            maxHits: 100,                    // 100 requests
-            period: TimeSpan.FromMinutes(1)  // per minute
+            maxHitsPerPeriod: 100,                      // 100 requests
+            throttlingPeriod: TimeSpan.FromMinutes(1)   // per minute
         );
         _client = client;
     }
 
     public async Task<T> GetAsync<T>(string endpoint)
     {
-        await using var lck = await _throttler.TryAcquireAsync("external-api");
+        // Single attempt: returns null immediately when the limit is reached
+        await using var lck = await _throttler.TryAcquireAsync("external-api", acquireTimeout: TimeSpan.Zero);
 
         if (lck is null)
         {
@@ -451,8 +463,8 @@ public class RateLimitedApiClient
 ```csharp
 public async Task<IActionResult> ProcessRequest(string userId)
 {
-    // 10 requests per minute per user
-    await using var lck = await _throttler.TryAcquireAsync($"user:{userId}:api");
+    // 10 requests per minute per user; reject instead of waiting for the next period
+    await using var lck = await _throttler.TryAcquireAsync($"user:{userId}:api", acquireTimeout: TimeSpan.Zero);
 
     if (lck is null)
     {
@@ -521,8 +533,8 @@ services.AddKeyedSingleton<ILockProvider>("general", (sp, _) =>
 services.AddKeyedSingleton<ILockProvider>("throttle", (sp, _) =>
     new ThrottlingLockProvider(
         sp.GetRequiredService<ICacheClient>(),
-        maxHits: 100,
-        period: TimeSpan.FromMinutes(1)
+        maxHitsPerPeriod: 100,
+        throttlingPeriod: TimeSpan.FromMinutes(1)
     )
 );
 ```
