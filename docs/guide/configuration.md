@@ -159,8 +159,8 @@ var locker = new CacheLockProvider(
 ```csharp
 var throttler = new ThrottlingLockProvider(
     cache: cacheClient,
-    maxHits: 100,                    // Maximum operations
-    period: TimeSpan.FromMinutes(1)  // Per time period
+    maxHitsPerPeriod: 100,                      // Maximum operations
+    throttlingPeriod: TimeSpan.FromMinutes(1)   // Per time period
 );
 ```
 
