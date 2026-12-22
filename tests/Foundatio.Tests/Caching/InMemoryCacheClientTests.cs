@@ -180,6 +180,70 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
             Assert.Equal([1], Assert.IsType<List<int>>(current[1]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetAsync_WithCachedViewsAndDefaultComparer_KeepsViewsOnEachClone(bool ordered)
+    {
+        // Arrange
+        using var cache = CreateCacheClient(o => o.CloneValues(true));
+        for (int round = 0; round < 2; round++)
+        {
+            IDictionary<int, int> source = ordered ? new OrderedDictionary<int, int>() : new SortedList<int, int>();
+            for (int i = 0; i < 1000; i++)
+                source.Add(i, i + 1);
+            _ = source.Keys;
+            _ = source.Values;
+
+            // Act
+            await cache.SetAsync("dictionary", source);
+            source.Clear();
+            var returned = (await cache.GetAsync<IDictionary<int, int>>("dictionary")).Value;
+
+            // Assert
+            Assert.Equal(Enumerable.Range(0, 1000), returned.Keys);
+            Assert.Equal(Enumerable.Range(1, 1000), returned.Values);
+            returned.Clear();
+            Assert.Empty(returned.Keys);
+            Assert.Empty(returned.Values);
+
+            var stored = (await cache.GetAsync<IDictionary<int, int>>("dictionary")).Value;
+            Assert.Equal(Enumerable.Range(0, 1000), stored.Keys);
+            Assert.Equal(Enumerable.Range(1, 1000), stored.Values);
+        }
+    }
+
+    [Fact]
+    public async Task GetAsync_WithOrderedDictionaryIdentityKeys_PreservesLookupOnEachClone()
+    {
+        using var cache = CreateCacheClient(o => o.CloneValues(true));
+        var source = new OrderedDictionary<object, int>();
+        for (int i = 0; i < 64; i++)
+            source.Add(new object(), i);
+        _ = source.Keys;
+        _ = source.Values;
+
+        await cache.SetAsync("dictionary", source);
+        source.Clear();
+
+        for (int read = 0; read < 2; read++)
+        {
+            var returned = (await cache.GetAsync<OrderedDictionary<object, int>>("dictionary")).Value;
+            Assert.Equal(64, returned.Keys.Count);
+            Assert.Equal(Enumerable.Range(0, 64), returned.Values);
+            foreach (var (key, value) in returned)
+            {
+                Assert.True(returned.ContainsKey(key));
+                Assert.True(returned.TryGetValue(key, out int found));
+                Assert.Equal(value, found);
+                Assert.Equal(value, returned.IndexOf(key));
+                Assert.Equal(value, returned[key]);
+            }
+
+            returned.Clear();
+        }
+    }
+
     [Fact]
     public override Task GetAsync_WithComplexObject_PreservesPropertiesAndReturnsNewInstance()
     {
@@ -239,6 +303,8 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
             _ => new OrderedDictionary<string, DateTime?>(comparer)
         };
         source.Add("one", DateTime.UnixEpoch);
+        _ = source.Keys;
+        _ = source.Values;
         await cache.SetAsync("dictionary", source);
         source.Clear();
 
@@ -248,6 +314,8 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
         // Assert
         Assert.IsType(source.GetType(), returned);
         Assert.Same(comparer, GetListComparer(returned));
+        Assert.Equal("one", Assert.Single(returned.Keys));
+        Assert.Equal(DateTime.UnixEpoch, Assert.Single(returned.Values));
         Assert.Equal(DateTime.UnixEpoch, returned["ONE"]);
         returned.Clear();
         Assert.Single((await cache.GetAsync<IDictionary<string, DateTime?>>("dictionary")).Value);
@@ -264,6 +332,9 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
         var structSource = new Dictionary<ReferenceHashedListItem, object>();
         structSource.Add(structKey, structSource);
         await cache.SetAsync("struct-keys", structSource);
+        var orderedSource = new OrderedDictionary<ReferenceHashedListItem, object>();
+        orderedSource.Add(structKey, orderedSource);
+        await cache.SetAsync("ordered-keys", orderedSource);
         var classKey = new ReferenceHashedListClass([1]);
         var classSource = new Dictionary<ReferenceHashedListClass, object>();
         classSource.Add(classKey, classSource);
@@ -271,6 +342,7 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
 
         // Act
         var structResult = (await cache.GetAsync<Dictionary<ReferenceHashedListItem, object>>("struct-keys")).Value!;
+        var orderedResult = (await cache.GetAsync<OrderedDictionary<ReferenceHashedListItem, object>>("ordered-keys")).Value!;
         var classResult = (await cache.GetAsync<Dictionary<ReferenceHashedListClass, object>>("class-keys")).Value!;
 
         // Assert
@@ -278,6 +350,9 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
         Assert.Equal(cloneValues, !ReferenceEquals(structKey.Values, copiedStructKey.Values));
         Assert.Same(structResult, Assert.Single(structResult.Values));
         Assert.True(structResult.ContainsKey(copiedStructKey));
+        var orderedKey = Assert.Single(orderedResult.Keys);
+        Assert.Equal(cloneValues, !ReferenceEquals(structKey.Values, orderedKey.Values));
+        Assert.Same(orderedResult, orderedResult[orderedKey]);
         var copiedClassKey = Assert.Single(classResult.Keys);
         Assert.Equal(cloneValues, !ReferenceEquals(classKey, copiedClassKey));
         Assert.Equal(cloneValues, !ReferenceEquals(classKey.Values, copiedClassKey.Values));
