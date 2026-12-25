@@ -168,6 +168,22 @@ When the provider schedules a retry on a queue with duplicate detection, the cop
 | Kafka | ✅ | FIFO per partition |
 | SQS/SNS | ⚠️ | Standard queues are best-effort ordering |
 
+### Trace Context
+
+Foundatio writes `traceparent`, `tracestate` and `baggage` into the message properties on publish and enqueue and reads them back on the consumer side. How the keys travel depends on the transport. See [Distributed Tracing](/guide/distributed-tracing).
+
+| Provider | Carried as | `messaging.system.name` | Notes |
+|----------|------------|-------------------------|-------|
+| InMemory | Message properties | `foundatio` | |
+| Redis | Message envelope properties | `foundatio` | |
+| Kafka | Message headers | `kafka` | `CorrelationId`, `UniqueId` and `MessageType` headers are matched case-insensitively when the exact name is absent, so a `correlationId` header from another client is understood |
+| RabbitMQ | Message headers | `rabbitmq` | `RabbitMQ.Client` replaces `traceparent` with its own when its publisher source has a listener. A retried message continues the original trace |
+| Azure Service Bus | Application properties | `azure.servicebus` | `traceparent` is also copied to the SDK's `Diagnostic-Id` when the message has none. On receive, a valid `Diagnostic-Id` is the parent when there is no `traceparent` |
+| Azure Storage Queue | Message envelope | `foundatio` | `Legacy` compatibility mode does not store properties, so it carries no trace context |
+| SQS and SNS | Message attributes | `aws.sqs` (queue), `aws.sns` (message bus) | A message has at most ten attributes. Your own properties keep their slots, and trace attributes are dropped in the order `baggage`, `tracestate`, `traceparent` until the message fits |
+
+The notes and `messaging.system.name` values for Kafka, RabbitMQ, Azure Service Bus and AWS apply from the provider release that adopts these tracing changes. Earlier provider versions report `foundatio`.
+
 ---
 
 ## ICacheClient

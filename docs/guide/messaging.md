@@ -542,74 +542,35 @@ For guaranteed delayed delivery, use:
 
 ## Distributed Tracing
 
-Foundatio automatically integrates with .NET's distributed tracing infrastructure (`System.Diagnostics.Activity`) to enable end-to-end request tracing across services.
-
-### Automatic CorrelationId Injection
-
-When you publish a message, Foundatio automatically captures the current trace context:
+Foundatio integrates with .NET's distributed tracing (`System.Diagnostics.Activity`) and carries [W3C trace context](https://www.w3.org/TR/trace-context/) through messages, so a trace continues from the publisher into the subscriber.
 
 ```csharp
-// If Activity.Current exists, its ID is automatically used as CorrelationId
+using var activity = activitySource.StartActivity("Checkout");
+
 await messageBus.PublishAsync(new OrderCreated { OrderId = 123 });
 
-// The message will have:
-// - CorrelationId = Activity.Current?.Id
-// - Properties["TraceState"] = Activity.Current?.TraceStateString (if present)
+// The message has:
+// - CorrelationId = Activity.Current.Id at publish time, unless you set your own
+// - Properties["traceparent"], and "tracestate" / "baggage" when present
 ```
 
-### Manual CorrelationId
-
-You can also set the `CorrelationId` explicitly:
-
-```csharp
-await messageBus.PublishAsync(new OrderCreated { OrderId = 123 }, new MessageOptions
-{
-    CorrelationId = "my-custom-correlation-id"
-});
-```
-
-When you provide a `CorrelationId`, the automatic injection is skipped.
-
-### Trace Propagation
-
-When a subscriber receives a message, Foundatio:
-
-1. Creates a new `Activity` with the message's `CorrelationId` as the parent
-2. Restores the `TraceState` from message properties
-3. Adds the `CorrelationId` to the logging scope
-
-This enables distributed tracing tools (like Application Insights, Jaeger, or Zipkin) to correlate requests across services.
-
-### Accessing Trace Information
-
-In your subscriber, you can access the trace context:
-
-```csharp
-await messageBus.SubscribeAsync<IMessage>(async (message, ct) =>
-{
-    // Access correlation ID
-    var correlationId = message.CorrelationId;
-
-    // Access custom properties
-    var traceState = message.Properties.GetValueOrDefault("TraceState");
-
-    // Activity.Current is automatically set with the message's trace context
-    _logger.LogInformation("Processing message with trace {TraceId}", Activity.Current?.TraceId);
-});
-```
-
-### Integration with OpenTelemetry
-
-Foundatio's tracing integrates seamlessly with OpenTelemetry:
+To collect Foundatio's activities with OpenTelemetry, add its source:
 
 ```csharp
 services.AddOpenTelemetry()
-    .WithTracing(builder =>
-    {
-        builder.AddSource(FoundatioDiagnostics.ActivitySource.Name);
-        // ... other configuration
-    });
+    .WithTracing(builder => builder.AddSource(FoundatioDiagnostics.ActivitySource.Name));
 ```
+
+With a listener attached, publishing starts a `Publish` activity (kind `Producer`), and each subscriber runs in a `HandleMessage` activity (kind `Consumer`) that continues the publisher's trace, links to it, and restores `tracestate` and baggage. The `CorrelationId` is added to the logging scope of the handler.
+
+```csharp
+await messageBus.SubscribeAsync<OrderCreated>(order =>
+{
+    _logger.LogInformation("Processing order {OrderId} in trace {TraceId}", order.OrderId, Activity.Current?.TraceId);
+});
+```
+
+If you set `CorrelationId` yourself it is kept as is, and the trace context is still written. See [Distributed Tracing](/guide/distributed-tracing) for how the parent is chosen, span and tag names, trace volume, sending trace context from other systems, and what changed from 13.0.
 
 ## Dependency Injection
 
