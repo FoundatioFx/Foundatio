@@ -205,12 +205,9 @@ public class WorkItemJob : IQueueJob<WorkItemData>, IHaveLogger, IHaveLoggerFact
 
     protected virtual Activity? StartProcessWorkItemActivity(IQueueEntry<WorkItemData> entry, Type workItemDataType)
     {
-        var activity = FoundatioDiagnostics.ActivitySource.StartActivity("ProcessQueueEntry", ActivityKind.Internal, entry.CorrelationId);
+        var activity = TraceContext.StartActivity("ProcessQueueEntry", ActivityKind.Internal, entry.Properties, entry.CorrelationId, _logger, entry.Id);
         if (activity is null)
             return null;
-
-        if (entry.Properties is not null && entry.Properties.TryGetValue("TraceState", out string? traceState))
-            activity.TraceStateString = traceState;
 
         activity.DisplayName = $"Work Item: {entry.Value?.SubMetricName ?? workItemDataType.Name}";
 
@@ -234,7 +231,7 @@ public class WorkItemJob : IQueueJob<WorkItemData>, IHaveLogger, IHaveLoggerFact
 
         foreach (var p in entry.Properties)
         {
-            if (p.Key != "TraceState")
+            if (!TraceContext.IsTraceContextKey(p.Key))
                 activity.AddTag(p.Key, p.Value);
         }
     }

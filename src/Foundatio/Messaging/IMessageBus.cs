@@ -26,6 +26,8 @@ public record MessageOptions
     /// Gets or sets the correlation identifier for distributed tracing.
     /// If not set, this is automatically populated from <see cref="System.Diagnostics.Activity.Current"/>
     /// when the message is published, enabling end-to-end request tracing across services.
+    /// When the current activity uses the W3C id format, the <c>traceparent</c>, <c>tracestate</c> and <c>baggage</c>
+    /// values are also added to <see cref="Properties"/>, unless the caller already set them.
     /// </summary>
     public string? CorrelationId { get; set; }
 
