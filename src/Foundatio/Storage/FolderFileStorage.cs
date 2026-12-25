@@ -119,50 +119,27 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
             throw new ArgumentNullException(nameof(path));
         ArgumentNullException.ThrowIfNull(stream);
 
-        string? temporaryPath = null;
+        string? stagingPath = null;
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
             string fullPath = Path.Combine(Folder, path.NormalizePath());
             EnsureDirectory(fullPath);
+            fullPath = ResolveSaveDestination(fullPath, out var existingMode);
 
-            bool destinationExists = File.Exists(fullPath);
+            // Stage in the destination directory so the final move is a rename on the same volume.
             string candidate = Path.Combine(Path.GetDirectoryName(fullPath)!, $".foundatio-{Guid.NewGuid():N}.tmp");
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-            if (destinationExists)
+            using (var fileStream = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write))
             {
-                options.Access = FileAccess.ReadWrite;
-                options.Share = FileShare.None;
-                options.Options = FileOptions.DeleteOnClose;
-                if (!OperatingSystem.IsWindows())
-                    options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            }
+                stagingPath = candidate;
+                if (existingMode is not null && !OperatingSystem.IsWindows())
+                    File.SetUnixFileMode(fileStream.SafeFileHandle, existingMode.Value);
 
-            using (var fileStream = new FileStream(candidate, options))
-            {
-                temporaryPath = candidate;
                 await stream.CopyToAsync(fileStream, cancellationToken).AnyContext();
-
-                if (destinationExists)
-                {
-                    // Keep the original file and its permissions. Only source-side failures are
-                    // isolated for overwrites; the final in-place write is not atomic.
-                    await fileStream.FlushAsync(cancellationToken).AnyContext();
-                    fileStream.Position = 0;
-                    cancellationToken.ThrowIfCancellationRequested();
-                    using var destination = new FileStream(fullPath, FileMode.Truncate, FileAccess.Write);
-                    await fileStream.CopyToAsync(destination).AnyContext();
-                }
             }
 
-            if (!destinationExists)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                // Never replace a file that appeared while staging a new file.
-                File.Move(temporaryPath, fullPath);
-            }
-
-            temporaryPath = null;
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(stagingPath, fullPath, overwrite: true);
+            stagingPath = null;
             return true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -176,17 +153,40 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
         }
         finally
         {
-            if (temporaryPath is not null)
+            if (stagingPath is not null)
             {
                 try
                 {
-                    File.Delete(temporaryPath);
+                    File.Delete(stagingPath);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     // Best effort: cleanup must not change the save result.
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Returns the file a save should replace and, on Unix, the mode of the file that is there now.
+    /// Replacing a file by rename needs no write access to it and would swap a symbolic link for a
+    /// regular file, so an existing destination is opened for writing, as an in-place overwrite
+    /// would, and a link is followed to its target.
+    /// </summary>
+    private static string ResolveSaveDestination(string fullPath, out UnixFileMode? existingMode)
+    {
+        existingMode = null;
+        try
+        {
+            using var handle = File.OpenHandle(fullPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            if (!OperatingSystem.IsWindows())
+                existingMode = File.GetUnixFileMode(handle);
+
+            return File.ResolveLinkTarget(fullPath, returnFinalTarget: true)?.FullName ?? fullPath;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return fullPath;
         }
     }
 

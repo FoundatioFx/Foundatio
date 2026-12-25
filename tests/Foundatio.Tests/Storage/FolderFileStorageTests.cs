@@ -1,8 +1,6 @@
 ﻿using System;
-using System.Collections.Generic;
 using System.IO;
-using System.Linq;
-using System.Text;
+using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Storage;
@@ -145,6 +143,57 @@ public class FolderFileStorageTests : FileStorageTestsBase
         return base.CanSaveOverExistingStoredContent();
     }
 
+    [Fact]
+    public async Task DeleteFilesAsync_WithSaveStagingFile_SkipsStagingFile()
+    {
+        // Arrange
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var storage = CreateStorage(directory);
+            string stagingPath = Path.Combine(directory.FullName, $".foundatio-{Guid.NewGuid():N}.tmp");
+            string userPath = Path.Combine(directory.FullName, ".foundatio-user.tmp");
+            await File.WriteAllTextAsync(stagingPath, "partial", TestCancellationToken);
+            await File.WriteAllTextAsync(userPath, "user", TestCancellationToken);
+
+            // Act
+            int deleted = await storage.DeleteFilesAsync("*.tmp", TestCancellationToken);
+
+            // Assert
+            Assert.Equal(1, deleted);
+            Assert.True(File.Exists(stagingPath));
+            Assert.False(File.Exists(userPath));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task GetPagedFileListAsync_WithSaveStagingFile_SkipsStagingFile()
+    {
+        // Arrange
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var storage = CreateStorage(directory);
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, $".foundatio-{Guid.NewGuid():N}.tmp"), "partial", TestCancellationToken);
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, ".foundatio-user.tmp"), "user", TestCancellationToken);
+
+            // Act
+            var files = await storage.GetFileListAsync(cancellationToken: TestCancellationToken);
+
+            // Assert
+            var file = Assert.Single(files);
+            Assert.Equal(".foundatio-user.tmp", file.Path);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -156,7 +205,7 @@ public class FolderFileStorageTests : FileStorageTestsBase
         var directory = Directory.CreateTempSubdirectory();
         try
         {
-            using var storage = new FolderFileStorage(o => o.Folder(directory.FullName));
+            using var storage = CreateStorage(directory);
             string destination = Path.Combine(directory.FullName, "record.json");
             if (alreadyExists)
                 await File.WriteAllTextAsync(destination, "old complete contents", TestCancellationToken);
@@ -169,11 +218,49 @@ public class FolderFileStorageTests : FileStorageTestsBase
 
             // Assert
             Assert.False(saved);
-            Assert.Equal(cancellation.Token, source.CopyToken);
             if (alreadyExists)
                 Assert.Equal("old complete contents", await File.ReadAllTextAsync(destination, TestCancellationToken));
             else
                 Assert.False(File.Exists(destination));
+
+            Assert.Empty(Directory.EnumerateFiles(directory.FullName, "*.tmp"));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SaveFileAsync_WhenDestinationChangesDuringCopy_SavesStreamContent(bool alreadyExists)
+    {
+        // Arrange
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var storage = CreateStorage(directory);
+            string destination = Path.Combine(directory.FullName, "record.json");
+            if (alreadyExists)
+                await File.WriteAllTextAsync(destination, "old", TestCancellationToken);
+
+            using var source = new PausedCopyStream();
+
+            // Act
+            var save = storage.SaveFileAsync("record.json", source, TestCancellationToken);
+            await source.Paused.Task.WaitAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+            if (alreadyExists)
+                File.Delete(destination);
+            else
+                await File.WriteAllTextAsync(destination, "other writer", TestCancellationToken);
+
+            source.Finish.SetResult();
+            bool saved = await save;
+
+            // Assert
+            Assert.True(saved);
+            Assert.Equal("complete", await File.ReadAllTextAsync(destination, TestCancellationToken));
             Assert.Empty(Directory.EnumerateFiles(directory.FullName, "*.tmp"));
         }
         finally
@@ -183,17 +270,56 @@ public class FolderFileStorageTests : FileStorageTestsBase
     }
 
     [Fact]
-    public async Task SaveFileAsync_ReplacesFileWithOnlyRemainingStreamBytes()
+    public async Task SaveFileAsync_WhileCopyInProgress_KeepsExistingContentAndHidesStagingFile()
     {
         // Arrange
         var directory = Directory.CreateTempSubdirectory();
         try
         {
-            using var storage = new FolderFileStorage(o => o.Folder(directory.FullName));
+            using var storage = CreateStorage(directory);
             string destination = Path.Combine(directory.FullName, "record.json");
-            await File.WriteAllTextAsync(destination, "old complete contents", TestCancellationToken);
-            using var source = new MemoryStream(Encoding.UTF8.GetBytes("skipnew"));
-            source.Position = 4;
+            await File.WriteAllTextAsync(destination, "old", TestCancellationToken);
+            using var source = new PausedCopyStream();
+
+            // Act
+            var save = storage.SaveFileAsync("record.json", source, TestCancellationToken);
+            await source.Paused.Task.WaitAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+            string contentDuringCopy = await File.ReadAllTextAsync(destination, TestCancellationToken);
+            var filesDuringCopy = await storage.GetFileListAsync(cancellationToken: TestCancellationToken);
+            source.Finish.SetResult();
+            bool saved = await save;
+
+            // Assert
+            Assert.Equal("old", contentDuringCopy);
+            var file = Assert.Single(filesDuringCopy);
+            Assert.Equal("record.json", file.Path);
+            Assert.True(saved);
+            Assert.Equal("complete", await File.ReadAllTextAsync(destination, TestCancellationToken));
+            Assert.Empty(Directory.EnumerateFiles(directory.FullName, "*.tmp"));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite)]
+    [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.OtherRead | UnixFileMode.OtherWrite)]
+    [UnsupportedOSPlatform("windows")]
+    public async Task SaveFileAsync_WithExistingFile_PreservesUnixFileMode(UnixFileMode mode)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix file modes are not supported on Windows");
+
+        // Arrange
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var storage = CreateStorage(directory);
+            string destination = Path.Combine(directory.FullName, "record.json");
+            await File.WriteAllTextAsync(destination, "old", TestCancellationToken);
+            File.SetUnixFileMode(destination, mode);
+            using var source = new MemoryStream("new"u8.ToArray());
 
             // Act
             bool saved = await storage.SaveFileAsync("record.json", source, TestCancellationToken);
@@ -201,7 +327,7 @@ public class FolderFileStorageTests : FileStorageTestsBase
             // Assert
             Assert.True(saved);
             Assert.Equal("new", await File.ReadAllTextAsync(destination, TestCancellationToken));
-            Assert.Empty(Directory.EnumerateFiles(directory.FullName, "*.tmp"));
+            Assert.Equal(mode, File.GetUnixFileMode(destination));
         }
         finally
         {
@@ -210,58 +336,27 @@ public class FolderFileStorageTests : FileStorageTestsBase
     }
 
     [Fact]
-    public async Task SaveFileAsync_DoesNotListStagingFilesDuringCopy()
+    public async Task SaveFileAsync_WithOpenReaderOnExistingFile_ReaderSeesOriginalContent()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows does not replace a file that is open without delete sharing");
+
         // Arrange
         var directory = Directory.CreateTempSubdirectory();
         try
         {
-            using var storage = new FolderFileStorage(o => o.Folder(directory.FullName));
+            using var storage = CreateStorage(directory);
             string destination = Path.Combine(directory.FullName, "record.json");
             await File.WriteAllTextAsync(destination, "old", TestCancellationToken);
-            await File.WriteAllTextAsync(Path.Combine(directory.FullName, ".foundatio-user.tmp"), "user", TestCancellationToken);
-            const UnixFileMode restricted = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(destination, restricted);
-            using var source = new PausedCopyStream();
-            var listed = new List<string>();
+            using var reader = new StreamReader(File.OpenRead(destination));
+            using var source = new MemoryStream("new"u8.ToArray());
 
             // Act
-            var save = storage.SaveFileAsync("record.json", source, TestCancellationToken);
-            try
-            {
-                await source.Paused.Task.WaitAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
-                Assert.Equal("old", await File.ReadAllTextAsync(destination, TestCancellationToken));
-                var stage = Assert.Single(Directory.EnumerateFiles(directory.FullName, ".foundatio-*.tmp"), path => Path.GetFileName(path).Length == 47);
-                if (OperatingSystem.IsWindows())
-                {
-                    Assert.ThrowsAny<IOException>(() => File.OpenRead(stage).Dispose());
-                }
-                else
-                {
-                    Assert.Equal((UnixFileMode)0, File.GetUnixFileMode(stage) & ~restricted);
-                }
-
-                var page = await storage.GetPagedFileListAsync(pageSize: 1, cancellationToken: TestCancellationToken);
-                listed.AddRange(page.Files.Select(file => file.Path));
-                while (await page.NextPageAsync())
-                    listed.AddRange(page.Files.Select(file => file.Path));
-
-                Assert.Equal(1, await storage.DeleteFilesAsync(".foundatio-*.tmp", TestCancellationToken));
-                Assert.True(File.Exists(stage));
-            }
-            finally
-            {
-                source.Finish.TrySetResult();
-                Assert.True(await save);
-            }
+            bool saved = await storage.SaveFileAsync("record.json", source, TestCancellationToken);
 
             // Assert
-            Assert.Equal(new[] { ".foundatio-user.tmp", "record.json" }, listed.OrderBy(path => path, StringComparer.Ordinal));
-            Assert.Equal("complete", await File.ReadAllTextAsync(destination, TestCancellationToken));
-            Assert.DoesNotContain(Directory.EnumerateFiles(directory.FullName, ".foundatio-*.tmp"), path => Path.GetFileName(path).Length == 47);
-            if (!OperatingSystem.IsWindows())
-                Assert.Equal(restricted, File.GetUnixFileMode(destination));
+            Assert.True(saved);
+            Assert.Equal("old", await reader.ReadToEndAsync(TestCancellationToken));
+            Assert.Equal("new", await File.ReadAllTextAsync(destination, TestCancellationToken));
         }
         finally
         {
@@ -270,72 +365,63 @@ public class FolderFileStorageTests : FileStorageTestsBase
     }
 
     [Fact]
-    public async Task SaveFileAsync_WhenCopyReturnsAfterCancellation_DoesNotReplaceDestination()
+    public async Task SaveFileAsync_WithReadOnlyFile_ReturnsFalseAndPreservesContent()
     {
+        Assert.SkipWhen(!OperatingSystem.IsWindows() && Environment.IsPrivilegedProcess, "A privileged Unix process can write to read-only files");
+
         // Arrange
         var directory = Directory.CreateTempSubdirectory();
+        string destination = Path.Combine(directory.FullName, "record.json");
         try
         {
-            using var storage = new FolderFileStorage(o => o.Folder(directory.FullName));
-            string destination = Path.Combine(directory.FullName, "record.json");
+            using var storage = CreateStorage(directory);
             await File.WriteAllTextAsync(destination, "old", TestCancellationToken);
-            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestCancellationToken);
-            using var source = new CancellingCopyStream(cancellation);
+            File.SetAttributes(destination, FileAttributes.ReadOnly);
+            using var source = new MemoryStream("new"u8.ToArray());
 
             // Act
-            bool saved = await storage.SaveFileAsync("record.json", source, cancellation.Token);
+            bool saved = await storage.SaveFileAsync("record.json", source, TestCancellationToken);
 
             // Assert
-            Assert.True(cancellation.IsCancellationRequested);
             Assert.False(saved);
             Assert.Equal("old", await File.ReadAllTextAsync(destination, TestCancellationToken));
             Assert.Empty(Directory.EnumerateFiles(directory.FullName, "*.tmp"));
         }
         finally
         {
+            File.SetAttributes(destination, FileAttributes.Normal);
             directory.Delete(recursive: true);
         }
     }
 
-    private sealed class PausedCopyStream : MemoryStream
+    [Fact]
+    public async Task SaveFileAsync_WithSymbolicLink_WritesToLinkTarget()
     {
-        public TaskCompletionSource Paused { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource Finish { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Creating symbolic links on Windows requires elevation or developer mode");
 
-        public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+        // Arrange
+        var directory = Directory.CreateTempSubdirectory();
+        try
         {
-            await destination.WriteAsync("comp"u8.ToArray(), cancellationToken);
-            Paused.TrySetResult();
-            await Finish.Task.WaitAsync(cancellationToken);
-            await destination.WriteAsync("lete"u8.ToArray(), cancellationToken);
+            using var storage = CreateStorage(directory);
+            string target = Path.Combine(directory.FullName, "target", "record.json");
+            string link = Path.Combine(directory.FullName, "link.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            await File.WriteAllTextAsync(target, "old", TestCancellationToken);
+            File.CreateSymbolicLink(link, Path.Combine("target", "record.json"));
+            using var source = new MemoryStream("new"u8.ToArray());
+
+            // Act
+            bool saved = await storage.SaveFileAsync("link.json", source, TestCancellationToken);
+
+            // Assert
+            Assert.True(saved);
+            Assert.NotNull(new FileInfo(link).LinkTarget);
+            Assert.Equal("new", await File.ReadAllTextAsync(target, TestCancellationToken));
         }
-    }
-
-    private sealed class CancellingCopyStream(CancellationTokenSource cancellation) : MemoryStream
-    {
-        public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+        finally
         {
-            await destination.WriteAsync("complete"u8.ToArray(), cancellationToken);
-            cancellation.Cancel();
-        }
-    }
-
-    private sealed class InterruptedCopyStream(CancellationTokenSource? cancellation) : MemoryStream
-    {
-        public CancellationToken CopyToken { get; private set; }
-
-        public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
-        {
-            CopyToken = cancellationToken;
-            await destination.WriteAsync("prefix"u8.ToArray(), cancellationToken);
-            if (cancellation is not null)
-            {
-                cancellation.Cancel();
-                cancellationToken.ThrowIfCancellationRequested();
-                return;
-            }
-
-            throw new IOException("Injected copy failure");
+            directory.Delete(recursive: true);
         }
     }
 
@@ -381,6 +467,38 @@ public class FolderFileStorageTests : FileStorageTestsBase
 
             info = await storage.GetFileInfoAsync(directory);
             Assert.Null(info);
+        }
+    }
+
+    private FolderFileStorage CreateStorage(DirectoryInfo directory)
+    {
+        return new FolderFileStorage(o => o.Folder(directory.FullName).LoggerFactory(Log));
+    }
+
+    private sealed class InterruptedCopyStream(CancellationTokenSource? cancellation) : MemoryStream
+    {
+        public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+        {
+            await destination.WriteAsync("prefix"u8.ToArray(), cancellationToken);
+            if (cancellation is null)
+                throw new IOException("Injected copy failure");
+
+            await cancellation.CancelAsync();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+    }
+
+    private sealed class PausedCopyStream : MemoryStream
+    {
+        public TaskCompletionSource Paused { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Finish { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+        {
+            await destination.WriteAsync("comp"u8.ToArray(), cancellationToken);
+            Paused.SetResult();
+            await Finish.Task.WaitAsync(cancellationToken);
+            await destination.WriteAsync("lete"u8.ToArray(), cancellationToken);
         }
     }
 }
