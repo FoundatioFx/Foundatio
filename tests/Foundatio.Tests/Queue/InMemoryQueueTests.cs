@@ -481,6 +481,12 @@ public class InMemoryQueueTests : QueueTestBase
     }
 
     [Fact]
+    public override Task EnqueueAsync_WithListener_CreatesProducerActivityAsync()
+    {
+        return base.EnqueueAsync_WithListener_CreatesProducerActivityAsync();
+    }
+
+    [Fact]
     public override Task EnqueueAsync_WithReusedOptionsAndGroupIdResolver_EnqueuesEachMessageAsync()
     {
         return base.EnqueueAsync_WithReusedOptionsAndGroupIdResolver_EnqueuesEachMessageAsync();
@@ -490,6 +496,12 @@ public class InMemoryQueueTests : QueueTestBase
     public override Task EnqueueAsync_WithReusedOptions_DoesNotChangeCallerOptionsAsync()
     {
         return base.EnqueueAsync_WithReusedOptions_DoesNotChangeCallerOptionsAsync();
+    }
+
+    [Fact]
+    public override Task EnqueueAsync_WithUniqueId_TagsSingleMessageIdAsync()
+    {
+        return base.EnqueueAsync_WithUniqueId_TagsSingleMessageIdAsync();
     }
 
     [Fact]

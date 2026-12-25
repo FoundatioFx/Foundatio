@@ -198,7 +198,7 @@ public abstract class QueueJobBase<T> : IQueueJob<T>, IHaveLogger, IHaveLoggerFa
 
     protected virtual Activity? StartProcessQueueEntryActivity(IQueueEntry<T> entry)
     {
-        var activity = TraceContext.StartActivity("ProcessQueueEntry", ActivityKind.Internal, entry.Properties, entry.CorrelationId, _logger, entry.Id);
+        var activity = TraceContext.StartConsumerActivity("ProcessQueueEntry", entry.Properties, entry.CorrelationId, _logger, entry.Id);
         if (activity is null)
             return null;
 
@@ -218,6 +218,9 @@ public abstract class QueueJobBase<T> : IQueueJob<T>, IHaveLogger, IHaveLoggerFa
         activity.AddTag("Id", entry.Id);
         activity.AddTag("CorrelationId", entry.CorrelationId);
         activity.AddTag("GroupId", entry.GroupId);
+
+        var diagnostics = _queue.Value as IMessagingDiagnostics;
+        TraceContext.Enrich(activity, diagnostics?.MessagingSystem ?? "foundatio", "process", "process", diagnostics?.DestinationName ?? _queueName, entry.Id);
 
         if (entry.Properties is not { Count: > 0 })
             return;

@@ -114,9 +114,9 @@ public class InMemoryMessageBusTests : MessageBusTestBase, IDisposable
     }
 
     [Fact]
-    public override Task PublishAsync_WithoutActivity_WritesNoTraceContextAsync()
+    public override Task PublishAsync_WithListener_CreatesProducerActivityAsync()
     {
-        return base.PublishAsync_WithoutActivity_WritesNoTraceContextAsync();
+        return base.PublishAsync_WithListener_CreatesProducerActivityAsync();
     }
 
     [Fact]

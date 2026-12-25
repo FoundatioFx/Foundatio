@@ -81,6 +81,11 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
     IResiliencePolicyProvider IHaveResiliencePolicyProvider.ResiliencePolicyProvider => _resiliencePolicyProvider;
 
     /// <summary>
+    /// The value of the <c>messaging.system.name</c> tag on publish and handle activities.
+    /// </summary>
+    protected virtual string MessagingSystem => "foundatio";
+
+    /// <summary>
     /// Called before publishing to ensure the topic exists. The <paramref name="cancellationToken"/>
     /// is always <see cref="MaintenanceBase.DisposedCancellationToken"/>; topic creation should only
     /// abort when the message bus is being disposed, never due to an individual caller's cancellation.
@@ -101,10 +106,13 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
             ? new MessageOptions()
             : options with { Properties = PropertyDictionary.Copy(options.Properties) };
 
+        using var activity = StartPublishActivity(messageType, options);
+
         if (String.IsNullOrEmpty(options.CorrelationId))
             options.CorrelationId = Activity.Current?.Id;
 
         TraceContext.Inject(Activity.Current, options.Properties);
+        EnrichPublishActivity(activity, messageType, options);
 
         try
         {
@@ -117,8 +125,33 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not MessageBusException)
         {
+            activity?.SetErrorStatus(ex);
             throw new MessageBusException($"Error publishing {messageType.Name}: {ex.Message}", ex);
         }
+        catch (MessageBusException ex)
+        {
+            activity?.SetErrorStatus(ex);
+            throw;
+        }
+    }
+
+    protected virtual Activity? StartPublishActivity(Type messageType, MessageOptions options)
+    {
+        var activity = TraceContext.StartProducerActivity("Publish", options.Properties, options.CorrelationId, _logger);
+        if (activity is null)
+            return null;
+
+        activity.DisplayName = $"Publish: {messageType.Name}";
+        return activity;
+    }
+
+    protected virtual void EnrichPublishActivity(Activity? activity, Type messageType, MessageOptions options)
+    {
+        if (activity is null || !activity.IsAllDataRequested)
+            return;
+
+        activity.AddTag("MessageType", GetMappedMessageType(messageType));
+        TraceContext.Enrich(activity, MessagingSystem, "send", "publish", _options.Topic, options.UniqueId);
     }
 
     private readonly ConcurrentDictionary<Type, string> _mappedMessageTypesCache = new();
@@ -460,7 +493,7 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
 
     protected virtual Activity? StartHandleMessageActivity(IMessage message)
     {
-        var activity = TraceContext.StartActivity("HandleMessage", ActivityKind.Internal, message.Properties, message.CorrelationId, _logger, message.UniqueId);
+        var activity = TraceContext.StartConsumerActivity("HandleMessage", message.Properties, message.CorrelationId, _logger, message.UniqueId);
         if (activity is null)
             return null;
 
@@ -479,6 +512,7 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
         activity.AddTag("ClrType", message.ClrType?.FullName);
         activity.AddTag("UniqueId", message.UniqueId);
         activity.AddTag("CorrelationId", message.CorrelationId);
+        TraceContext.Enrich(activity, MessagingSystem, "process", "process", _options.Topic, message.UniqueId);
 
         if (message.Properties is not { Count: > 0 })
             return;
