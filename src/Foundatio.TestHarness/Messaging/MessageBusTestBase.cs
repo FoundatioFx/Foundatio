@@ -1797,13 +1797,18 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
 
     private async Task<IReadOnlyDictionary<string, HandledMessage>> PublishAndHandleAsync(IMessageBus messageBus, Func<string, Activity?> startProducer, params (string Key, MessageOptions? Options)[] messages)
     {
+        var expectedKeys = messages.Select(m => m.Key).ToHashSet();
         var handled = new ConcurrentDictionary<string, HandledMessage>();
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await messageBus.SubscribeAsync<IMessage<SimpleMessageA>>(msg =>
         {
-            handled[msg.Body.Data ?? String.Empty] = new HandledMessage(msg.CorrelationId, new Dictionary<string, string>(msg.Properties), Activity.Current);
-            if (handled.Count == messages.Length)
+            // A durable subscription can deliver a message that another test published, so only record our own.
+            if (msg.Body.Data is not { } key || !expectedKeys.Contains(key))
+                return;
+
+            handled[key] = new HandledMessage(msg.CorrelationId, new Dictionary<string, string>(msg.Properties), Activity.Current);
+            if (handled.Count == expectedKeys.Count)
                 completed.TrySetResult();
         }, TestCancellationToken);
 
