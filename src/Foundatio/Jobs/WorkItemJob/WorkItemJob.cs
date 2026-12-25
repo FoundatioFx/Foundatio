@@ -31,12 +31,6 @@ public class WorkItemJob : IQueueJob<WorkItemData>, IHaveLogger, IHaveLoggerFact
     }
 
     public string JobId { get; } = Guid.NewGuid().ToString("N").Substring(0, 10);
-
-    /// <summary>
-    /// Controls whether the activity that processes a work item continues the producer's trace
-    /// or only links to it. Defaults to <see cref="Foundatio.TraceContextMode.ParentAndLink"/>.
-    /// </summary>
-    protected virtual TraceContextMode TraceContextMode => TraceContextMode.ParentAndLink;
     IQueue<WorkItemData> IQueueJob<WorkItemData>.Queue => _queue;
     ILogger IHaveLogger.Logger => _logger;
     ILoggerFactory IHaveLoggerFactory.LoggerFactory => _loggerFactory;
@@ -211,7 +205,7 @@ public class WorkItemJob : IQueueJob<WorkItemData>, IHaveLogger, IHaveLoggerFact
 
     protected virtual Activity? StartProcessWorkItemActivity(IQueueEntry<WorkItemData> entry, Type workItemDataType)
     {
-        var activity = TraceContext.StartConsumerActivity("ProcessQueueEntry", TraceContextMode, entry.Properties, entry.CorrelationId, _logger, entry.Id);
+        var activity = TraceContext.StartConsumerActivity("ProcessQueueEntry", entry.Properties, entry.CorrelationId, _logger, entry.Id);
         if (activity is null)
             return null;
 
@@ -233,7 +227,7 @@ public class WorkItemJob : IQueueJob<WorkItemData>, IHaveLogger, IHaveLoggerFact
         activity.AddTag("GroupId", entry.GroupId);
 
         var diagnostics = _queue as IMessagingDiagnostics;
-        TraceContext.Enrich(activity, diagnostics?.MessagingSystem ?? "foundatio", "process", "process", diagnostics?.DestinationName ?? nameof(WorkItemData), entry.Id, entry.CorrelationId);
+        TraceContext.Enrich(activity, diagnostics?.MessagingSystem ?? "foundatio", "process", "process", diagnostics?.DestinationName ?? nameof(WorkItemData), entry.Id);
 
         if (entry.Properties is null || entry.Properties.Count <= 0)
             return;

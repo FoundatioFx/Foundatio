@@ -15,7 +15,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Foundatio.Messaging;
 
-public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHaveLoggerFactory, IHaveTimeProvider, IHaveResiliencePolicyProvider, IMessagingDiagnostics, IDisposable, IAsyncDisposable where TOptions : SharedMessageBusOptions
+public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHaveLoggerFactory, IHaveTimeProvider, IHaveResiliencePolicyProvider, IDisposable, IAsyncDisposable where TOptions : SharedMessageBusOptions
 {
     protected readonly ConcurrentDictionary<string, Subscriber> _subscribers = new();
     protected readonly TOptions _options;
@@ -79,8 +79,6 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
     ILoggerFactory IHaveLoggerFactory.LoggerFactory => _loggerFactory;
     TimeProvider IHaveTimeProvider.TimeProvider => _timeProvider;
     IResiliencePolicyProvider IHaveResiliencePolicyProvider.ResiliencePolicyProvider => _resiliencePolicyProvider;
-    string IMessagingDiagnostics.MessagingSystem => MessagingSystem;
-    string IMessagingDiagnostics.DestinationName => _options.Topic;
 
     /// <summary>
     /// The value of the <c>messaging.system.name</c> tag on publish and handle activities.
@@ -139,7 +137,7 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
 
     protected virtual Activity? StartPublishActivity(Type messageType, MessageOptions options)
     {
-        var activity = FoundatioDiagnostics.ActivitySource.StartActivity("Publish", ActivityKind.Producer);
+        var activity = TraceContext.StartProducerActivity("Publish", options.Properties, options.CorrelationId, _logger);
         if (activity is null)
             return null;
 
@@ -153,7 +151,7 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
             return;
 
         activity.AddTag("MessageType", GetMappedMessageType(messageType));
-        TraceContext.Enrich(activity, MessagingSystem, "send", "publish", _options.Topic, options.UniqueId, options.CorrelationId);
+        TraceContext.Enrich(activity, MessagingSystem, "send", "publish", _options.Topic, options.UniqueId);
     }
 
     private readonly ConcurrentDictionary<Type, string> _mappedMessageTypesCache = new();
@@ -495,7 +493,7 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
 
     protected virtual Activity? StartHandleMessageActivity(IMessage message)
     {
-        var activity = TraceContext.StartConsumerActivity("HandleMessage", _options.TraceContextMode, message.Properties, message.CorrelationId, _logger, message.UniqueId);
+        var activity = TraceContext.StartConsumerActivity("HandleMessage", message.Properties, message.CorrelationId, _logger, message.UniqueId);
         if (activity is null)
             return null;
 
@@ -514,7 +512,7 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
         activity.AddTag("ClrType", message.ClrType?.FullName);
         activity.AddTag("UniqueId", message.UniqueId);
         activity.AddTag("CorrelationId", message.CorrelationId);
-        TraceContext.Enrich(activity, MessagingSystem, "process", "process", _options.Topic, message.UniqueId, message.CorrelationId);
+        TraceContext.Enrich(activity, MessagingSystem, "process", "process", _options.Topic, message.UniqueId);
 
         if (message.Properties is not { Count: > 0 })
             return;

@@ -10,8 +10,6 @@ namespace Foundatio.Tests.Utility;
 /// <summary>
 /// Records Foundatio activities for tracing tests. Listeners are process wide and tests run in parallel,
 /// so tests should filter the recorded activities by the trace id of the activity they started.
-/// Producer activities that would start a new trace are not sampled, so a message published outside of any
-/// trace carries no trace context even while other tests are recording.
 /// </summary>
 public sealed class ActivityCollector : IDisposable
 {
@@ -31,7 +29,7 @@ public sealed class ActivityCollector : IDisposable
             Sample = (ref ActivityCreationOptions<ActivityContext> options) =>
             {
                 _sampled.Enqueue(new SampledActivity(options.Name, options.Kind, options.Parent));
-                return options.Kind == ActivityKind.Producer && options.Parent == default ? ActivitySamplingResult.None : samplingResult;
+                return samplingResult;
             },
             // Needed for hierarchical parent ids, a string parent is only sampled through this callback.
             SampleUsingParentId = (ref ActivityCreationOptions<string> _) => samplingResult,

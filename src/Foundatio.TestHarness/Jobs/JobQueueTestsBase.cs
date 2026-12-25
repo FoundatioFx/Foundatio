@@ -26,25 +26,35 @@ public abstract class JobQueueTestsBase : TestWithLoggingBase
 
     protected abstract IQueue<SampleQueueWorkItem> GetSampleWorkItemQueue(int retries, TimeSpan retryDelay);
 
+    /// <summary>
+    /// The <c>messaging.system.name</c> tag value the provider under test is expected to report.
+    /// </summary>
+    protected virtual string ExpectedMessagingSystem => "foundatio";
+
     public virtual async Task ActivityWillFlowThroughQueueJobAsync()
     {
         using var queue = GetSampleWorkItemQueue(retries: 0, retryDelay: TimeSpan.Zero);
         await queue.DeleteQueueAsync();
 
         Activity? parentActivity = null;
+        Activity? enqueueActivity = null;
         using var listener = new ActivityListener
         {
             ShouldListenTo = s => s.Name == nameof(JobQueueTestsBase) || s.Name == "Foundatio",
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStarted = a =>
             {
+                if (a.OperationName == "Enqueue" && a.ParentSpanId == parentActivity?.SpanId)
+                    enqueueActivity = a;
+
                 if (a.OperationName != "ProcessQueueEntry")
                     return;
 
                 Assert.NotNull(parentActivity);
+                Assert.NotNull(enqueueActivity);
                 Assert.Equal(parentActivity.RootId, a.RootId);
                 Assert.Equal(ActivityKind.Consumer, a.Kind);
-                Assert.NotEqual(default, a.ParentSpanId);
+                Assert.Equal(enqueueActivity.SpanId, a.ParentSpanId);
             },
             ActivityStopped = a => { }
         };
@@ -262,8 +272,12 @@ public abstract class JobQueueTestsBase : TestWithLoggingBase
 
         // Assert
         var activity = await collector.WaitForStoppedAsync(a => a.OperationName == "ProcessQueueEntry" && a.TraceId == traceId);
-        Assert.Equal(spanId, activity.ParentSpanId);
         Assert.True(activity.HasRemoteParent);
+
+        // The enqueue span joins the caller's trace, and its context is what the job continues.
+        var enqueue = await collector.WaitForStoppedAsync(a => a.OperationName == "Enqueue" && a.TraceId == traceId);
+        Assert.Equal(spanId, enqueue.ParentSpanId);
+        Assert.Equal(enqueue.SpanId, activity.ParentSpanId);
     }
 
     public virtual async Task RunAsync_WithTraceParent_ContinuesProducerTraceAsync()
@@ -316,7 +330,7 @@ public abstract class JobQueueTestsBase : TestWithLoggingBase
         Assert.Contains(activity.Links, l => l.Context.TraceId == traceId && l.Context.SpanId == spanId);
         Assert.Contains(activity.Links, l => l.Context.SpanId == dequeue.SpanId);
         Assert.Equal("process", activity.GetTagItem("messaging.operation.type"));
-        Assert.NotNull(activity.GetTagItem("messaging.system.name"));
+        Assert.Equal(ExpectedMessagingSystem, activity.GetTagItem("messaging.system.name"));
         Assert.NotNull(activity.GetTagItem("messaging.destination.name"));
     }
 }

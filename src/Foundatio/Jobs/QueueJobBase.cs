@@ -41,12 +41,6 @@ public abstract class QueueJobBase<T> : IQueueJob<T>, IHaveLogger, IHaveLoggerFa
     }
 
     protected bool AutoComplete { get; set; }
-
-    /// <summary>
-    /// Controls whether the activity that processes a queue entry continues the producer's trace
-    /// or only links to it. Defaults to <see cref="Foundatio.TraceContextMode.ParentAndLink"/>.
-    /// </summary>
-    protected virtual TraceContextMode TraceContextMode => TraceContextMode.ParentAndLink;
     public string JobId { get; } = Guid.NewGuid().ToString("N").Substring(0, 10);
     IQueue<T> IQueueJob<T>.Queue => _queue.Value;
     ILogger IHaveLogger.Logger => _logger;
@@ -204,7 +198,7 @@ public abstract class QueueJobBase<T> : IQueueJob<T>, IHaveLogger, IHaveLoggerFa
 
     protected virtual Activity? StartProcessQueueEntryActivity(IQueueEntry<T> entry)
     {
-        var activity = TraceContext.StartConsumerActivity("ProcessQueueEntry", TraceContextMode, entry.Properties, entry.CorrelationId, _logger, entry.Id);
+        var activity = TraceContext.StartConsumerActivity("ProcessQueueEntry", entry.Properties, entry.CorrelationId, _logger, entry.Id);
         if (activity is null)
             return null;
 
@@ -226,7 +220,7 @@ public abstract class QueueJobBase<T> : IQueueJob<T>, IHaveLogger, IHaveLoggerFa
         activity.AddTag("GroupId", entry.GroupId);
 
         var diagnostics = _queue.Value as IMessagingDiagnostics;
-        TraceContext.Enrich(activity, diagnostics?.MessagingSystem ?? "foundatio", "process", "process", diagnostics?.DestinationName ?? _queueName, entry.Id, entry.CorrelationId);
+        TraceContext.Enrich(activity, diagnostics?.MessagingSystem ?? "foundatio", "process", "process", diagnostics?.DestinationName ?? _queueName, entry.Id);
 
         if (entry.Properties is not { Count: > 0 })
             return;

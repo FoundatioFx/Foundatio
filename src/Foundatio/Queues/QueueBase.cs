@@ -149,7 +149,7 @@ public abstract class QueueBase<T, TOptions> : MaintenanceBase, IQueue<T>, IHave
 
         LastEnqueueActivity = _timeProvider.GetUtcNow();
 
-        using var activity = StartEnqueueActivity(data);
+        using var activity = StartEnqueueActivity(data, options);
         try
         {
             options = CreateEnqueueOptions(data, options);
@@ -160,7 +160,7 @@ public abstract class QueueBase<T, TOptions> : MaintenanceBase, IQueue<T>, IHave
 
             string? id = await EnqueueImplAsync(data, options).AnyContext();
             if (id is not null && activity is { IsAllDataRequested: true })
-                activity.AddTag("messaging.message.id", id);
+                activity.SetTag("messaging.message.id", id);
 
             return id;
         }
@@ -171,9 +171,9 @@ public abstract class QueueBase<T, TOptions> : MaintenanceBase, IQueue<T>, IHave
         }
     }
 
-    protected virtual Activity? StartEnqueueActivity(T data)
+    protected virtual Activity? StartEnqueueActivity(T data, QueueEntryOptions? options)
     {
-        var activity = FoundatioDiagnostics.ActivitySource.StartActivity("Enqueue", ActivityKind.Producer);
+        var activity = TraceContext.StartProducerActivity("Enqueue", options?.Properties, options?.CorrelationId, _logger);
         if (activity is null)
             return null;
 
@@ -188,7 +188,7 @@ public abstract class QueueBase<T, TOptions> : MaintenanceBase, IQueue<T>, IHave
 
         activity.AddTag("QueueName", _options.Name);
         activity.AddTag("EntryType", typeof(T).FullName);
-        TraceContext.Enrich(activity, MessagingSystem, "send", "enqueue", _options.Name, options.UniqueId, options.CorrelationId);
+        TraceContext.Enrich(activity, MessagingSystem, "send", "enqueue", _options.Name, options.UniqueId);
     }
 
     /// <summary>

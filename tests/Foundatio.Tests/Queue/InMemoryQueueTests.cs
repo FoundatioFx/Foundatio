@@ -499,6 +499,12 @@ public class InMemoryQueueTests : QueueTestBase
     }
 
     [Fact]
+    public override Task EnqueueAsync_WithUniqueId_TagsSingleMessageIdAsync()
+    {
+        return base.EnqueueAsync_WithUniqueId_TagsSingleMessageIdAsync();
+    }
+
+    [Fact]
     public override Task EnqueueAsync_WithUniqueId_UsesProvidedIdAsync()
     {
         return base.EnqueueAsync_WithUniqueId_UsesProvidedIdAsync();

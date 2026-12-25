@@ -241,4 +241,22 @@ public class TraceContextTests : TestWithLoggingBase
         // Assert
         Assert.True(isTraceContextKey);
     }
+
+    [Fact]
+    public void StartProducerActivity_WithoutActivityAndCallerTraceParent_JoinsCallerTrace()
+    {
+        // Arrange
+        using var collector = new ActivityCollector();
+        Assert.Null(Activity.Current);
+        Assert.True(ActivityContext.TryParse(TraceParent, null, out var caller));
+
+        // Act
+        using var activity = TraceContext.StartProducerActivity("Publish", null, TraceParent, _logger);
+
+        // Assert
+        Assert.NotNull(activity);
+        Assert.Equal(ActivityKind.Producer, activity.Kind);
+        Assert.Equal(caller.TraceId, activity.TraceId);
+        Assert.Equal(caller.SpanId, activity.ParentSpanId);
+    }
 }

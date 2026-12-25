@@ -56,6 +56,11 @@ public abstract class QueueTestBase : TestWithLoggingBase
 
     protected bool _assertStats = true;
 
+    /// <summary>
+    /// The <c>messaging.system.name</c> tag value the provider under test is expected to report.
+    /// </summary>
+    protected virtual string ExpectedMessagingSystem => "foundatio";
+
     public virtual async Task CanQueueAndDequeueWorkItemAsync()
     {
         using var queue = GetQueue();
@@ -207,6 +212,7 @@ public abstract class QueueTestBase : TestWithLoggingBase
             Assert.NotNull(workItem?.Value);
             Assert.Equal("Hello", workItem.Value.Data);
             Assert.Equal("123+456", workItem.CorrelationId);
+            Assert.Single(workItem.Properties, i => !TraceContext.IsTraceContextKey(i.Key));
             Assert.Contains(workItem.Properties, i => i.Key == "hey" && i.Value.ToString() == "now");
             if (_assertStats)
             {
@@ -237,6 +243,7 @@ public abstract class QueueTestBase : TestWithLoggingBase
             Assert.Equal("Hello", workItem.Value.Data);
             Assert.Equal("123+456", workItem.CorrelationId);
             Assert.Equal(2, workItem.Attempts);
+            Assert.Single(workItem.Properties, i => !TraceContext.IsTraceContextKey(i.Key));
             Assert.Contains(workItem.Properties, i => i.Key == "hey" && i.Value.ToString() == "now");
         }
         finally
@@ -2535,6 +2542,35 @@ public abstract class QueueTestBase : TestWithLoggingBase
         }
     }
 
+    public virtual async Task EnqueueAsync_WithUniqueId_TagsSingleMessageIdAsync()
+    {
+        // Arrange
+        using var queue = GetQueue();
+        if (queue is null)
+            return;
+
+        try
+        {
+            await queue.DeleteQueueAsync();
+            using var collector = new ActivityCollector();
+            using var producer = collector.ProducerSource.StartActivity("Producer");
+            Assert.NotNull(producer);
+
+            // Act
+            string? entryId = await queue.EnqueueAsync(new SimpleWorkItem { Data = "Hello" }, new QueueEntryOptions { UniqueId = "unique-1" });
+
+            // Assert
+            Assert.NotNull(entryId);
+            var enqueue = await collector.WaitForStoppedAsync(a => a.OperationName == "Enqueue" && a.TraceId == producer.TraceId);
+            var messageId = Assert.Single(enqueue.TagObjects, t => t.Key == "messaging.message.id");
+            Assert.Equal(entryId, messageId.Value);
+        }
+        finally
+        {
+            await CleanupQueueAsync(queue);
+        }
+    }
+
     public virtual async Task GetDeadletterItemsAsync_WithDeadletteredEntry_ReturnsItemsAsync()
     {
         // Arrange
@@ -2838,10 +2874,9 @@ public abstract class QueueTestBase : TestWithLoggingBase
             Assert.Equal(producer.SpanId, enqueue.ParentSpanId);
             Assert.Equal("send", enqueue.GetTagItem("messaging.operation.type"));
             Assert.Equal("enqueue", enqueue.GetTagItem("messaging.operation.name"));
-            Assert.NotNull(enqueue.GetTagItem("messaging.system.name"));
+            Assert.Equal(ExpectedMessagingSystem, enqueue.GetTagItem("messaging.system.name"));
             Assert.NotNull(enqueue.GetTagItem("messaging.destination.name"));
             Assert.Equal(id, enqueue.GetTagItem("messaging.message.id"));
-            Assert.Equal(enqueue.Id, enqueue.GetTagItem("messaging.message.conversation_id"));
 
             var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
             Assert.NotNull(entry);

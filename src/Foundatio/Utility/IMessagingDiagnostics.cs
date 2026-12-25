@@ -1,9 +1,9 @@
 namespace Foundatio;
 
 /// <summary>
-/// Describes where a message bus or queue sends messages, for tracing tags.
+/// Lets a queue job read the messaging system and destination of the queue it processes, for tracing tags.
 /// </summary>
-public interface IMessagingDiagnostics
+internal interface IMessagingDiagnostics
 {
     /// <summary>
     /// Gets the value of the <c>messaging.system.name</c> tag, for example <c>kafka</c> or <c>rabbitmq</c>.
