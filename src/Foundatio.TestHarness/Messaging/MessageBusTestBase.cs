@@ -69,8 +69,9 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
                 Assert.Equal("Hello", msg.Body.Data);
                 Assert.True(msg.Body.Items.ContainsKey("Test"));
 
-                Assert.Equal(activity.TraceId.ToHexString(), msg.CorrelationId);
+                Assert.Equal(activity.Id, msg.CorrelationId);
                 Assert.Equal(Activity.Current.ParentId, activity.Id);
+                Assert.Equal(2, msg.Properties.Count);
                 Assert.Contains(msg.Properties, i => i.Key == "hey" && i.Value.ToString() == "now");
                 Assert.Contains(msg.Properties, i => i.Key == "traceparent" && i.Value == activity.Id);
                 countdown.Signal();
@@ -1264,48 +1265,9 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
         }
     }
 
-    protected sealed record HandledMessage(string? CorrelationId, IDictionary<string, string> Properties, Activity? Activity);
-
-    protected async Task<IReadOnlyDictionary<string, HandledMessage>> PublishAndHandleAsync(IMessageBus messageBus, params (string Key, MessageOptions? Options)[] messages)
+    public virtual async Task PublishAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync()
     {
-        var handled = new ConcurrentDictionary<string, HandledMessage>();
-        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        await messageBus.SubscribeAsync<IMessage<SimpleMessageA>>(msg =>
-        {
-            handled[msg.Body.Data ?? String.Empty] = new HandledMessage(msg.CorrelationId, new Dictionary<string, string>(msg.Properties), Activity.Current);
-            if (handled.Count == messages.Length)
-                completed.TrySetResult();
-        }, TestCancellationToken);
-
-        await Task.Delay(100, TestCancellationToken);
-        foreach (var (key, options) in messages)
-            await messageBus.PublishAsync(new SimpleMessageA { Data = key }, options, TestCancellationToken);
-
-        await completed.Task.WaitAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
-        return handled;
-    }
-
-    protected async Task<HandledMessage> PublishAndHandleAsync(IMessageBus messageBus, MessageOptions? options = null)
-    {
-        var handled = await PublishAndHandleAsync(messageBus, ("message", options));
-        return handled["message"];
-    }
-
-    protected static string? FindProperty(IDictionary<string, string> properties, string key)
-    {
-        return properties.FirstOrDefault(p => String.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
-    }
-
-    protected static (string TraceParent, ActivityTraceId TraceId, ActivitySpanId SpanId) CreateTraceParent(bool sampled = true)
-    {
-        var traceId = ActivityTraceId.CreateRandom();
-        var spanId = ActivitySpanId.CreateRandom();
-        return ($"00-{traceId.ToHexString()}-{spanId.ToHexString()}-{(sampled ? "01" : "00")}", traceId, spanId);
-    }
-
-    public virtual async Task PublishAsync_WithActiveActivity_WritesTraceParentPropertyAsync()
-    {
+        // Arrange
         using var messageBus = GetMessageBus();
         if (messageBus is null)
             return;
@@ -1316,9 +1278,20 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
             using var producer = collector.ProducerSource.StartActivity("Producer");
             Assert.NotNull(producer);
 
+            // Act
             var handled = await PublishAndHandleAsync(messageBus);
 
-            Assert.Equal(producer.Id, FindProperty(handled.Properties, "traceparent"));
+            // Assert
+            string? traceParent = FindProperty(handled.Properties, "traceparent");
+            Assert.NotNull(traceParent);
+            Assert.Equal(traceParent, handled.CorrelationId);
+            Assert.True(ActivityContext.TryParse(traceParent, null, out var parent));
+
+            // A 13.0.x consumer does not read traceparent, it passes the correlation id as the parent id.
+            using var consumer = collector.ProducerSource.StartActivity("HandleMessage", ActivityKind.Internal, parentId: handled.CorrelationId);
+            Assert.NotNull(consumer);
+            Assert.Equal(producer.TraceId, consumer.TraceId);
+            Assert.Equal(parent.SpanId, consumer.ParentSpanId);
         }
         finally
         {
@@ -1326,8 +1299,9 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
         }
     }
 
-    public virtual async Task PublishAsync_WithActiveActivity_SetsCorrelationIdToTraceIdAsync()
+    public virtual async Task PublishAsync_WithActiveActivity_WritesTraceParentPropertyAsync()
     {
+        // Arrange
         using var messageBus = GetMessageBus();
         if (messageBus is null)
             return;
@@ -1338,9 +1312,11 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
             using var producer = collector.ProducerSource.StartActivity("Producer");
             Assert.NotNull(producer);
 
+            // Act
             var handled = await PublishAndHandleAsync(messageBus);
 
-            Assert.Equal(producer.TraceId.ToHexString(), handled.CorrelationId);
+            // Assert
+            Assert.Equal(producer.Id, FindProperty(handled.Properties, "traceparent"));
         }
         finally
         {
@@ -1350,6 +1326,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
 
     public virtual async Task PublishAsync_WithCallerCorrelationId_PreservesCorrelationIdAndWritesTraceParentAsync()
     {
+        // Arrange
         using var messageBus = GetMessageBus();
         if (messageBus is null)
             return;
@@ -1360,8 +1337,10 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
             using var producer = collector.ProducerSource.StartActivity("Producer");
             Assert.NotNull(producer);
 
+            // Act
             var handled = await PublishAndHandleAsync(messageBus, new MessageOptions { CorrelationId = "order-42" });
 
+            // Assert
             Assert.Equal("order-42", handled.CorrelationId);
             Assert.Equal(producer.Id, FindProperty(handled.Properties, "traceparent"));
         }
@@ -1373,6 +1352,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
 
     public virtual async Task PublishAsync_WithCallerTraceParent_DoesNotOverwriteAsync()
     {
+        // Arrange
         using var messageBus = GetMessageBus();
         if (messageBus is null)
             return;
@@ -1382,14 +1362,18 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
             using var collector = new ActivityCollector();
             using var producer = collector.ProducerSource.StartActivity("Producer");
             Assert.NotNull(producer);
+            producer.TraceStateString = "ambient=1";
             var (traceParent, _, _) = CreateTraceParent();
 
+            // Act
             var handled = await PublishAndHandleAsync(messageBus, new MessageOptions
             {
                 Properties = new Dictionary<string, string> { { "traceparent", traceParent } }
             });
 
+            // Assert
             Assert.Equal(traceParent, FindProperty(handled.Properties, "traceparent"));
+            Assert.Null(FindProperty(handled.Properties, "tracestate"));
         }
         finally
         {
@@ -1399,6 +1383,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
 
     public virtual async Task PublishAsync_WithoutActivity_WritesNoTraceContextAsync()
     {
+        // Arrange
         using var messageBus = GetMessageBus();
         if (messageBus is null)
             return;
@@ -1407,8 +1392,10 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
         {
             Assert.Null(Activity.Current);
 
+            // Act
             var handled = await PublishAndHandleAsync(messageBus);
 
+            // Assert
             Assert.True(String.IsNullOrEmpty(handled.CorrelationId));
             Assert.Null(FindProperty(handled.Properties, "traceparent"));
             Assert.Null(FindProperty(handled.Properties, "tracestate"));
@@ -1420,8 +1407,9 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
         }
     }
 
-    public virtual async Task SubscribeAsync_WithTraceParent_ContinuesProducerTraceAsync()
+    public virtual async Task PublishAsync_WithReusedOptions_DoesNotChangeCallerOptionsAsync()
     {
+        // Arrange
         using var messageBus = GetMessageBus();
         if (messageBus is null)
             return;
@@ -1429,183 +1417,56 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
         try
         {
             using var collector = new ActivityCollector();
-            var (traceParent, traceId, spanId) = CreateTraceParent();
+            var options = new MessageOptions { Properties = new Dictionary<string, string> { { "tenant", "test-tenant" } } };
+            var traceParents = new Dictionary<string, string?>();
 
-            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions
+            // Act
+            var handled = await PublishAndHandleAsync(messageBus, key =>
             {
-                CorrelationId = "external-correlation",
-                Properties = new Dictionary<string, string> { { "traceparent", traceParent } }
-            });
+                var producer = collector.ProducerSource.StartActivity("Producer-" + key);
+                Assert.NotNull(producer);
+                producer.TraceStateString = "vendor=" + key;
+                traceParents[key] = producer.Id;
+                return producer;
+            }, ("first", options), ("second", options));
 
+            // Assert
+            Assert.Null(options.CorrelationId);
+            var property = Assert.Single(options.Properties);
+            Assert.Equal("tenant", property.Key);
+            foreach (string key in traceParents.Keys)
+            {
+                Assert.Equal(traceParents[key], handled[key].CorrelationId);
+                Assert.Equal(traceParents[key], FindProperty(handled[key].Properties, "traceparent"));
+                Assert.Equal("vendor=" + key, FindProperty(handled[key].Properties, "tracestate"));
+            }
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(messageBus);
+        }
+    }
+
+    public virtual async Task SubscribeAsync_WithHierarchicalCorrelationId_ContinuesTraceAsync()
+    {
+        // Arrange
+        using var messageBus = GetMessageBus();
+        if (messageBus is null)
+            return;
+
+        try
+        {
+            using var collector = new ActivityCollector();
+            string correlationId = $"|{Guid.NewGuid():N}.1.";
+            Assert.Null(Activity.Current);
+
+            // Act
+            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions { CorrelationId = correlationId });
+
+            // Assert
             Assert.NotNull(handled.Activity);
             Assert.Equal("HandleMessage", handled.Activity.OperationName);
-            Assert.Equal(traceId, handled.Activity.TraceId);
-            Assert.Equal(spanId, handled.Activity.ParentSpanId);
-            Assert.True(handled.Activity.HasRemoteParent);
-        }
-        finally
-        {
-            await CleanupMessageBusAsync(messageBus);
-        }
-    }
-
-    public virtual async Task SubscribeAsync_WithTraceParent_PassesRemoteParentToSamplerAsync()
-    {
-        using var messageBus = GetMessageBus();
-        if (messageBus is null)
-            return;
-
-        try
-        {
-            using var collector = new ActivityCollector();
-            var (traceParent, traceId, spanId) = CreateTraceParent();
-
-            await PublishAndHandleAsync(messageBus, new MessageOptions
-            {
-                Properties = new Dictionary<string, string> { { "traceparent", traceParent } }
-            });
-
-            var sampled = Assert.Single(collector.SampledActivities, a => a.Name == "HandleMessage" && a.Parent.TraceId == traceId);
-            Assert.Equal(spanId, sampled.Parent.SpanId);
-            Assert.True(sampled.Parent.IsRemote);
-        }
-        finally
-        {
-            await CleanupMessageBusAsync(messageBus);
-        }
-    }
-
-    public virtual async Task SubscribeAsync_WithSampledOutFlag_StillContinuesTraceAsync()
-    {
-        using var messageBus = GetMessageBus();
-        if (messageBus is null)
-            return;
-
-        try
-        {
-            using var collector = new ActivityCollector();
-            var (traceParent, traceId, spanId) = CreateTraceParent(sampled: false);
-
-            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions
-            {
-                Properties = new Dictionary<string, string> { { "traceparent", traceParent } }
-            });
-
-            var sampled = Assert.Single(collector.SampledActivities, a => a.Name == "HandleMessage" && a.Parent.TraceId == traceId);
-            Assert.Equal(ActivityTraceFlags.None, sampled.Parent.TraceFlags);
-            Assert.True(sampled.Parent.IsRemote);
-            Assert.NotNull(handled.Activity);
-            Assert.Equal(traceId, handled.Activity.TraceId);
-            Assert.Equal(spanId, handled.Activity.ParentSpanId);
-        }
-        finally
-        {
-            await CleanupMessageBusAsync(messageBus);
-        }
-    }
-
-    public virtual async Task SubscribeAsync_WithTraceStateAndBaggage_RoundTripsBothAsync()
-    {
-        using var messageBus = GetMessageBus();
-        if (messageBus is null)
-            return;
-
-        try
-        {
-            using var collector = new ActivityCollector();
-            var (traceParent, _, _) = CreateTraceParent();
-
-            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions
-            {
-                Properties = new Dictionary<string, string>
-                {
-                    { "traceparent", traceParent },
-                    { "tracestate", "vendor=value" },
-                    { "baggage", "key1=value1,key2=value2" }
-                }
-            });
-
-            Assert.NotNull(handled.Activity);
-            Assert.Equal("vendor=value", handled.Activity.TraceStateString);
-            Assert.Equal("value1", handled.Activity.GetBaggageItem("key1"));
-            Assert.Equal("value2", handled.Activity.GetBaggageItem("key2"));
-        }
-        finally
-        {
-            await CleanupMessageBusAsync(messageBus);
-        }
-    }
-
-    public virtual async Task SubscribeAsync_WithLegacyCorrelationIdOnly_ContinuesTraceAsync()
-    {
-        using var messageBus = GetMessageBus();
-        if (messageBus is null)
-            return;
-
-        try
-        {
-            using var collector = new ActivityCollector();
-            var (traceParent, traceId, spanId) = CreateTraceParent();
-
-            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions { CorrelationId = traceParent });
-
-            Assert.NotNull(handled.Activity);
-            Assert.Equal(traceId, handled.Activity.TraceId);
-            Assert.Equal(spanId, handled.Activity.ParentSpanId);
-            Assert.True(handled.Activity.HasRemoteParent);
-        }
-        finally
-        {
-            await CleanupMessageBusAsync(messageBus);
-        }
-    }
-
-    public virtual async Task SubscribeAsync_WithLegacyTraceStateKey_RestoresTraceStateAsync()
-    {
-        using var messageBus = GetMessageBus();
-        if (messageBus is null)
-            return;
-
-        try
-        {
-            using var collector = new ActivityCollector();
-            var (traceParent, traceId, _) = CreateTraceParent();
-
-            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions
-            {
-                CorrelationId = traceParent,
-                Properties = new Dictionary<string, string> { { "TraceState", "vendor=value" } }
-            });
-
-            Assert.NotNull(handled.Activity);
-            Assert.Equal(traceId, handled.Activity.TraceId);
-            Assert.Equal("vendor=value", handled.Activity.TraceStateString);
-        }
-        finally
-        {
-            await CleanupMessageBusAsync(messageBus);
-        }
-    }
-
-    public virtual async Task SubscribeAsync_WithMixedCaseTraceParentKey_ContinuesTraceAsync()
-    {
-        using var messageBus = GetMessageBus();
-        if (messageBus is null)
-            return;
-
-        try
-        {
-            using var collector = new ActivityCollector();
-            var (traceParent, traceId, spanId) = CreateTraceParent();
-
-            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions
-            {
-                Properties = new Dictionary<string, string> { { "TraceParent", traceParent } }
-            });
-
-            Assert.NotNull(handled.Activity);
-            Assert.Equal(traceId, handled.Activity.TraceId);
-            Assert.Equal(spanId, handled.Activity.ParentSpanId);
+            Assert.Equal(correlationId, handled.Activity.ParentId);
         }
         finally
         {
@@ -1615,6 +1476,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
 
     public virtual async Task SubscribeAsync_WithInvalidTraceParent_StartsNewRootAsync()
     {
+        // Arrange
         using var messageBus = GetMessageBus();
         if (messageBus is null)
             return;
@@ -1633,6 +1495,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
                 ["garbage"] = "not-a-trace-parent"
             };
 
+            // Act
             var handled = await PublishAndHandleAsync(messageBus, invalidValues
                 .Select(v => (v.Key, (MessageOptions?)new MessageOptions
                 {
@@ -1641,6 +1504,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
                 }))
                 .ToArray());
 
+            // Assert
             foreach (string key in invalidValues.Keys)
             {
                 Assert.NotNull(handled[key].Activity);
@@ -1654,8 +1518,127 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
         }
     }
 
+    public virtual async Task SubscribeAsync_WithLegacyCorrelationIdOnly_ContinuesTraceAsync()
+    {
+        // Arrange
+        using var messageBus = GetMessageBus();
+        if (messageBus is null)
+            return;
+
+        try
+        {
+            using var collector = new ActivityCollector();
+            var (traceParent, traceId, spanId) = CreateTraceParent();
+
+            // Act
+            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions { CorrelationId = traceParent });
+
+            // Assert
+            Assert.NotNull(handled.Activity);
+            Assert.Equal(traceId, handled.Activity.TraceId);
+            Assert.Equal(spanId, handled.Activity.ParentSpanId);
+            Assert.True(handled.Activity.HasRemoteParent);
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(messageBus);
+        }
+    }
+
+    public virtual async Task SubscribeAsync_WithLegacyTraceStateKey_RestoresTraceStateAsync()
+    {
+        // Arrange
+        using var messageBus = GetMessageBus();
+        if (messageBus is null)
+            return;
+
+        try
+        {
+            using var collector = new ActivityCollector();
+            var (traceParent, traceId, _) = CreateTraceParent();
+
+            // Act
+            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions
+            {
+                CorrelationId = traceParent,
+                Properties = new Dictionary<string, string> { { "TraceState", "vendor=value" } }
+            });
+
+            // Assert
+            Assert.NotNull(handled.Activity);
+            Assert.Equal(traceId, handled.Activity.TraceId);
+            Assert.Equal("vendor=value", handled.Activity.TraceStateString);
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(messageBus);
+        }
+    }
+
+    public virtual async Task SubscribeAsync_WithMixedCaseTraceParentKey_ContinuesTraceAsync()
+    {
+        // Arrange
+        using var messageBus = GetMessageBus();
+        if (messageBus is null)
+            return;
+
+        try
+        {
+            using var collector = new ActivityCollector();
+            var (traceParent, traceId, spanId) = CreateTraceParent();
+
+            // Act
+            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions
+            {
+                Properties = new Dictionary<string, string> { { "TraceParent", traceParent } }
+            });
+
+            // Assert
+            Assert.NotNull(handled.Activity);
+            Assert.Equal(traceId, handled.Activity.TraceId);
+            Assert.Equal(spanId, handled.Activity.ParentSpanId);
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(messageBus);
+        }
+    }
+
+    public virtual async Task SubscribeAsync_WithSampledOutFlag_StillContinuesTraceAsync()
+    {
+        // Arrange
+        using var messageBus = GetMessageBus();
+        if (messageBus is null)
+            return;
+
+        try
+        {
+            using var collector = new ActivityCollector();
+            var (traceParent, traceId, spanId) = CreateTraceParent(sampled: false);
+
+            // Act
+            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions
+            {
+                Properties = new Dictionary<string, string> { { "traceparent", traceParent } }
+            });
+
+            // Assert
+            var sampled = Assert.Single(collector.SampledActivities, a => a.Name == "HandleMessage" && a.Parent.TraceId == traceId);
+            Assert.Equal(ActivityTraceFlags.None, sampled.Parent.TraceFlags);
+            Assert.True(sampled.Parent.IsRemote);
+            Assert.NotNull(handled.Activity);
+            Assert.Equal(traceId, handled.Activity.TraceId);
+            Assert.Equal(spanId, handled.Activity.ParentSpanId);
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(messageBus);
+        }
+    }
+
     public virtual async Task SubscribeAsync_WithTraceContext_DoesNotTagTraceKeysAsync()
     {
+        // Arrange
         using var messageBus = GetMessageBus();
         if (messageBus is null)
             return;
@@ -1665,6 +1648,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
             using var collector = new ActivityCollector();
             var (traceParent, _, _) = CreateTraceParent();
 
+            // Act
             var handled = await PublishAndHandleAsync(messageBus, new MessageOptions
             {
                 Properties = new Dictionary<string, string>
@@ -1672,20 +1656,167 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
                     { "traceparent", traceParent },
                     { "tracestate", "vendor=value" },
                     { "baggage", "key1=value1" },
+                    { "Correlation-Context", "key2=value2" },
                     { "tenant", "test-tenant" }
                 }
             });
 
+            // Assert
             Assert.NotNull(handled.Activity);
             var tags = handled.Activity.TagObjects.Select(t => t.Key).ToList();
             Assert.Contains("tenant", tags);
             Assert.DoesNotContain(tags, t => String.Equals(t, "traceparent", StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain(tags, t => String.Equals(t, "tracestate", StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain(tags, t => String.Equals(t, "baggage", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(tags, t => String.Equals(t, "Correlation-Context", StringComparison.OrdinalIgnoreCase));
         }
         finally
         {
             await CleanupMessageBusAsync(messageBus);
         }
     }
+
+    public virtual async Task SubscribeAsync_WithTraceParent_ContinuesProducerTraceAsync()
+    {
+        // Arrange
+        using var messageBus = GetMessageBus();
+        if (messageBus is null)
+            return;
+
+        try
+        {
+            using var collector = new ActivityCollector();
+            var (traceParent, traceId, spanId) = CreateTraceParent();
+
+            // Act
+            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions
+            {
+                CorrelationId = "external-correlation",
+                Properties = new Dictionary<string, string> { { "traceparent", traceParent } }
+            });
+
+            // Assert
+            Assert.NotNull(handled.Activity);
+            Assert.Equal("HandleMessage", handled.Activity.OperationName);
+            Assert.Equal(traceId, handled.Activity.TraceId);
+            Assert.Equal(spanId, handled.Activity.ParentSpanId);
+            Assert.True(handled.Activity.HasRemoteParent);
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(messageBus);
+        }
+    }
+
+    public virtual async Task SubscribeAsync_WithTraceParent_PassesRemoteParentToSamplerAsync()
+    {
+        // Arrange
+        using var messageBus = GetMessageBus();
+        if (messageBus is null)
+            return;
+
+        try
+        {
+            using var collector = new ActivityCollector();
+            var (traceParent, traceId, spanId) = CreateTraceParent();
+
+            // Act
+            await PublishAndHandleAsync(messageBus, new MessageOptions
+            {
+                Properties = new Dictionary<string, string> { { "traceparent", traceParent } }
+            });
+
+            // Assert
+            var sampled = Assert.Single(collector.SampledActivities, a => a.Name == "HandleMessage" && a.Parent.TraceId == traceId);
+            Assert.Equal(spanId, sampled.Parent.SpanId);
+            Assert.True(sampled.Parent.IsRemote);
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(messageBus);
+        }
+    }
+
+    public virtual async Task SubscribeAsync_WithTraceStateAndBaggage_RoundTripsBothAsync()
+    {
+        // Arrange
+        using var messageBus = GetMessageBus();
+        if (messageBus is null)
+            return;
+
+        try
+        {
+            using var collector = new ActivityCollector();
+            var (traceParent, _, _) = CreateTraceParent();
+
+            // Act
+            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions
+            {
+                Properties = new Dictionary<string, string>
+                {
+                    { "traceparent", traceParent },
+                    { "tracestate", "vendor=value" },
+                    { "baggage", "key1=value1,key2=value2" }
+                }
+            });
+
+            // Assert
+            Assert.NotNull(handled.Activity);
+            Assert.Equal("vendor=value", handled.Activity.TraceStateString);
+            Assert.Equal("value1", handled.Activity.GetBaggageItem("key1"));
+            Assert.Equal("value2", handled.Activity.GetBaggageItem("key2"));
+        }
+        finally
+        {
+            await CleanupMessageBusAsync(messageBus);
+        }
+    }
+
+    protected static (string TraceParent, ActivityTraceId TraceId, ActivitySpanId SpanId) CreateTraceParent(bool sampled = true)
+    {
+        var traceId = ActivityTraceId.CreateRandom();
+        var spanId = ActivitySpanId.CreateRandom();
+        return ($"00-{traceId.ToHexString()}-{spanId.ToHexString()}-{(sampled ? "01" : "00")}", traceId, spanId);
+    }
+
+    protected static string? FindProperty(IDictionary<string, string> properties, string key)
+    {
+        return properties.FirstOrDefault(p => String.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
+    }
+
+    protected Task<IReadOnlyDictionary<string, HandledMessage>> PublishAndHandleAsync(IMessageBus messageBus, params (string Key, MessageOptions? Options)[] messages)
+    {
+        return PublishAndHandleAsync(messageBus, _ => null, messages);
+    }
+
+    protected async Task<HandledMessage> PublishAndHandleAsync(IMessageBus messageBus, MessageOptions? options = null)
+    {
+        var handled = await PublishAndHandleAsync(messageBus, ("message", options));
+        return handled["message"];
+    }
+
+    private async Task<IReadOnlyDictionary<string, HandledMessage>> PublishAndHandleAsync(IMessageBus messageBus, Func<string, Activity?> startProducer, params (string Key, MessageOptions? Options)[] messages)
+    {
+        var handled = new ConcurrentDictionary<string, HandledMessage>();
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await messageBus.SubscribeAsync<IMessage<SimpleMessageA>>(msg =>
+        {
+            handled[msg.Body.Data ?? String.Empty] = new HandledMessage(msg.CorrelationId, new Dictionary<string, string>(msg.Properties), Activity.Current);
+            if (handled.Count == messages.Length)
+                completed.TrySetResult();
+        }, TestCancellationToken);
+
+        await Task.Delay(100, TestCancellationToken);
+        foreach (var (key, options) in messages)
+        {
+            using var producer = startProducer(key);
+            await messageBus.PublishAsync(new SimpleMessageA { Data = key }, options, TestCancellationToken);
+        }
+
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(10), TestCancellationToken);
+        return handled;
+    }
+
+    protected sealed record HandledMessage(string? CorrelationId, IDictionary<string, string> Properties, Activity? Activity);
 }

@@ -46,9 +46,9 @@ public class InMemoryJobQueueTests : JobQueueTestsBase
     }
 
     [Fact]
-    public override Task RunAsync_WithTraceParent_ContinuesProducerTraceAsync()
+    public override Task RunAsync_WithInvalidTraceParent_StartsNewRootAsync()
     {
-        return base.RunAsync_WithTraceParent_ContinuesProducerTraceAsync();
+        return base.RunAsync_WithInvalidTraceParent_StartsNewRootAsync();
     }
 
     [Fact]
@@ -58,8 +58,8 @@ public class InMemoryJobQueueTests : JobQueueTestsBase
     }
 
     [Fact]
-    public override Task RunAsync_WithInvalidCorrelationId_StartsNewRootAsync()
+    public override Task RunAsync_WithTraceParent_ContinuesProducerTraceAsync()
     {
-        return base.RunAsync_WithInvalidCorrelationId_StartsNewRootAsync();
+        return base.RunAsync_WithTraceParent_ContinuesProducerTraceAsync();
     }
 }

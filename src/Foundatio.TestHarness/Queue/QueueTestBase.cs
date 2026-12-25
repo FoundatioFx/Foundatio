@@ -2329,16 +2329,16 @@ public abstract class QueueTestBase : TestWithLoggingBase
             });
 
             // Act
-            string? traceId;
+            string? activityId;
             using (var activity = new Activity("enqueue-test").Start())
             {
                 activity.TraceStateString = "vendor=value";
-                traceId = activity.TraceId.ToHexString();
+                activityId = activity.Id;
                 await queue.EnqueueAsync(new SimpleWorkItem { Data = "tenant-1" });
             }
 
             // Assert
-            Assert.Equal(traceId, handlerCorrelationId);
+            Assert.Equal(activityId, handlerCorrelationId);
             Assert.Equal("vendor=value", handlerTraceState);
             var workItem = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
             Assert.NotNull(workItem);
@@ -2739,110 +2739,9 @@ public abstract class QueueTestBase : TestWithLoggingBase
         }
     }
 
-    public override async ValueTask DisposeAsync()
-    {
-        await base.DisposeAsync();
-
-        using var queue = GetQueue();
-        if (queue is null)
-            return;
-
-        await queue.DeleteQueueAsync();
-        GC.SuppressFinalize(this);
-    }
-
-    protected static string? FindProperty(IDictionary<string, string> properties, string key)
-    {
-        return properties.FirstOrDefault(p => String.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
-    }
-
-    public virtual async Task EnqueueAsync_WithActiveActivity_WritesTraceParentPropertyAsync()
-    {
-        using var queue = GetQueue();
-        if (queue == null)
-            return;
-
-        try
-        {
-            await queue.DeleteQueueAsync();
-            using var collector = new ActivityCollector();
-            using var producer = collector.ProducerSource.StartActivity("Producer");
-            Assert.NotNull(producer);
-
-            await queue.EnqueueAsync(new SimpleWorkItem { Data = "Hello" });
-
-            var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
-            Assert.NotNull(entry);
-            Assert.Equal(producer.Id, FindProperty(entry.Properties, "traceparent"));
-            await entry.CompleteAsync();
-        }
-        finally
-        {
-            await CleanupQueueAsync(queue);
-        }
-    }
-
-    public virtual async Task EnqueueAsync_WithActiveActivity_SetsCorrelationIdToTraceIdAsync()
-    {
-        using var queue = GetQueue();
-        if (queue == null)
-            return;
-
-        try
-        {
-            await queue.DeleteQueueAsync();
-            using var collector = new ActivityCollector();
-            using var producer = collector.ProducerSource.StartActivity("Producer");
-            Assert.NotNull(producer);
-
-            await queue.EnqueueAsync(new SimpleWorkItem { Data = "Hello" });
-
-            var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
-            Assert.NotNull(entry);
-            Assert.Equal(producer.TraceId.ToHexString(), entry.CorrelationId);
-            await entry.CompleteAsync();
-        }
-        finally
-        {
-            await CleanupQueueAsync(queue);
-        }
-    }
-
-    public virtual async Task DequeueAsync_WithTraceContext_RoundTripsTraceKeysAsync()
-    {
-        using var queue = GetQueue();
-        if (queue == null)
-            return;
-
-        try
-        {
-            await queue.DeleteQueueAsync();
-            using var collector = new ActivityCollector();
-            using var producer = collector.ProducerSource.StartActivity("Producer");
-            Assert.NotNull(producer);
-            producer.TraceStateString = "vendor=value";
-            producer.AddBaggage("key1", "value1");
-
-            await queue.EnqueueAsync(new SimpleWorkItem { Data = "Hello" });
-
-            var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
-            Assert.NotNull(entry);
-            Assert.Equal(producer.Id, FindProperty(entry.Properties, "traceparent"));
-            Assert.Equal("vendor=value", FindProperty(entry.Properties, "tracestate"));
-            string? baggage = FindProperty(entry.Properties, "baggage");
-            Assert.NotNull(baggage);
-            Assert.Contains("key1", baggage);
-            Assert.Contains("value1", baggage);
-            await entry.CompleteAsync();
-        }
-        finally
-        {
-            await CleanupQueueAsync(queue);
-        }
-    }
-
     public virtual async Task AbandonAsync_WithTraceContext_RetryKeepsTraceContextAsync()
     {
+        // Arrange
         using var queue = GetQueue(retryDelay: TimeSpan.Zero);
         if (queue == null)
             return;
@@ -2858,12 +2757,119 @@ public abstract class QueueTestBase : TestWithLoggingBase
 
             var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
             Assert.NotNull(entry);
+
+            // Act
             await entry.AbandonAsync();
 
+            // Assert
             entry = await queue.DequeueAsync(TimeSpan.FromSeconds(10));
             Assert.NotNull(entry);
             Assert.Equal(2, entry.Attempts);
-            Assert.Equal(producer.TraceId.ToHexString(), entry.CorrelationId);
+            Assert.Equal(producer.Id, FindProperty(entry.Properties, "traceparent"));
+            Assert.Equal(FindProperty(entry.Properties, "traceparent"), entry.CorrelationId);
+            await entry.CompleteAsync();
+        }
+        finally
+        {
+            await CleanupQueueAsync(queue);
+        }
+    }
+
+    public virtual async Task DequeueAsync_WithTraceContext_RoundTripsTraceKeysAsync()
+    {
+        // Arrange
+        using var queue = GetQueue();
+        if (queue == null)
+            return;
+
+        try
+        {
+            await queue.DeleteQueueAsync();
+            using var collector = new ActivityCollector();
+            using var producer = collector.ProducerSource.StartActivity("Producer");
+            Assert.NotNull(producer);
+            producer.TraceStateString = "vendor=value";
+            producer.AddBaggage("key1", "value1");
+
+            await queue.EnqueueAsync(new SimpleWorkItem { Data = "Hello" });
+
+            // Act
+            var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
+
+            // Assert
+            Assert.NotNull(entry);
+            Assert.Equal(producer.Id, FindProperty(entry.Properties, "traceparent"));
+            Assert.Equal("vendor=value", FindProperty(entry.Properties, "tracestate"));
+            string? baggage = FindProperty(entry.Properties, "baggage");
+            Assert.NotNull(baggage);
+            Assert.Contains("key1", baggage);
+            Assert.Contains("value1", baggage);
+            await entry.CompleteAsync();
+        }
+        finally
+        {
+            await CleanupQueueAsync(queue);
+        }
+    }
+
+    public virtual async Task EnqueueAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync()
+    {
+        // Arrange
+        using var queue = GetQueue();
+        if (queue == null)
+            return;
+
+        try
+        {
+            await queue.DeleteQueueAsync();
+            using var collector = new ActivityCollector();
+            using var producer = collector.ProducerSource.StartActivity("Producer");
+            Assert.NotNull(producer);
+
+            // Act
+            await queue.EnqueueAsync(new SimpleWorkItem { Data = "Hello" });
+
+            // Assert
+            var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(entry);
+            string? traceParent = FindProperty(entry.Properties, "traceparent");
+            Assert.NotNull(traceParent);
+            Assert.Equal(traceParent, entry.CorrelationId);
+            Assert.True(ActivityContext.TryParse(traceParent, null, out var parent));
+
+            // A 13.0.x consumer does not read traceparent, it passes the correlation id as the parent id.
+            using var consumer = collector.ProducerSource.StartActivity("ProcessQueueEntry", ActivityKind.Internal, parentId: entry.CorrelationId);
+            Assert.NotNull(consumer);
+            Assert.Equal(producer.TraceId, consumer.TraceId);
+            Assert.Equal(parent.SpanId, consumer.ParentSpanId);
+            await entry.CompleteAsync();
+        }
+        finally
+        {
+            await CleanupQueueAsync(queue);
+        }
+    }
+
+    public virtual async Task EnqueueAsync_WithActiveActivity_WritesTraceParentPropertyAsync()
+    {
+        // Arrange
+        using var queue = GetQueue();
+        if (queue == null)
+            return;
+
+        try
+        {
+            await queue.DeleteQueueAsync();
+            using var collector = new ActivityCollector();
+            using var producer = collector.ProducerSource.StartActivity("Producer");
+            Assert.NotNull(producer);
+
+            // Act
+            await queue.EnqueueAsync(new SimpleWorkItem { Data = "Hello" });
+
+            // Assert
+            var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(entry);
             Assert.Equal(producer.Id, FindProperty(entry.Properties, "traceparent"));
             await entry.CompleteAsync();
         }
@@ -2871,6 +2877,23 @@ public abstract class QueueTestBase : TestWithLoggingBase
         {
             await CleanupQueueAsync(queue);
         }
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        await base.DisposeAsync();
+
+        using var queue = GetQueue();
+        if (queue is null)
+            return;
+
+        await queue.DeleteQueueAsync();
+        GC.SuppressFinalize(this);
+    }
+
+    protected static string? FindProperty(IDictionary<string, string> properties, string key)
+    {
+        return properties.FirstOrDefault(p => String.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
     }
 }
 

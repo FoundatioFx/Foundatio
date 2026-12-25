@@ -31,6 +31,8 @@ public sealed class ActivityCollector : IDisposable
                 _sampled.Enqueue(new SampledActivity(options.Name, options.Kind, options.Parent));
                 return samplingResult;
             },
+            // Needed for hierarchical parent ids, a string parent is only sampled through this callback.
+            SampleUsingParentId = (ref ActivityCreationOptions<string> _) => samplingResult,
             ActivityStopped = activity => _stopped.Enqueue(activity)
         };
 

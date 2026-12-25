@@ -90,6 +90,102 @@ public class InMemoryMessageBusTests : MessageBusTestBase, IDisposable
     }
 
     [Fact]
+    public override Task PublishAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync()
+    {
+        return base.PublishAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync();
+    }
+
+    [Fact]
+    public override Task PublishAsync_WithActiveActivity_WritesTraceParentPropertyAsync()
+    {
+        return base.PublishAsync_WithActiveActivity_WritesTraceParentPropertyAsync();
+    }
+
+    [Fact]
+    public override Task PublishAsync_WithCallerCorrelationId_PreservesCorrelationIdAndWritesTraceParentAsync()
+    {
+        return base.PublishAsync_WithCallerCorrelationId_PreservesCorrelationIdAndWritesTraceParentAsync();
+    }
+
+    [Fact]
+    public override Task PublishAsync_WithCallerTraceParent_DoesNotOverwriteAsync()
+    {
+        return base.PublishAsync_WithCallerTraceParent_DoesNotOverwriteAsync();
+    }
+
+    [Fact]
+    public override Task PublishAsync_WithoutActivity_WritesNoTraceContextAsync()
+    {
+        return base.PublishAsync_WithoutActivity_WritesNoTraceContextAsync();
+    }
+
+    [Fact]
+    public override Task PublishAsync_WithReusedOptions_DoesNotChangeCallerOptionsAsync()
+    {
+        return base.PublishAsync_WithReusedOptions_DoesNotChangeCallerOptionsAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithHierarchicalCorrelationId_ContinuesTraceAsync()
+    {
+        return base.SubscribeAsync_WithHierarchicalCorrelationId_ContinuesTraceAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithInvalidTraceParent_StartsNewRootAsync()
+    {
+        return base.SubscribeAsync_WithInvalidTraceParent_StartsNewRootAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithLegacyCorrelationIdOnly_ContinuesTraceAsync()
+    {
+        return base.SubscribeAsync_WithLegacyCorrelationIdOnly_ContinuesTraceAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithLegacyTraceStateKey_RestoresTraceStateAsync()
+    {
+        return base.SubscribeAsync_WithLegacyTraceStateKey_RestoresTraceStateAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithMixedCaseTraceParentKey_ContinuesTraceAsync()
+    {
+        return base.SubscribeAsync_WithMixedCaseTraceParentKey_ContinuesTraceAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithSampledOutFlag_StillContinuesTraceAsync()
+    {
+        return base.SubscribeAsync_WithSampledOutFlag_StillContinuesTraceAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithTraceContext_DoesNotTagTraceKeysAsync()
+    {
+        return base.SubscribeAsync_WithTraceContext_DoesNotTagTraceKeysAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithTraceParent_ContinuesProducerTraceAsync()
+    {
+        return base.SubscribeAsync_WithTraceParent_ContinuesProducerTraceAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithTraceParent_PassesRemoteParentToSamplerAsync()
+    {
+        return base.SubscribeAsync_WithTraceParent_PassesRemoteParentToSamplerAsync();
+    }
+
+    [Fact]
+    public override Task SubscribeAsync_WithTraceStateAndBaggage_RoundTripsBothAsync()
+    {
+        return base.SubscribeAsync_WithTraceStateAndBaggage_RoundTripsBothAsync();
+    }
+
+    [Fact]
     public override Task WillOnlyReceiveSubscribedMessageTypeAsync()
     {
         return base.WillOnlyReceiveSubscribedMessageTypeAsync();
@@ -297,89 +393,6 @@ public class InMemoryMessageBusTests : MessageBusTestBase, IDisposable
         _messageBus = null;
     }
 
-    [Fact]
-    public override Task PublishAsync_WithActiveActivity_WritesTraceParentPropertyAsync()
-    {
-        return base.PublishAsync_WithActiveActivity_WritesTraceParentPropertyAsync();
-    }
-
-    [Fact]
-    public override Task PublishAsync_WithActiveActivity_SetsCorrelationIdToTraceIdAsync()
-    {
-        return base.PublishAsync_WithActiveActivity_SetsCorrelationIdToTraceIdAsync();
-    }
-
-    [Fact]
-    public override Task PublishAsync_WithCallerCorrelationId_PreservesCorrelationIdAndWritesTraceParentAsync()
-    {
-        return base.PublishAsync_WithCallerCorrelationId_PreservesCorrelationIdAndWritesTraceParentAsync();
-    }
-
-    [Fact]
-    public override Task PublishAsync_WithCallerTraceParent_DoesNotOverwriteAsync()
-    {
-        return base.PublishAsync_WithCallerTraceParent_DoesNotOverwriteAsync();
-    }
-
-    [Fact]
-    public override Task PublishAsync_WithoutActivity_WritesNoTraceContextAsync()
-    {
-        return base.PublishAsync_WithoutActivity_WritesNoTraceContextAsync();
-    }
-
-    [Fact]
-    public override Task SubscribeAsync_WithTraceParent_ContinuesProducerTraceAsync()
-    {
-        return base.SubscribeAsync_WithTraceParent_ContinuesProducerTraceAsync();
-    }
-
-    [Fact]
-    public override Task SubscribeAsync_WithTraceParent_PassesRemoteParentToSamplerAsync()
-    {
-        return base.SubscribeAsync_WithTraceParent_PassesRemoteParentToSamplerAsync();
-    }
-
-    [Fact]
-    public override Task SubscribeAsync_WithSampledOutFlag_StillContinuesTraceAsync()
-    {
-        return base.SubscribeAsync_WithSampledOutFlag_StillContinuesTraceAsync();
-    }
-
-    [Fact]
-    public override Task SubscribeAsync_WithTraceStateAndBaggage_RoundTripsBothAsync()
-    {
-        return base.SubscribeAsync_WithTraceStateAndBaggage_RoundTripsBothAsync();
-    }
-
-    [Fact]
-    public override Task SubscribeAsync_WithLegacyCorrelationIdOnly_ContinuesTraceAsync()
-    {
-        return base.SubscribeAsync_WithLegacyCorrelationIdOnly_ContinuesTraceAsync();
-    }
-
-    [Fact]
-    public override Task SubscribeAsync_WithLegacyTraceStateKey_RestoresTraceStateAsync()
-    {
-        return base.SubscribeAsync_WithLegacyTraceStateKey_RestoresTraceStateAsync();
-    }
-
-    [Fact]
-    public override Task SubscribeAsync_WithMixedCaseTraceParentKey_ContinuesTraceAsync()
-    {
-        return base.SubscribeAsync_WithMixedCaseTraceParentKey_ContinuesTraceAsync();
-    }
-
-    [Fact]
-    public override Task SubscribeAsync_WithInvalidTraceParent_StartsNewRootAsync()
-    {
-        return base.SubscribeAsync_WithInvalidTraceParent_StartsNewRootAsync();
-    }
-
-    [Fact]
-    public override Task SubscribeAsync_WithTraceContext_DoesNotTagTraceKeysAsync()
-    {
-        return base.SubscribeAsync_WithTraceContext_DoesNotTagTraceKeysAsync();
-    }
 }
 
 internal class TestableInMemoryMessageBus : InMemoryMessageBus

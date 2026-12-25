@@ -164,7 +164,7 @@ public abstract class QueueBase<T, TOptions> : MaintenanceBase, IQueue<T>, IHave
         options.GroupId ??= _options.GroupIdResolver?.Invoke(data);
 
         if (String.IsNullOrEmpty(options.CorrelationId))
-            options.CorrelationId = TraceContext.GetCorrelationId(Activity.Current);
+            options.CorrelationId = Activity.Current?.Id;
 
         TraceContext.Inject(Activity.Current, options.Properties);
 

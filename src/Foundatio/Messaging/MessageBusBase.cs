@@ -102,7 +102,7 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
             : options with { Properties = PropertyDictionary.Copy(options.Properties) };
 
         if (String.IsNullOrEmpty(options.CorrelationId))
-            options.CorrelationId = TraceContext.GetCorrelationId(Activity.Current);
+            options.CorrelationId = Activity.Current?.Id;
 
         TraceContext.Inject(Activity.Current, options.Properties);
 
