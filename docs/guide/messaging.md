@@ -90,11 +90,10 @@ Messaging using RabbitMQ (separate package):
 ```csharp
 // dotnet add package Foundatio.RabbitMQ
 
-using Foundatio.RabbitMQ.Messaging;
+using Foundatio.Messaging;
 
-var messageBus = new RabbitMQMessageBus(o => {
-    o.ConnectionString = "amqp://guest:guest@localhost:5672";
-});
+var messageBus = new RabbitMQMessageBus(o => o
+    .ConnectionString("amqp://guest:guest@localhost:5672"));
 ```
 
 ### RedisMessageBus
@@ -724,7 +723,7 @@ await messageBus.SubscribeAsync<OrderCreated>(async order =>
 | **InMemoryMessageBus** | Throws `MessageBusException` | Logged, swallowed | No |
 | **AzureServiceBusMessageBus** | Throws `MessageBusException` | Logged, SDK handles | Yes (`MaxDeliveryCount`) |
 | **KafkaMessageBus** | Fire-and-forget with callback | Logged, offset not committed | Yes (redelivered) |
-| **RabbitMQMessageBus** | Throws `MessageBusException` | Logged, nack/requeue | Yes (`DeliveryLimit`) |
+| **RabbitMQMessageBus** | Throws `MessageBusException` | Logged, nack/requeue | Yes (`DeliveryLimit`, with `AcknowledgementStrategy.Automatic`) |
 | **RedisMessageBus** | Throws `MessageBusException` | Logged, swallowed | No (pub/sub has no ack) |
 | **SQSMessageBus** | Throws `MessageBusException` | Logged, message not deleted | Yes (redelivered) |
 
@@ -887,7 +886,7 @@ Different message bus implementations have different size limits. Understanding 
 | InMemoryMessageBus | Limited by available memory | No practical limit |
 | AzureServiceBusMessageBus | 256 KB (Standard) / 100 MB (Premium) | Use claim check for large payloads |
 | KafkaMessageBus | 1 MB (default) | Configurable via `message.max.bytes` |
-| RabbitMQMessageBus | 128 MB (default) | Configurable, but keep small |
+| RabbitMQMessageBus | 16 MiB (default since RabbitMQ 4.0) | Configurable via `max_message_size`, but keep small |
 | RedisMessageBus | 512 MB (Redis limit) | Recommended: < 1 MB for performance |
 | SQSMessageBus | 256 KB | Use claim check for large payloads |
 
@@ -1021,7 +1020,7 @@ What happens to messages that arrive while the bus is disposing depends on the p
 | **InMemoryMessageBus** | Completed normally | Dropped (no persistence) | Lost |
 | **AzureServiceBusMessageBus** | Completed; abandoned if bus disposes mid-handler (PeekLock) | Remain in topic for other subscribers | Persisted in Azure |
 | **KafkaMessageBus** | Completed; offset not committed if bus disposes mid-handler | Remain in partition (uncommitted offset) | Persisted in Kafka |
-| **RabbitMQMessageBus** | Completed; requeued if bus disposes mid-handler | Remain in queue | Persisted in RabbitMQ |
+| **RabbitMQMessageBus** | Completed; requeued if bus disposes mid-handler (with `AcknowledgementStrategy.Automatic`) | Remain in queue (named, non-auto-delete subscription queue) | Persisted in RabbitMQ (durable named queue) |
 | **RedisMessageBus** | Completed normally | Dropped (pub/sub has no persistence) | Lost |
 | **SQSMessageBus** | Completed; message not deleted if bus disposes mid-handler | Remain in SQS queue | Persisted in SQS |
 

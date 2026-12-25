@@ -19,31 +19,50 @@ dotnet add package Foundatio.RabbitMQ
 ```csharp
 using Foundatio.Messaging;
 
-var messageBus = new RabbitMQMessageBus(o =>
-{
-    o.ConnectionString = "amqp://guest:guest@localhost:5672";
-    o.Topic = "events";
-});
+await using var messageBus = new RabbitMQMessageBus(o => o
+    .ConnectionString("amqp://guest:guest@localhost:5672")
+    .Topic("events"));
 
-await messageBus.SubscribeAsync<OrderCreated>(async order =>
-{
-    Console.WriteLine($"Order created: {order.OrderId}");
-});
+var received = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+await messageBus.SubscribeAsync<OrderCreated>(order => received.TrySetResult(order.OrderId));
 
-await messageBus.PublishAsync(new OrderCreated { OrderId = 123 });
+await messageBus.PublishAsync(new OrderCreated(123));
+var orderId = await received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+Console.WriteLine($"Order created: {orderId}");
+
+public sealed record OrderCreated(int OrderId);
 ```
+
+The callback receives an options builder. This console example waits for the message before it exits; in a service, keep the bus alive for as long as the subscription is needed.
 
 ## Configuration
 
 | Option | Type | Required | Default | Description |
 |--------|------|----------|---------|-------------|
 | `ConnectionString` | `string` | ✅ | | RabbitMQ connection string |
+| `Hosts` | `IList<string>` | | | Replaces the host in `ConnectionString` (see below) |
 | `IsDurable` | `bool` | | `true` | Durable messages |
-| `DeliveryLimit` | `long` | | `2` | Max delivery attempts |
-| `AcknowledgementStrategy` | `AcknowledgementStrategy` | | `FireAndForget` | Ack strategy |
+| `SubscriptionQueueName` | `string` | | | Queue name; empty uses a server-named queue |
+| `IsSubscriptionQueueExclusive` | `bool` | | `true` | Queue is exclusive to this connection |
+| `SubscriptionQueueAutoDelete` | `bool` | | `true` | Queue is deleted when its consumer disconnects |
+| `AcknowledgementStrategy` | `AcknowledgementStrategy` | | `FireAndForget` | `FireAndForget` acknowledges on delivery; `Automatic` acknowledges after the handler succeeds |
+| `DeliveryLimit` | `long` | | `2` | Redeliveries after the first attempt (`2` = up to 3 attempts); requires `AcknowledgementStrategy.Automatic` |
 | `PrefetchCount` | `ushort` | | `0` | Consumer prefetch count |
 
 For additional options, see [RabbitMQMessageBusOptions source](https://github.com/FoundatioFx/Foundatio.RabbitMQ/blob/main/src/Foundatio.RabbitMQ/Messaging/RabbitMQMessageBusOptions.cs).
+
+## Multiple hosts and TLS
+
+```csharp
+var messageBus = new RabbitMQMessageBus(o => o
+    .ConnectionString("amqps://user:password@broker-a.example")
+    .Hosts("broker-a.example", "broker-b.example:5671")
+    .Topic("events"));
+```
+
+- `Hosts` replaces the host in the connection string; credentials and virtual host still come from the connection string.
+- An entry without a port uses 5671 for `amqps` and 5672 for `amqp`.
+- With `amqps`, each host name must match that server's certificate.
 
 ## Delayed message delivery
 
