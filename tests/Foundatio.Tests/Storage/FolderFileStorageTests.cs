@@ -141,6 +141,29 @@ public class FolderFileStorageTests : FileStorageTestsBase
     }
 
     [Fact]
+    public async Task RenameFileAsync_WhenSourceIsMissing_PreservesExistingDestination()
+    {
+        // Arrange
+        var storage = GetStorage();
+        if (storage is null)
+            return;
+
+        await ResetAsync(storage);
+
+        using (storage)
+        {
+            Assert.True(await storage.SaveFileAsync("destination.json", "known-good"));
+
+            // Act
+            bool renamed = await storage.RenameFileAsync("missing.json", "destination.json", TestCancellationToken);
+
+            // Assert
+            Assert.False(renamed);
+            Assert.Equal("known-good", await storage.GetFileContentsAsync("destination.json"));
+        }
+    }
+
+    [Fact]
     public async Task WillNotReturnDirectoryInGetPagedFileListAsync()
     {
         var storage = GetStorage();
