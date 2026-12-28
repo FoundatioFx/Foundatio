@@ -144,6 +144,7 @@ public sealed class AsyncSemaphore
                 _queue.Dequeue();
                 --releaseCount;
             }
+
             _count += releaseCount;
         }
     }

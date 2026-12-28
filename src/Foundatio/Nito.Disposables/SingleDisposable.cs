@@ -66,6 +66,7 @@ public abstract class SingleDisposable<T> : IDisposable
             _tcs.Task.GetAwaiter().GetResult();
             return;
         }
+
         try
         {
             context.Invoke();

@@ -162,6 +162,7 @@ public class CachingBenchmarks
         {
             items[_bulkKeys[i]] = _bulkValues[i];
         }
+
         await _defaultCache.SetAllAsync(items);
     }
 
@@ -174,6 +175,7 @@ public class CachingBenchmarks
         {
             items[_bulkKeys[i]] = _bulkValues[i];
         }
+
         await _fixedSizingCache.SetAllAsync(items);
     }
 
@@ -186,6 +188,7 @@ public class CachingBenchmarks
         {
             items[_bulkKeys[i]] = _bulkValues[i];
         }
+
         await _dynamicSizingCache.SetAllAsync(items);
     }
 
@@ -201,6 +204,7 @@ public class CachingBenchmarks
             fixedItems[_bulkKeys[i]] = _bulkValues[i];
             dynamicItems[_bulkKeys[i]] = _bulkValues[i];
         }
+
         _defaultCache.SetAllAsync(defaultItems).GetAwaiter().GetResult();
         _fixedSizingCache.SetAllAsync(fixedItems).GetAwaiter().GetResult();
         _dynamicSizingCache.SetAllAsync(dynamicItems).GetAwaiter().GetResult();

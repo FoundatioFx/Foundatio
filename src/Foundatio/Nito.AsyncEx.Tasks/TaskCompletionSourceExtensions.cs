@@ -40,6 +40,7 @@ public static class TaskCompletionSourceExtensions
                 return token.IsCancellationRequested ? @this.TrySetCanceled(token) : @this.TrySetCanceled();
             }
         }
+
         return @this.TrySetResult(task.Result);
     }
 
@@ -74,6 +75,7 @@ public static class TaskCompletionSourceExtensions
                 return token.IsCancellationRequested ? @this.TrySetCanceled(token) : @this.TrySetCanceled();
             }
         }
+
         return @this.TrySetResult(resultFunc());
     }
 

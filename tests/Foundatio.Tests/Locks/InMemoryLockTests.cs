@@ -412,6 +412,7 @@ public class InMemoryLockTests : LockTestBase, IDisposable
             await using var hit = await locker.TryAcquireAsync("resource", cancellationToken: TestCancellationToken);
             Assert.NotNull(hit);
         }
+
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestCancellationToken);
 
         // Act

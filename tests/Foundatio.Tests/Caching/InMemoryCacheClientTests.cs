@@ -169,6 +169,7 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
             Assert.NotSame(source[1], returned[1]);
             Assert.IsType<List<int>>(returned[1]).Add(2);
         }
+
         returned.Clear();
         source.Clear();
         var current = (await cache.GetAsync<IDictionary<int, object>>("dictionary")).Value;
@@ -409,6 +410,7 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
             await cache.SetAsync("list", values, state == "ExpiredKey" ? TimeSpan.FromMinutes(1) : null);
             entry = GetEntry(cache, "list");
         }
+
         long previousAccess = entry?.LastAccessTicks ?? 0;
         clock.Advance(TimeSpan.FromMinutes(2));
         cache.ResetStats();
@@ -503,6 +505,7 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
             Assert.False(result.HasValue);
             Assert.Empty(result.Value);
         }
+
         Assert.Equal(1, cache.Hits);
         Assert.Equal(0, cache.Misses);
 
@@ -530,6 +533,7 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
             await cache.ListAddAsync("list", [-1]);
             await cache.ListRemoveAsync("list", [-1]);
         }
+
         await cache.SetExpirationAsync("list", TimeSpan.FromMinutes(1));
 
         for (int second = 1; second <= 3; second++)
@@ -602,6 +606,7 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
                     if (competingWrite)
                         StoreEntry(client, "key", CreateEntry(1000L, clock));
                 }
+
                 return 8;
             }));
         var expired = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -836,6 +841,7 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
                     advance = false;
                     timeProvider.Advance(TimeSpan.FromMinutes(2));
                 }
+
                 return value is ICollection collection ? collection.Count : 1;
             }));
         if (existingList)
@@ -2845,6 +2851,7 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
                 }
             }, TestCancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap());
         }
+
         await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(30), TestCancellationToken);
 
         // Assert
@@ -4074,6 +4081,7 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
                 Assert.Equal("current-owner", (await cache.GetAsync<string>("key")).Value);
                 break;
         }
+
         Assert.Equal(TimeSpan.FromSeconds(59), await cache.GetExpirationAsync("key"));
         Assert.Equal(50, cache.CurrentMemorySize);
     }

@@ -693,6 +693,7 @@ public abstract class CacheClientTestsBase : TestWithLoggingBase
                 Assert.Equal(5, pagedResult.Value.Count);
                 allItems.AddRange(pagedResult.Value);
             }
+
             Assert.Equal(values.Length, allItems.Count);
 
             // Verify page beyond end returns empty collection

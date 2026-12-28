@@ -108,6 +108,7 @@ public sealed class AsyncCountdownEvent
                 else
                     _count -= difference;
             }
+
             if (oldCount == 0)
             {
                 _mre.Reset();

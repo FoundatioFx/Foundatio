@@ -358,6 +358,7 @@ public class InMemoryMetrics : IDisposable
                 await _measurementEvent.WaitAsync(cancellationToken);
             }
             catch (OperationCanceledException) { }
+
             currentCount = (int)Sum<T>(name);
             _logger.LogTrace("Got new measurement: count={CurrentCount} expected={Count}", currentCount, targetCount);
         }

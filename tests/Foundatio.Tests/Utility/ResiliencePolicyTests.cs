@@ -456,6 +456,7 @@ public class ResiliencePolicyTests : TestWithLoggingBase
                     hitCount++;
                     throw new ApplicationException("Simulated failure");
                 }
+
                 return Task.FromResult(true);
             });
 

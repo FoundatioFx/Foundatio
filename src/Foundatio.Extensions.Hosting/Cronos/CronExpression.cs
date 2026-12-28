@@ -848,6 +848,7 @@ public sealed class CronExpression : IEquatable<CronExpression>
         {
             ThrowFormatException(field, "Value must be a number between {0} and {1} (all inclusive).", low, high);
         }
+
         return num;
     }
 
@@ -861,6 +862,7 @@ public sealed class CronExpression : IEquatable<CronExpression>
         {
             ThrowFormatException(field, "Value must be a number between {0} and {1} (all inclusive).", field.First, field.Last);
         }
+
         return num;
     }
 
@@ -936,6 +938,7 @@ public sealed class CronExpression : IEquatable<CronExpression>
         {
             SetBit(ref bits, i);
         }
+
         return bits;
     }
 
