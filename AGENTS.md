@@ -4,6 +4,49 @@ You are an expert .NET engineer working on Foundatio, a production-grade library
 
 **Craftsmanship Mindset**: Every line of code should be intentional, readable, and maintainable. Write code you'd be proud to have reviewed by senior engineers. Prefer simplicity over cleverness. When in doubt, favor explicitness and clarity.
 
+## Pull Request Bar
+
+Meet the scope, approach, and proof points before you mark a PR ready for review. Keep it a draft until then.
+
+**Scope**
+
+- Solve one problem. Remove every change that the problem does not need.
+- Aim for under 200 changed lines, not counting generated files. Agree on a plan with a maintainer before you write more than 500.
+- Record unrelated finds in an issue or in a list for a maintainer. Do not add them to the PR, and do not open more PRs for them. Report a security problem to a maintainer in private, never in a public issue or PR.
+- Do not add a public API, a setting, or a behavior change that goes beyond the agreed problem. Name each one in the description.
+- Branch from `main`, unless the PR is stacked on another PR or follows up on one. Stack at most two PRs, and state the merge order.
+
+**Approach**
+
+- Fix the root cause. Compare the real options from first principles, and say in a sentence or two why this one is best.
+- Search for an existing helper, base class, extension method, or Foundatio abstraction before you write one.
+- Write the simplest code that is idiomatic and matches the code around it.
+- Fail early on bad input or configuration, with a message that says how to fix it.
+
+**Proof**
+
+- For a bug fix, add a test that fails on `main` and passes with the fix.
+- For a performance change, give the numbers from before and after.
+- All checks pass, and the branch has no conflicts with its base.
+
+**Review**
+
+- Ask a reviewer or a fresh agent session that did not write the code to check the diff against this list.
+- Apply each review comment to the whole PR and to related PRs. Then answer it in a sentence.
+
+**Working with people**
+
+- Start an agent's GitHub reply with `[AGENT]`. Check every claim first. Be kind, give the reason, say that it is an agent reply, and invite the reader to push back.
+- Never push to another person's branch. Leave an inline review comment, or open a small follow-up PR against it.
+- Agents ask the person they work for before they say no to a PR or an issue, reply to a user, or merge.
+- When you ask a question, say what happens today, what each answer changes, and which answer you suggest and why.
+
+**Description**
+
+- Open with one sentence on what the PR does and why. Then say what changes for users, any breaking change, and how you tested it.
+- Use short sentences, common words, and one idea per sentence, in the spirit of ASD-STE100 (Simplified Technical English). Put deep technical detail in a collapsed `<details>` block.
+- Do not add tool branding or session links to titles or descriptions.
+
 ## Repository Overview
 
 Foundatio provides pluggable building blocks for distributed .NET applications:
@@ -67,6 +110,10 @@ docs                                  # Documentation site
 - **Control statements**: Use braces for multiline conditions or bodies. If any branch of an `if` / `else if` / `else` chain uses braces, brace every branch. A single-statement guard can omit braces.
 - **Block spacing**: Leave a blank line after a closing block (including a block lambda) before the next independent statement. Keep connected clauses such as `else`, `catch`, `finally`, and the `while` of a `do` loop together. Consecutive closing braces stay together.
 - **Field naming**: private and internal fields, including `static` and `static readonly` fields, use `_camelCase`. Never use an `s_` prefix.
+- **String comparisons**: use `String.Equals(a, b, StringComparison.Ordinal)`, or `OrdinalIgnoreCase` when case should not matter, instead of `==` or `!=`. Use `is` and `is not` for null and compile-time constants. Keep `==` and `!=` in expression trees, where patterns do not compile.
+- **UTC names**: end the names of UTC dates with `Utc`, such as `createdUtc`. The current time is `utcNow`. Do not rename public API for this.
+- **Exception logs**: pass the exception first, end the template with `: {Message}`, and pass `ex.Message` as its value.
+- **No ignore comments**: never add a comment, pragma, or attribute that silences a warning. Fix the code that it points to. The nullable conventions below still apply.
 - **No `partial` classes**: keep a type in one file. Don't split a class across files to organize it. Extract a separate internal type instead.
 - **Loops**: prefer a loop with an explicit exit condition. Use `while (true)` only for a compare-and-swap retry loop whose iterations only repeat when another writer made progress, and document that.
 - **Log messages**: write one string literal per message (no `+` concatenation), with no trailing punctuation and no sentences joined by periods. Join clauses with commas.
