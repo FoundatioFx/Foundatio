@@ -8,6 +8,9 @@ updates:
   cooldown:
     default-days: 7
   groups:
+    benchmarkdotnet:
+      patterns:
+        - "BenchmarkDotNet*"
     microsoft:
       patterns:
         - "Microsoft.AspNetCore.*"
@@ -15,23 +18,9 @@ updates:
     opentelemetry:
       patterns:
         - "OpenTelemetry.*"
-    testing:
+    xunit:
       patterns:
         - "xunit*"
-        - "Microsoft.NET.Test.Sdk"
-        - "GitHubActionsTestLogger"
-        - "Moq"
-    build-tools:
-      patterns:
-        - "AsyncFixer"
-        - "MinVer"
-        - "BenchmarkDotNet*"
-    minor-and-patch:
-      patterns:
-        - "*"
-      update-types:
-        - "minor"
-        - "patch"
 
 - package-ecosystem: npm
   directory: "/docs"
