@@ -1,5 +1,4 @@
 using Foundatio.AppHost.Extensions;
-using Projects;
 
 var builder = DistributedApplication.CreateBuilder(args);
 
@@ -11,7 +10,7 @@ var cache = builder.AddRedis("Redis", port: 6379)
     .WithRedisInsight(b => b.WithEndpointProxySupport(false).WithContainerName("Foundatio-RedisInsight")
         .WithUrlForEndpoint("http", u => u.DisplayText = "Cache"));
 
-builder.AddProject<Foundatio_HostingSample>("Foundatio-HostingSample")
+builder.AddDotnetProject("Foundatio-HostingSample", "../Foundatio.HostingSample/Foundatio.HostingSample.csproj")
     .WithExternalHttpEndpoints()
     .WithReplicas(3)
     .WithReference(cache)
