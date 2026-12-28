@@ -182,12 +182,34 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
             if (!OperatingSystem.IsWindows())
                 existingMode = File.GetUnixFileMode(handle);
 
-            return File.ResolveLinkTarget(fullPath, returnFinalTarget: true)?.FullName ?? fullPath;
+            if (new FileInfo(fullPath).LinkTarget is null)
+                return fullPath;
+
+            return OperatingSystem.IsWindows()
+                ? File.ResolveLinkTarget(fullPath, returnFinalTarget: true)!.FullName
+                : ResolveUnixLinks(Path.GetFullPath(fullPath));
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             return fullPath;
         }
+    }
+
+    /// <summary>
+    /// Resolves every link in an existing path the way the operating system does. On Unix,
+    /// <see cref="File.ResolveLinkTarget"/> removes ".." segments from the path text, which names a different file
+    /// when a relative link is reached through a linked directory.
+    /// </summary>
+    private static string ResolveUnixLinks(string path)
+    {
+        string? directory = Path.GetDirectoryName(path);
+        if (directory is null)
+            return path;
+
+        directory = ResolveUnixLinks(directory);
+        path = Path.Combine(directory, Path.GetFileName(path));
+        string? target = new FileInfo(path).LinkTarget;
+        return target is null ? path : ResolveUnixLinks(Path.Combine(directory, target));
     }
 
     private void EnsureDirectory(string normalizedPath)

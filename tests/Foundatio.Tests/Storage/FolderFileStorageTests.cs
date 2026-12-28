@@ -426,6 +426,42 @@ public class FolderFileStorageTests : FileStorageTestsBase
     }
 
     [Fact]
+    public async Task SaveFileAsync_WithSymbolicLinkInsideLinkedFolder_WritesToLinkTarget()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Creating symbolic links on Windows requires elevation or developer mode");
+
+        // Arrange
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string target = Path.Combine(directory.FullName, "volume", "shared", "record.json");
+            string unrelated = Path.Combine(directory.FullName, "app", "shared", "record.json");
+            string volumeFolder = Path.Combine(directory.FullName, "volume", "storage");
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(unrelated)!);
+            Directory.CreateDirectory(volumeFolder);
+            await File.WriteAllTextAsync(target, "old", TestCancellationToken);
+            await File.WriteAllTextAsync(unrelated, "unrelated", TestCancellationToken);
+            File.CreateSymbolicLink(Path.Combine(volumeFolder, "link.json"), Path.Combine("..", "shared", "record.json"));
+            var linkedFolder = Directory.CreateSymbolicLink(Path.Combine(directory.FullName, "app", "storage"), volumeFolder);
+            using var storage = CreateStorage((DirectoryInfo)linkedFolder);
+            using var source = new MemoryStream("new"u8.ToArray());
+
+            // Act
+            bool saved = await storage.SaveFileAsync("link.json", source, TestCancellationToken);
+
+            // Assert
+            Assert.True(saved);
+            Assert.Equal("new", await File.ReadAllTextAsync(target, TestCancellationToken));
+            Assert.Equal("unrelated", await File.ReadAllTextAsync(unrelated, TestCancellationToken));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task WillNotReturnDirectoryInGetPagedFileListAsync()
     {
         var storage = GetStorage();
