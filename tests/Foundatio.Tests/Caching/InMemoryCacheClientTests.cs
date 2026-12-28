@@ -214,37 +214,6 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
     }
 
     [Fact]
-    public async Task GetAsync_WithOrderedDictionaryIdentityKeys_PreservesLookupOnEachClone()
-    {
-        using var cache = CreateCacheClient(o => o.CloneValues(true));
-        var source = new OrderedDictionary<object, int>();
-        for (int i = 0; i < 64; i++)
-            source.Add(new object(), i);
-        _ = source.Keys;
-        _ = source.Values;
-
-        await cache.SetAsync("dictionary", source);
-        source.Clear();
-
-        for (int read = 0; read < 2; read++)
-        {
-            var returned = (await cache.GetAsync<OrderedDictionary<object, int>>("dictionary")).Value;
-            Assert.Equal(64, returned.Keys.Count);
-            Assert.Equal(Enumerable.Range(0, 64), returned.Values);
-            foreach (var (key, value) in returned)
-            {
-                Assert.True(returned.ContainsKey(key));
-                Assert.True(returned.TryGetValue(key, out int found));
-                Assert.Equal(value, found);
-                Assert.Equal(value, returned.IndexOf(key));
-                Assert.Equal(value, returned[key]);
-            }
-
-            returned.Clear();
-        }
-    }
-
-    [Fact]
     public override Task GetAsync_WithComplexObject_PreservesPropertiesAndReturnsNewInstance()
     {
         return base.GetAsync_WithComplexObject_PreservesPropertiesAndReturnsNewInstance();
@@ -285,6 +254,41 @@ public class InMemoryCacheClientTests : CacheClientTestsBase
     public override Task GetAsync_WithNumericTypeConversion_ConvertsBetweenTypes()
     {
         return base.GetAsync_WithNumericTypeConversion_ConvertsBetweenTypes();
+    }
+
+    [Fact]
+    public async Task GetAsync_WithOrderedDictionaryIdentityKeys_PreservesLookupOnEachClone()
+    {
+        // Arrange
+        using var cache = CreateCacheClient(o => o.CloneValues(true));
+        var source = new OrderedDictionary<object, int>();
+        for (int i = 0; i < 64; i++)
+            source.Add(new object(), i);
+        _ = source.Keys;
+        _ = source.Values;
+
+        // Act
+        await cache.SetAsync("dictionary", source);
+        source.Clear();
+
+        for (int read = 0; read < 2; read++)
+        {
+            var returned = (await cache.GetAsync<OrderedDictionary<object, int>>("dictionary")).Value;
+
+            // Assert
+            Assert.Equal(64, returned.Keys.Count);
+            Assert.Equal(Enumerable.Range(0, 64), returned.Values);
+            foreach (var (key, value) in returned)
+            {
+                Assert.True(returned.ContainsKey(key));
+                Assert.True(returned.TryGetValue(key, out int found));
+                Assert.Equal(value, found);
+                Assert.Equal(value, returned.IndexOf(key));
+                Assert.Equal(value, returned[key]);
+            }
+
+            returned.Clear();
+        }
     }
 
     [Theory]

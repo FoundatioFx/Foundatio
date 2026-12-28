@@ -1799,7 +1799,8 @@ public class InMemoryCacheClient : IMemoryCacheClient, IHaveTimeProvider, IHaveL
         /// dictionaries, and (3) clones <see cref="ConcurrentDictionary{TKey,TValue}"/> without overflowing. If it also
         /// shares <see cref="EqualityComparer{T}.Default"/> and <see cref="Comparer{T}.Default"/>, the speed-only parts
         /// can go at the cost noted above. The regression tests are <c>SetAsync_WithCachedDictionaryViews_*</c>,
-        /// <c>GetAsync_WithCachedDictionaryViews_*</c>, <c>GetAsync_WithInstanceHashComparer_*</c>,
+        /// <c>GetAsync_WithCachedDictionaryViews_*</c>, <c>GetAsync_WithCachedViewsAndDefaultComparer_*</c>,
+        /// <c>GetAsync_WithInstanceHashComparer_*</c>, <c>GetAsync_WithOrderedDictionaryIdentityKeys_*</c>,
         /// <c>GetAsync_WithReferenceHashedKeys_*</c>, <c>ListAddAsync_WithReferenceHoldingStructs_*</c> and
         /// <c>ListAddAsync_WithCustomComparer_*</c>.
         /// </para>
