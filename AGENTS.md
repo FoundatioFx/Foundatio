@@ -14,7 +14,7 @@ Meet the scope, approach, and proof points before you mark a PR ready for review
 - Aim for under 200 changed lines, not counting generated files. Agree on a plan with a maintainer before you write more than 500.
 - Record unrelated finds in an issue or in a list for a maintainer. Do not add them to the PR, and do not open more PRs for them. Report a security problem to a maintainer in private, never in a public issue or PR.
 - Do not add a public API, a setting, or a behavior change that goes beyond the agreed problem. Name each one in the description.
-- Branch from `main`, unless the PR is stacked on another PR or follows up on one. Stack at most two PRs, and state the merge order.
+- Fetch first, then start the branch from `origin/main`. A stacked or follow-up PR starts from its parent PR's branch instead. Stack at most two PRs, and state the merge order.
 
 **Approach**
 
@@ -25,7 +25,7 @@ Meet the scope, approach, and proof points before you mark a PR ready for review
 
 **Proof**
 
-- For a bug fix, add a test that fails on `main` and passes with the fix.
+- For a bug fix, add a test that fails on the PR's base branch and passes with the fix.
 - For a performance change, give the numbers from before and after.
 - All checks pass, and the branch has no conflicts with its base.
 
