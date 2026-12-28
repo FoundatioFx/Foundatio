@@ -1,4 +1,4 @@
-<Project Sdk="Aspire.AppHost.Sdk/13.6.5">
+<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <OutputType>Exe</OutputType>
@@ -10,11 +10,11 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Aspire.Hosting.Redis" Version="13.6.5" />
-    </ItemGroup>
-
-    <ItemGroup>
-        <ProjectReference Include="..\Foundatio.HostingSample\Foundatio.HostingSample.csproj" />
+        <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.2" />
+        <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.2" />
+        <PackageReference Include="Aspire.Hosting.Redis" Version="17.0.2" />
+        <!-- Aspire.Hosting pins a version with a known vulnerability (GHSA-r5w3-c3gf-w53h). Remove once Aspire updates it. -->
+        <PackageReference Include="YamlDotNet" Version="18.1.2" />
     </ItemGroup>
 
 </Project>
