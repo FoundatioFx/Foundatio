@@ -7,3 +7,40 @@ updates:
     interval: weekly
   cooldown:
     default-days: 7
+  groups:
+    microsoft:
+      patterns:
+        - "Microsoft.AspNetCore.*"
+        - "Microsoft.Extensions.*"
+    opentelemetry:
+      patterns:
+        - "OpenTelemetry.*"
+    testing:
+      patterns:
+        - "xunit*"
+        - "Microsoft.NET.Test.Sdk"
+        - "GitHubActionsTestLogger"
+        - "Moq"
+    build-tools:
+      patterns:
+        - "AsyncFixer"
+        - "MinVer"
+        - "BenchmarkDotNet*"
+    minor-and-patch:
+      patterns:
+        - "*"
+      update-types:
+        - "minor"
+        - "patch"
+
+- package-ecosystem: npm
+  directory: "/docs"
+  schedule:
+    interval: weekly
+  # Security updates only: 0 turns off version updates
+  open-pull-requests-limit: 0
+  groups:
+    docs-security:
+      applies-to: security-updates
+      patterns:
+        - "*"
