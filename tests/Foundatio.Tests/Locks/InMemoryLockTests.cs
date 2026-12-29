@@ -32,6 +32,39 @@ public class InMemoryLockTests : LockTestBase, IDisposable
         return new CacheLockProvider(_cache, _messageBus, null, null, Log);
     }
 
+    [Fact]
+    public async Task AcquireAsync_WhenAcquiredWithoutWaiting_PreservesOtherWaiter()
+    {
+        // Arrange
+        using var cache = new DelayedWriteCache(TimeProvider.System, Log);
+        var provider = new CacheLockProvider(cache, _messageBus, Log);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cache.AfterGetExpirationAsync = _ =>
+        {
+            waiting.TrySetResult();
+            return Task.CompletedTask;
+        };
+        // The owner has the lease in the cache, but its call returns only after another caller started to wait.
+        Task<ILock>? waiter = null;
+        cache.AfterWriteAsync = async _ =>
+        {
+            if (waiter is not null)
+                return;
+
+            waiter = provider.AcquireAsync("resource", TimeSpan.FromMinutes(1), cancellationToken: TestCancellationToken);
+            await waiting.Task.WaitAsync(TestCancellationToken);
+        };
+        await using var owner = await provider.AcquireAsync("resource", TimeSpan.FromMinutes(1), cancellationToken: TestCancellationToken);
+
+        // Act
+        await owner.ReleaseAsync();
+        Assert.NotNull(waiter);
+        await using var lease = await waiter;
+
+        // Assert
+        AssertWokenByRelease(lease);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -427,6 +460,32 @@ public class InMemoryLockTests : LockTestBase, IDisposable
     public override Task RenewAsync_WithReplacedOwner_ThrowsLockExceptionAndPreservesCurrentOwner(bool scoped)
     {
         return base.RenewAsync_WithReplacedOwner_ThrowsLockExceptionAndPreservesCurrentOwner(scoped);
+    }
+
+    [Fact]
+    public async Task TryAcquireAsync_WhenFailedWithoutWaiting_PreservesOtherWaiter()
+    {
+        // Arrange
+        using var cache = new DelayedWriteCache(TimeProvider.System, Log);
+        var provider = new CacheLockProvider(cache, _messageBus, Log);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cache.AfterGetExpirationAsync = _ =>
+        {
+            waiting.TrySetResult();
+            return Task.CompletedTask;
+        };
+        await using var owner = await provider.AcquireAsync("resource", TimeSpan.FromMinutes(1), cancellationToken: TestCancellationToken);
+        var waiter = provider.AcquireAsync("resource", TimeSpan.FromMinutes(1), cancellationToken: TestCancellationToken);
+        await waiting.Task.WaitAsync(TestCancellationToken);
+
+        // Act
+        await using var attempted = await provider.TryAcquireAsync("resource", cancellationToken: new CancellationToken(true));
+        await owner.ReleaseAsync();
+        await using var lease = await waiter;
+
+        // Assert
+        Assert.Null(attempted);
+        AssertWokenByRelease(lease);
     }
 
     [Theory]

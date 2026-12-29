@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Threading;
@@ -19,7 +19,8 @@ public class CacheLockProvider : ILockProvider, IHaveLogger, IHaveLoggerFactory,
     private readonly ICacheClient _cacheClient;
     private readonly IMessageBus? _messageBus;
     private readonly TimeProvider _timeProvider;
-    private readonly ConcurrentDictionary<string, ResetEventWithRefCount> _autoResetEvents = new();
+    private readonly Dictionary<string, ResetEventWithRefCount> _autoResetEvents = new();
+    private readonly System.Threading.Lock _autoResetEventsLock = new();
     private readonly AsyncLock _lock = new();
     private bool _isSubscribed;
     private readonly ILogger _logger;
@@ -79,10 +80,39 @@ public class CacheLockProvider : ILockProvider, IHaveLogger, IHaveLoggerFactory,
     {
         _logger.LogTrace("Got lock released message: {Resource} ({LockId})", msg.Resource, msg.LockId);
 
-        if (_autoResetEvents.TryGetValue(msg.Resource, out var autoResetEvent))
-            autoResetEvent.Target.Set();
+        ResetEventWithRefCount? autoResetEvent;
+        lock (_autoResetEventsLock)
+            _autoResetEvents.TryGetValue(msg.Resource, out autoResetEvent);
+
+        autoResetEvent?.Target.Set();
 
         return Task.CompletedTask;
+    }
+
+    private AsyncAutoResetEvent RegisterWaiter(string resource)
+    {
+        lock (_autoResetEventsLock)
+        {
+            if (!_autoResetEvents.TryGetValue(resource, out var autoResetEvent))
+            {
+                autoResetEvent = new ResetEventWithRefCount { Target = new AsyncAutoResetEvent() };
+                _autoResetEvents.Add(resource, autoResetEvent);
+            }
+
+            autoResetEvent.RefCount++;
+            return autoResetEvent.Target;
+        }
+    }
+
+    private void UnregisterWaiter(string resource)
+    {
+        lock (_autoResetEventsLock)
+        {
+            var autoResetEvent = _autoResetEvents[resource];
+            autoResetEvent.RefCount--;
+            if (autoResetEvent.RefCount is 0)
+                _autoResetEvents.Remove(resource);
+        }
     }
 
     protected virtual Activity? StartLockActivity(string resource)
@@ -129,6 +159,7 @@ public class CacheLockProvider : ILockProvider, IHaveLogger, IHaveLoggerFactory,
         using var activity = StartLockActivity(resource);
 
         bool gotLock = false;
+        AsyncAutoResetEvent? autoResetEvent = null;
         var sw = Stopwatch.StartNew();
         try
         {
@@ -155,7 +186,8 @@ public class CacheLockProvider : ILockProvider, IHaveLogger, IHaveLoggerFactory,
                     break;
                 }
 
-                var autoResetEvent = _autoResetEvents.AddOrUpdate(resource, new ResetEventWithRefCount { RefCount = 1, Target = new AsyncAutoResetEvent() }, (n, e) => { e.RefCount++; return e; });
+                // Register before reading the expiration: a release that came earlier leaves no expiration, so the delay is only 50ms
+                autoResetEvent ??= RegisterWaiter(resource);
                 if (!_isSubscribed)
                     await EnsureTopicSubscriptionAsync().AnyContext();
 
@@ -176,7 +208,7 @@ public class CacheLockProvider : ILockProvider, IHaveLogger, IHaveLoggerFactory,
 
                 try
                 {
-                    await autoResetEvent.Target.WaitAsync(linkedCancellationTokenSource.Token).AnyContext();
+                    await autoResetEvent.WaitAsync(linkedCancellationTokenSource.Token).AnyContext();
                 }
                 catch (OperationCanceledException) { }
 
@@ -185,17 +217,9 @@ public class CacheLockProvider : ILockProvider, IHaveLogger, IHaveLoggerFactory,
         }
         finally
         {
-            bool shouldRemove = false;
-            _autoResetEvents.TryUpdate(resource, (n, e) =>
-            {
-                e.RefCount--;
-                if (e.RefCount == 0)
-                    shouldRemove = true;
-                return e;
-            });
-
-            if (shouldRemove)
-                _autoResetEvents.TryRemove(resource, out var _);
+            // Only a call that waited holds a registration. Removing another caller's would make it miss the release message
+            if (autoResetEvent is not null)
+                UnregisterWaiter(resource);
         }
         sw.Stop();
 
