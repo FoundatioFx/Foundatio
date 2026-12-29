@@ -37,7 +37,7 @@ Meet the scope, approach, and proof points before you mark a PR ready for review
 **Working with people**
 
 - Start an agent's GitHub reply with `[AGENT]`. Check every claim first. Be kind, give the reason, say that it is an agent reply, and invite the reader to push back.
-- Never push to another person's branch. Leave an inline review comment, or open a small follow-up PR against it.
+- Never push to another person's branch. Leave an inline review comment. Open a small follow-up PR against the branch only for an agreed fix to the problem that its PR solves.
 - Agents ask the person they work for before they say no to a PR or an issue, reply to a user, or merge.
 - When you ask a question, say what happens today, what each answer changes, and which answer you suggest and why.
 
