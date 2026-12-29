@@ -130,6 +130,10 @@ await messageBus.PublishAsync(new OrderCreated { OrderId = 123 });
 
 For additional options, see [AzureServiceBusMessageBusOptions source](https://github.com/FoundatioFx/Foundatio.AzureServiceBus/blob/main/src/Foundatio.AzureServiceBus/Messaging/AzureServiceBusMessageBusOptions.cs).
 
+## Distributed Tracing
+
+On Service Bus, `traceparent`, `tracestate` and `baggage` are sent as application properties, and the `messaging.system.name` tag is `azure.servicebus`. The Service Bus SDK's own tracing uses a `Diagnostic-Id` property, so Foundatio also copies `traceparent` to `Diagnostic-Id` when the message has none, and on receive uses a valid `Diagnostic-Id` as the parent when a message has no `traceparent`. Azure Storage queues carry the trace context in the message envelope, except in the deprecated `Legacy` compatibility mode, which does not store properties. Their `messaging.system.name` is `foundatio`. See [Distributed Tracing](/guide/distributed-tracing).
+
 ## Next Steps
 
 - [File Storage Guide](/guide/storage) - Usage patterns

@@ -317,6 +317,10 @@ public record OrderWorkItem
 }
 ```
 
+### Tracing
+
+When a listener is attached to the `Foundatio` activity source, each run starts a `DequeueQueueEntry` activity, and each entry is processed in a `ProcessQueueEntry` activity of kind `Consumer`. That activity continues the trace of the code that enqueued the entry, and links to it and to the `DequeueQueueEntry` activity. Work item jobs start the same `ProcessQueueEntry` activity, without a `DequeueQueueEntry` activity. A handler passed to `IQueue<T>.StartWorkingAsync` gets no activity. See [Distributed Tracing](/guide/distributed-tracing).
+
 ### QueueEntryContext\<T\>
 
 `QueueEntryContext<T>` extends `JobContext` and is passed to `ProcessQueueEntryAsync`:

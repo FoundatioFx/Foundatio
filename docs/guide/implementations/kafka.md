@@ -47,6 +47,10 @@ await messageBus.PublishAsync(new OrderCreated { OrderId = 123 });
 
 For additional options, see [KafkaMessageBusOptions source](https://github.com/FoundatioFx/Foundatio.Kafka/blob/main/src/Foundatio.Kafka/Messaging/KafkaMessageBusOptions.cs).
 
+## Distributed Tracing
+
+`traceparent`, `tracestate` and `baggage` are sent as Kafka headers, and the `messaging.system.name` tag is `kafka`. Kafka header names are case-sensitive. The trace headers are matched case-insensitively, and so are the `CorrelationId`, `UniqueId` and `MessageType` headers when the exact name is absent, so a `correlationId` header sent by another client is read as the correlation id. See [Distributed Tracing](/guide/distributed-tracing).
+
 ## Next Steps
 
 - [Messaging Guide](/guide/messaging) - Pub/sub patterns and best practices

@@ -180,6 +180,10 @@ Deleting a queue takes up to 60 seconds in SQS, and a send during that window ca
 
 For shared-worker error handling, see [Worker Error Handling](../queues.md#worker-error-handling).
 
+## Distributed Tracing
+
+`traceparent`, `tracestate` and `baggage` are sent as message attributes. The `messaging.system.name` tag is `aws.sqs` for `SQSQueue` and `aws.sns` for `SQSMessageBus`, which publishes through SNS. Amazon allows ten attributes per message. Your own properties keep their slots, and when a message is over the limit the trace attributes are dropped in the order `baggage`, `tracestate`, `traceparent` until it fits. See [Distributed Tracing](/guide/distributed-tracing).
+
 ## Next Steps
 
 - [File Storage Guide](/guide/storage) - Usage patterns
