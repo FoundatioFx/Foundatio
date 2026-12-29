@@ -243,6 +243,26 @@ public class TraceContextTests : TestWithLoggingBase
     }
 
     [Fact]
+    public void StartConsumerActivity_WithInvalidTraceParentAndCurrentActivity_UsesCurrentActivityAsParent()
+    {
+        // Arrange
+        using var collector = new ActivityCollector();
+        using var dequeue = collector.ProducerSource.StartActivity("DequeueQueueEntry");
+        Assert.NotNull(dequeue);
+        var properties = new Dictionary<string, string> { { "traceparent", "not-a-trace-parent" } };
+
+        // Act
+        using var activity = TraceContext.StartConsumerActivity("ProcessQueueEntry", properties, "order-42", _logger, "message-1");
+
+        // Assert
+        Assert.NotNull(activity);
+        Assert.Equal(dequeue.TraceId, activity.TraceId);
+        Assert.Equal(dequeue.SpanId, activity.ParentSpanId);
+        Assert.False(activity.HasRemoteParent);
+        Assert.Empty(activity.Links);
+    }
+
+    [Fact]
     public void StartProducerActivity_WithoutActivityAndCallerTraceParent_JoinsCallerTrace()
     {
         // Arrange
