@@ -60,7 +60,22 @@ internal static class TraceContext
         return null;
     }
 
-    public static Activity? StartActivity(string name, ActivityKind kind, IDictionary<string, string>? properties, string? correlationId, ILogger logger, string? messageId)
+    public static Activity? StartProducerActivity(string name, IDictionary<string, string>? properties, string? correlationId, ILogger logger)
+    {
+        var source = FoundatioDiagnostics.ActivitySource;
+        if (Activity.Current is not null || !source.HasListeners())
+            return source.StartActivity(name, ActivityKind.Producer);
+
+        // Outside of any activity the caller can still pass a trace in the message, so the span joins that trace instead of
+        // starting one whose trace parent would replace it for consumers.
+        if (Extract(properties, correlationId, logger, null) is { } parentContext)
+            return source.StartActivity(name, ActivityKind.Producer, parentContext);
+
+        // A span cannot keep a hierarchical parent id, and a new root would replace the caller's id for consumers.
+        return IsHierarchicalId(correlationId) ? null : source.StartActivity(name, ActivityKind.Producer);
+    }
+
+    public static Activity? StartConsumerActivity(string name, IDictionary<string, string>? properties, string? correlationId, ILogger logger, string? messageId)
     {
         if (!FoundatioDiagnostics.ActivitySource.HasListeners())
             return null;
@@ -69,18 +84,46 @@ internal static class TraceContext
         if (parent is not { } parentContext)
         {
             if (!IsHierarchicalId(correlationId))
-                return FoundatioDiagnostics.ActivitySource.StartActivity(name, kind);
+                return FoundatioDiagnostics.ActivitySource.StartActivity(name, ActivityKind.Consumer);
 
             // A listener without a parent id sampler does not sample a string parent at all, so fall back to a new root.
-            return FoundatioDiagnostics.ActivitySource.StartActivity(name, kind, parentId: correlationId)
-                ?? FoundatioDiagnostics.ActivitySource.StartActivity(name, kind);
+            return FoundatioDiagnostics.ActivitySource.StartActivity(name, ActivityKind.Consumer, parentId: correlationId)
+                ?? FoundatioDiagnostics.ActivitySource.StartActivity(name, ActivityKind.Consumer);
         }
 
-        var activity = FoundatioDiagnostics.ActivitySource.StartActivity(name, kind, parentContext);
+        // The context the message was created in is the parent and also a link, as the messaging conventions recommend.
+        // An activity that is already current on the consumer, such as a queue job's dequeue activity, is no longer
+        // the parent, so it is linked as well.
+        ActivityLink[] links = Activity.Current is { IdFormat: ActivityIdFormat.W3C } current && !IsSameSpan(current.Context, parentContext)
+            ? [new ActivityLink(parentContext), new ActivityLink(current.Context)]
+            : [new ActivityLink(parentContext)];
+
+        var activity = FoundatioDiagnostics.ActivitySource.StartActivity(name, ActivityKind.Consumer, parentContext, links: links);
         if (activity is not null)
             ApplyBaggage(activity, properties);
 
         return activity;
+    }
+
+    public static void Enrich(Activity activity, string system, string operationType, string operationName, string? destination, string? messageId)
+    {
+        if (!activity.IsAllDataRequested)
+            return;
+
+        activity.AddTag("messaging.system.name", system);
+        activity.AddTag("messaging.operation.type", operationType);
+        activity.AddTag("messaging.operation.name", operationName);
+
+        if (!String.IsNullOrEmpty(destination))
+            activity.AddTag("messaging.destination.name", destination);
+
+        if (!String.IsNullOrEmpty(messageId))
+            activity.AddTag("messaging.message.id", messageId);
+    }
+
+    private static bool IsSameSpan(ActivityContext first, ActivityContext second)
+    {
+        return first.TraceId == second.TraceId && first.SpanId == second.SpanId;
     }
 
     internal static string? Find(IEnumerable<KeyValuePair<string, string>>? properties, string key)

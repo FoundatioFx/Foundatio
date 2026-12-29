@@ -26,24 +26,35 @@ public abstract class JobQueueTestsBase : TestWithLoggingBase
 
     protected abstract IQueue<SampleQueueWorkItem> GetSampleWorkItemQueue(int retries, TimeSpan retryDelay);
 
+    /// <summary>
+    /// The <c>messaging.system.name</c> tag value the provider under test is expected to report.
+    /// </summary>
+    protected virtual string ExpectedMessagingSystem => "foundatio";
+
     public virtual async Task ActivityWillFlowThroughQueueJobAsync()
     {
         using var queue = GetSampleWorkItemQueue(retries: 0, retryDelay: TimeSpan.Zero);
         await queue.DeleteQueueAsync();
 
         Activity? parentActivity = null;
+        Activity? enqueueActivity = null;
         using var listener = new ActivityListener
         {
             ShouldListenTo = s => s.Name == nameof(JobQueueTestsBase) || s.Name == "Foundatio",
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStarted = a =>
             {
+                if (a.OperationName == "Enqueue" && a.ParentSpanId == parentActivity?.SpanId)
+                    enqueueActivity = a;
+
                 if (a.OperationName != "ProcessQueueEntry")
                     return;
 
                 Assert.NotNull(parentActivity);
+                Assert.NotNull(enqueueActivity);
                 Assert.Equal(parentActivity.RootId, a.RootId);
-                Assert.Equal(parentActivity.SpanId, a.ParentSpanId);
+                Assert.Equal(ActivityKind.Consumer, a.Kind);
+                Assert.Equal(enqueueActivity.SpanId, a.ParentSpanId);
             },
             ActivityStopped = a => { }
         };
@@ -261,8 +272,12 @@ public abstract class JobQueueTestsBase : TestWithLoggingBase
 
         // Assert
         var activity = await collector.WaitForStoppedAsync(a => a.OperationName == "ProcessQueueEntry" && a.TraceId == traceId);
-        Assert.Equal(spanId, activity.ParentSpanId);
         Assert.True(activity.HasRemoteParent);
+
+        // The enqueue span joins the caller's trace, and its context is what the job continues.
+        var enqueue = await collector.WaitForStoppedAsync(a => a.OperationName == "Enqueue" && a.TraceId == traceId);
+        Assert.Equal(spanId, enqueue.ParentSpanId);
+        Assert.Equal(enqueue.SpanId, activity.ParentSpanId);
     }
 
     public virtual async Task RunAsync_WithTraceParent_ContinuesProducerTraceAsync()
@@ -288,5 +303,34 @@ public abstract class JobQueueTestsBase : TestWithLoggingBase
         var activity = await collector.WaitForStoppedAsync(a => a.OperationName == "ProcessQueueEntry" && a.TraceId == traceId);
         Assert.Equal(spanId, activity.ParentSpanId);
         Assert.True(activity.HasRemoteParent);
+    }
+
+    public virtual async Task RunAsync_WithTraceParent_LinksDequeueActivityAsync()
+    {
+        // Arrange
+        using var queue = GetSampleWorkItemQueue(retries: 0, retryDelay: TimeSpan.Zero);
+        await queue.DeleteQueueAsync();
+        using var collector = new ActivityCollector();
+        var traceId = ActivityTraceId.CreateRandom();
+        var spanId = ActivitySpanId.CreateRandom();
+
+        await queue.EnqueueAsync(new SampleQueueWorkItem { Created = DateTime.UtcNow, Path = "somepath" }, new QueueEntryOptions
+        {
+            Properties = new Dictionary<string, string> { { "traceparent", $"00-{traceId.ToHexString()}-{spanId.ToHexString()}-01" } }
+        });
+
+        // Act
+        var job = new SampleQueueJob(queue, loggerFactory: Log);
+        await job.RunAsync();
+
+        // Assert
+        var activity = await collector.WaitForStoppedAsync(a => a.OperationName == "ProcessQueueEntry" && a.TraceId == traceId);
+        var dequeue = await collector.WaitForStoppedAsync(a => a.OperationName == "DequeueQueueEntry" && a.SpanId != default && activity.Links.Any(l => l.Context.SpanId == a.SpanId));
+        Assert.Equal(ActivityKind.Consumer, activity.Kind);
+        Assert.Contains(activity.Links, l => l.Context.TraceId == traceId && l.Context.SpanId == spanId);
+        Assert.Contains(activity.Links, l => l.Context.SpanId == dequeue.SpanId);
+        Assert.Equal("process", activity.GetTagItem("messaging.operation.type"));
+        Assert.Equal(ExpectedMessagingSystem, activity.GetTagItem("messaging.system.name"));
+        Assert.NotNull(activity.GetTagItem("messaging.destination.name"));
     }
 }

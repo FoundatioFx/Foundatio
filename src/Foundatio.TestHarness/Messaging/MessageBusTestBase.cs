@@ -36,6 +36,11 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// The <c>messaging.system.name</c> tag value the provider under test is expected to report.
+    /// </summary>
+    protected virtual string ExpectedMessagingSystem => "foundatio";
+
     public virtual async Task CanUseMessageOptionsAsync()
     {
         using var messageBus = GetMessageBus();
@@ -69,11 +74,11 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
                 Assert.Equal("Hello", msg.Body.Data);
                 Assert.True(msg.Body.Items.ContainsKey("Test"));
 
-                Assert.Equal(activity.Id, msg.CorrelationId);
-                Assert.Equal(Activity.Current.ParentId, activity.Id);
+                Assert.Equal(FindProperty(msg.Properties, "traceparent"), msg.CorrelationId);
+                Assert.Equal(activity.TraceId, Activity.Current.TraceId);
                 Assert.Equal(2, msg.Properties.Count);
                 Assert.Contains(msg.Properties, i => i.Key == "hey" && i.Value.ToString() == "now");
-                Assert.Contains(msg.Properties, i => i.Key == "traceparent" && i.Value == activity.Id);
+                AssertTraceParent(FindProperty(msg.Properties, "traceparent"), activity.TraceId);
                 countdown.Signal();
                 _logger.LogTrace("Set event");
             });
@@ -1316,7 +1321,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
             var handled = await PublishAndHandleAsync(messageBus);
 
             // Assert
-            Assert.Equal(producer.Id, FindProperty(handled.Properties, "traceparent"));
+            AssertTraceParent(FindProperty(handled.Properties, "traceparent"), producer.TraceId);
         }
         finally
         {
@@ -1342,7 +1347,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
 
             // Assert
             Assert.Equal("order-42", handled.CorrelationId);
-            Assert.Equal(producer.Id, FindProperty(handled.Properties, "traceparent"));
+            AssertTraceParent(FindProperty(handled.Properties, "traceparent"), producer.TraceId);
         }
         finally
         {
@@ -1381,7 +1386,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
         }
     }
 
-    public virtual async Task PublishAsync_WithoutActivity_WritesNoTraceContextAsync()
+    public virtual async Task PublishAsync_WithListener_CreatesProducerActivityAsync()
     {
         // Arrange
         using var messageBus = GetMessageBus();
@@ -1390,16 +1395,25 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
 
         try
         {
-            Assert.Null(Activity.Current);
+            using var collector = new ActivityCollector();
+            using var producer = collector.ProducerSource.StartActivity("Producer");
+            Assert.NotNull(producer);
 
             // Act
-            var handled = await PublishAndHandleAsync(messageBus);
+            var handled = await PublishAndHandleAsync(messageBus, new MessageOptions { UniqueId = "unique-1" });
 
             // Assert
-            Assert.True(String.IsNullOrEmpty(handled.CorrelationId));
-            Assert.Null(FindProperty(handled.Properties, "traceparent"));
-            Assert.Null(FindProperty(handled.Properties, "tracestate"));
-            Assert.Null(FindProperty(handled.Properties, "baggage"));
+            var publish = await collector.WaitForStoppedAsync(a => a.OperationName == "Publish" && a.TraceId == producer.TraceId);
+            Assert.Equal(ActivityKind.Producer, publish.Kind);
+            Assert.Equal(producer.SpanId, publish.ParentSpanId);
+            Assert.Equal("send", publish.GetTagItem("messaging.operation.type"));
+            Assert.Equal("publish", publish.GetTagItem("messaging.operation.name"));
+            Assert.Equal(ExpectedMessagingSystem, publish.GetTagItem("messaging.system.name"));
+            Assert.NotNull(publish.GetTagItem("messaging.destination.name"));
+            Assert.Equal("unique-1", publish.GetTagItem("messaging.message.id"));
+
+            var context = AssertTraceParent(FindProperty(handled.Properties, "traceparent"), producer.TraceId);
+            Assert.Equal(publish.SpanId, context.SpanId);
         }
         finally
         {
@@ -1418,7 +1432,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
         {
             using var collector = new ActivityCollector();
             var options = new MessageOptions { Properties = new Dictionary<string, string> { { "tenant", "test-tenant" } } };
-            var traceParents = new Dictionary<string, string?>();
+            var traceIds = new Dictionary<string, ActivityTraceId>();
 
             // Act
             var handled = await PublishAndHandleAsync(messageBus, key =>
@@ -1426,7 +1440,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
                 var producer = collector.ProducerSource.StartActivity("Producer-" + key);
                 Assert.NotNull(producer);
                 producer.TraceStateString = "vendor=" + key;
-                traceParents[key] = producer.Id;
+                traceIds[key] = producer.TraceId;
                 return producer;
             }, ("first", options), ("second", options));
 
@@ -1434,10 +1448,11 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
             Assert.Null(options.CorrelationId);
             var property = Assert.Single(options.Properties);
             Assert.Equal("tenant", property.Key);
-            foreach (string key in traceParents.Keys)
+            foreach (string key in traceIds.Keys)
             {
-                Assert.Equal(traceParents[key], handled[key].CorrelationId);
-                Assert.Equal(traceParents[key], FindProperty(handled[key].Properties, "traceparent"));
+                string? traceParent = FindProperty(handled[key].Properties, "traceparent");
+                AssertTraceParent(traceParent, traceIds[key]);
+                Assert.Equal(traceParent, handled[key].CorrelationId);
                 Assert.Equal("vendor=" + key, FindProperty(handled[key].Properties, "tracestate"));
             }
         }
@@ -1536,8 +1551,12 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
             // Assert
             Assert.NotNull(handled.Activity);
             Assert.Equal(traceId, handled.Activity.TraceId);
-            Assert.Equal(spanId, handled.Activity.ParentSpanId);
             Assert.True(handled.Activity.HasRemoteParent);
+
+            // The publish span joins the caller's trace, and its context is what the handler continues.
+            var publish = await collector.WaitForStoppedAsync(a => a.OperationName == "Publish" && a.TraceId == traceId);
+            Assert.Equal(spanId, publish.ParentSpanId);
+            Assert.Equal(publish.SpanId, handled.Activity.ParentSpanId);
         }
         finally
         {
@@ -1698,9 +1717,15 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
             // Assert
             Assert.NotNull(handled.Activity);
             Assert.Equal("HandleMessage", handled.Activity.OperationName);
+            Assert.Equal(ActivityKind.Consumer, handled.Activity.Kind);
             Assert.Equal(traceId, handled.Activity.TraceId);
             Assert.Equal(spanId, handled.Activity.ParentSpanId);
             Assert.True(handled.Activity.HasRemoteParent);
+            Assert.Contains(handled.Activity.Links, l => l.Context.TraceId == traceId && l.Context.SpanId == spanId);
+            Assert.Equal(ExpectedMessagingSystem, handled.Activity.GetTagItem("messaging.system.name"));
+            Assert.Equal("process", handled.Activity.GetTagItem("messaging.operation.type"));
+            Assert.Equal("process", handled.Activity.GetTagItem("messaging.operation.name"));
+            Assert.NotNull(handled.Activity.GetTagItem("messaging.destination.name"));
         }
         finally
         {
@@ -1770,6 +1795,13 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
         {
             await CleanupMessageBusAsync(messageBus);
         }
+    }
+
+    protected static ActivityContext AssertTraceParent(string? traceParent, ActivityTraceId expectedTraceId)
+    {
+        Assert.True(ActivityContext.TryParse(traceParent, null, out var context), $"Invalid traceparent: {traceParent}");
+        Assert.Equal(expectedTraceId, context.TraceId);
+        return context;
     }
 
     protected static (string TraceParent, ActivityTraceId TraceId, ActivitySpanId SpanId) CreateTraceParent(bool sampled = true)

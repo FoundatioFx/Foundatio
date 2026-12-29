@@ -205,7 +205,7 @@ public class WorkItemJob : IQueueJob<WorkItemData>, IHaveLogger, IHaveLoggerFact
 
     protected virtual Activity? StartProcessWorkItemActivity(IQueueEntry<WorkItemData> entry, Type workItemDataType)
     {
-        var activity = TraceContext.StartActivity("ProcessQueueEntry", ActivityKind.Internal, entry.Properties, entry.CorrelationId, _logger, entry.Id);
+        var activity = TraceContext.StartConsumerActivity("ProcessQueueEntry", entry.Properties, entry.CorrelationId, _logger, entry.Id);
         if (activity is null)
             return null;
 
@@ -225,6 +225,9 @@ public class WorkItemJob : IQueueJob<WorkItemData>, IHaveLogger, IHaveLoggerFact
         activity.AddTag("Id", entry.Id);
         activity.AddTag("CorrelationId", entry.CorrelationId);
         activity.AddTag("GroupId", entry.GroupId);
+
+        var diagnostics = _queue as IMessagingDiagnostics;
+        TraceContext.Enrich(activity, diagnostics?.MessagingSystem ?? "foundatio", "process", "process", diagnostics?.DestinationName ?? nameof(WorkItemData), entry.Id);
 
         if (entry.Properties is null || entry.Properties.Count <= 0)
             return;
