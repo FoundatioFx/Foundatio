@@ -50,7 +50,7 @@ What you set yourself is kept:
 Nothing is written, and `CorrelationId` stays empty, when there is no current activity and no listener samples the `Publish` or `Enqueue` activity. When the current activity does not use the W3C id format, `CorrelationId` is its hierarchical id and no trace properties are written.
 
 ::: warning Trace volume
-With a sampling listener, a publish or enqueue made outside any activity starts a new root trace. That includes the messages Foundatio sends itself, such as cache invalidation from `HybridCacheClient` and lock release notifications from `CacheLockProvider`.
+With a sampling listener, a publish or enqueue made outside any activity starts a new root trace, unless you passed a trace in the message (see below). That includes the messages Foundatio sends itself, such as cache invalidation from `HybridCacheClient` and lock release notifications from `CacheLockProvider`.
 :::
 
 If nothing is current but you passed a trace in the message (a `traceparent` property, or a `CorrelationId` that is a W3C traceparent), the `Publish` or `Enqueue` activity joins that trace instead of starting a new one. For a hierarchical `CorrelationId` (it starts with `|`) no producer activity is started, so the id reaches the consumer unchanged.
