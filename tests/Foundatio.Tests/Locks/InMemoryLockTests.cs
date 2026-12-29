@@ -36,7 +36,7 @@ public class InMemoryLockTests : LockTestBase, IDisposable
     public async Task AcquireAsync_WhenAcquiredWithoutWaiting_PreservesOtherWaiter()
     {
         // Arrange
-        using var cache = new DelayedWriteCache(TimeProvider.System, Log);
+        using var cache = CreateDelayedWriteCache();
         var provider = new CacheLockProvider(cache, _messageBus, Log);
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         cache.AfterGetExpirationAsync = _ =>
@@ -466,7 +466,7 @@ public class InMemoryLockTests : LockTestBase, IDisposable
     public async Task TryAcquireAsync_WhenFailedWithoutWaiting_PreservesOtherWaiter()
     {
         // Arrange
-        using var cache = new DelayedWriteCache(TimeProvider.System, Log);
+        using var cache = CreateDelayedWriteCache();
         var provider = new CacheLockProvider(cache, _messageBus, Log);
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         cache.AfterGetExpirationAsync = _ =>
