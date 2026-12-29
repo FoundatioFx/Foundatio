@@ -99,7 +99,7 @@ public class InMemoryLockTests : LockTestBase, IDisposable
     public async Task AcquireAsync_WhenCacheThrows_RetriesUntilAcquired()
     {
         // Arrange
-        using var cache = new DelayedWriteCache(TimeProvider.System, Log);
+        using var cache = CreateDelayedWriteCache();
         var provider = new CacheLockProvider(cache, _messageBus, Log);
         int attempts = 0;
         cache.BeforeAddAsync = _ => Interlocked.Increment(ref attempts) is 1
@@ -120,9 +120,9 @@ public class InMemoryLockTests : LockTestBase, IDisposable
     {
         // Arrange
         var clock = new FakeTimeProvider();
-        using var cache = new DelayedWriteCache(clock, Log);
         var resiliencePolicyProvider = new ResiliencePolicyProvider().WithDefaultPolicy(p => p.WithMaxAttempts(1));
-        var provider = new CacheLockProvider(cache, _messageBus, null, resiliencePolicyProvider, Log);
+        using var cache = CreateDelayedWriteCache(clock, resiliencePolicyProvider);
+        var provider = new CacheLockProvider(cache, _messageBus, Log);
         var duration = TimeSpan.FromMinutes(1);
         int removals = 0;
         cache.AfterWriteAsync = _ =>
@@ -147,7 +147,7 @@ public class InMemoryLockTests : LockTestBase, IDisposable
     public async Task AcquireAsync_WhenLockReleased_WakesWaiter()
     {
         // Arrange
-        using var cache = new DelayedWriteCache(TimeProvider.System, Log);
+        using var cache = CreateDelayedWriteCache();
         var provider = new CacheLockProvider(cache, _messageBus, Log);
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         cache.AfterGetExpirationAsync = _ =>
@@ -183,7 +183,7 @@ public class InMemoryLockTests : LockTestBase, IDisposable
     public async Task AcquireAsync_WithoutMessageBus_AcquiresAfterRelease()
     {
         // Arrange
-        using var cache = new DelayedWriteCache(TimeProvider.System, Log);
+        using var cache = CreateDelayedWriteCache();
         var provider = new CacheLockProvider(cache, null, Log);
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         cache.AfterGetExpirationAsync = _ =>
@@ -559,9 +559,14 @@ public class InMemoryLockTests : LockTestBase, IDisposable
         Assert.InRange(lease.TimeWaitedForLock, TimeSpan.Zero, TimeSpan.FromSeconds(2));
     }
 
+    private DelayedWriteCache CreateDelayedWriteCache(TimeProvider? timeProvider = null, IResiliencePolicyProvider? resiliencePolicyProvider = null)
+    {
+        return new DelayedWriteCache(timeProvider ?? TimeProvider.System, Log, resiliencePolicyProvider);
+    }
+
     // The cache commits normally. The hooks control when a call starts or when its response is delivered.
-    private sealed class DelayedWriteCache(TimeProvider clock, ILoggerFactory loggerFactory)
-        : InMemoryCacheClient(o => o.TimeProvider(clock).LoggerFactory(loggerFactory)), ICacheClient
+    private sealed class DelayedWriteCache(TimeProvider clock, ILoggerFactory loggerFactory, IResiliencePolicyProvider? resiliencePolicyProvider = null)
+        : InMemoryCacheClient(o => o.TimeProvider(clock).ResiliencePolicyProvider(resiliencePolicyProvider ?? DefaultResiliencePolicyProvider.Instance).LoggerFactory(loggerFactory)), ICacheClient
     {
         public Func<string, Task> AfterWriteAsync { get; set; } = _ => Task.CompletedTask;
         public Func<string, Task> AfterGetExpirationAsync { get; set; } = _ => Task.CompletedTask;
