@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Caching;
@@ -462,6 +464,53 @@ public class InMemoryLockTests : LockTestBase, IDisposable
         return base.RenewAsync_WithReplacedOwner_ThrowsLockExceptionAndPreservesCurrentOwner(scoped);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TryAcquireAsync_WhenCancelledAfterRelease_WakesNextWaiter(bool cancelDuringRetry)
+    {
+        // Arrange
+        using var cache = CreateDelayedWriteCache();
+        await using var messageBus = new SynchronousMessageBus();
+        var provider = new CacheLockProvider(cache, messageBus, Log);
+        await using var owner = await provider.AcquireAsync("resource", TimeSpan.FromMinutes(1), cancellationToken: TestCancellationToken);
+        using var cancellation = new CancellationTokenSource();
+        // The cache and the bus complete synchronously, so each call is already waiting when it returns its task.
+        var cancelled = provider.TryAcquireAsync("resource", TimeSpan.FromMinutes(1), cancellationToken: cancellation.Token);
+        var waiter = provider.AcquireAsync("resource", TimeSpan.FromMinutes(1), cancellationToken: TestCancellationToken);
+        Assert.False(cancelled.IsCompleted);
+        Assert.False(waiter.IsCompleted);
+
+        // Act
+        if (cancelDuringRetry)
+        {
+            int retries = 0;
+            cache.BeforeAddAsync = _ =>
+            {
+                if (Interlocked.Increment(ref retries) is not 1)
+                    return Task.CompletedTask;
+
+                cancellation.Cancel();
+                throw new TimeoutException("cache unavailable");
+            };
+            await owner.ReleaseAsync();
+        }
+        else
+        {
+            // The newest callback runs first, so the release message wakes the first waiter while its token is already cancelled.
+            await cache.RemoveAsync("lock:resource");
+            using var registration = cancellation.Token.Register(() => _ = messageBus.PublishAsync(new CacheLockReleased { Resource = "resource" }));
+            cancellation.Cancel();
+        }
+
+        await using var notAcquired = await cancelled;
+        await using var lease = await waiter;
+
+        // Assert
+        Assert.Null(notAcquired);
+        AssertWokenByRelease(lease);
+    }
+
     [Fact]
     public async Task TryAcquireAsync_WhenFailedWithoutWaiting_PreservesOtherWaiter()
     {
@@ -621,6 +670,27 @@ public class InMemoryLockTests : LockTestBase, IDisposable
     private DelayedWriteCache CreateDelayedWriteCache(TimeProvider? timeProvider = null, IResiliencePolicyProvider? resiliencePolicyProvider = null)
     {
         return new DelayedWriteCache(timeProvider ?? TimeProvider.System, Log, resiliencePolicyProvider);
+    }
+
+    // Delivers each message before PublishAsync returns.
+    private sealed class SynchronousMessageBus : IMessageBus
+    {
+        private readonly List<Func<object, CancellationToken, Task>> _handlers = [];
+
+        public Task SubscribeAsync<T>(Func<T, CancellationToken, Task> handler, CancellationToken cancellationToken = default) where T : class
+        {
+            _handlers.Add((message, token) => message is T typed ? handler(typed, token) : Task.CompletedTask);
+            return Task.CompletedTask;
+        }
+
+        public Task PublishAsync(Type messageType, object message, MessageOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            return Task.WhenAll(_handlers.Select(handler => handler(message, cancellationToken)));
+        }
+
+        public void Dispose() { }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     // The cache commits normally. The hooks control when a call starts or when its response is delivered.
