@@ -518,7 +518,7 @@ RabbitMQ requires the `rabbitmq_delayed_message_exchange` plugin for native dela
 rabbitmq-plugins enable rabbitmq_delayed_message_exchange
 ```
 
-The `RabbitMQMessageBus` automatically detects if the plugin is available and uses it when present. Otherwise, it falls back to the in-memory timer.
+The `RabbitMQMessageBus` automatically detects if the plugin is available and uses it when present. Otherwise, it falls back to the in-memory timer, except on RabbitMQ 3.12, where [publishing currently fails without the plugin](/guide/implementations/rabbitmq#delayed-message-delivery).
 
 ### When to Use Delayed Delivery
 
