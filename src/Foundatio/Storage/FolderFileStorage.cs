@@ -181,22 +181,22 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
             using var handle = File.OpenHandle(fullPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
             if (!OperatingSystem.IsWindows())
                 existingMode = File.GetUnixFileMode(handle);
-
-            if (new FileInfo(fullPath).LinkTarget is null)
-                return fullPath;
-
-            return OperatingSystem.IsWindows()
-                ? File.ResolveLinkTarget(fullPath, returnFinalTarget: true)!.FullName
-                : ResolveUnixLinks(Path.GetFullPath(fullPath));
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return fullPath;
+            // Nothing to replace, but the path can still be a link to a file that does not exist yet.
         }
+
+        if (new FileInfo(fullPath).LinkTarget is null)
+            return fullPath;
+
+        return OperatingSystem.IsWindows()
+            ? File.ResolveLinkTarget(fullPath, returnFinalTarget: true)!.FullName
+            : ResolveUnixLinks(Path.GetFullPath(fullPath));
     }
 
     /// <summary>
-    /// Resolves every link in an existing path the way the operating system does. On Unix,
+    /// Resolves every link in a path the way the operating system does. On Unix,
     /// <see cref="File.ResolveLinkTarget"/> removes ".." segments from the path text, which names a different file
     /// when a relative link is reached through a linked directory.
     /// </summary>

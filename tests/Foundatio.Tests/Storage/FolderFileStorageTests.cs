@@ -303,6 +303,38 @@ public class FolderFileStorageTests : FileStorageTestsBase
         }
     }
 
+    [Fact]
+    public async Task SaveFileAsync_WithDanglingSymbolicLink_CreatesLinkTarget()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Creating symbolic links on Windows requires elevation or developer mode");
+
+        // Arrange
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var storage = CreateStorage(directory);
+            string target = Path.Combine(directory.FullName, "target", "record.json");
+            string link = Path.Combine(directory.FullName, "link.json");
+            string relativeTarget = Path.Combine("target", "record.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.CreateSymbolicLink(link, relativeTarget);
+            using var source = new MemoryStream("new"u8.ToArray());
+
+            // Act
+            bool saved = await storage.SaveFileAsync("link.json", source, TestCancellationToken);
+
+            // Assert
+            Assert.True(saved);
+            Assert.Equal(relativeTarget, new FileInfo(link).LinkTarget);
+            Assert.Null(new FileInfo(target).LinkTarget);
+            Assert.Equal("new", await File.ReadAllTextAsync(target, TestCancellationToken));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite)]
     [InlineData(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.OtherRead | UnixFileMode.OtherWrite)]
