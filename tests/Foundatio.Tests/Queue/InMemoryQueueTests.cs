@@ -297,9 +297,21 @@ public class InMemoryQueueTests : QueueTestBase
     }
 
     [Fact]
+    public override Task AbandonAsync_WithTraceContext_RetryKeepsTraceContextAsync()
+    {
+        return base.AbandonAsync_WithTraceContext_RetryKeepsTraceContextAsync();
+    }
+
+    [Fact]
     public override Task DequeueAsync_WithDispose_AutoAbandonsEntryAsync()
     {
         return base.DequeueAsync_WithDispose_AutoAbandonsEntryAsync();
+    }
+
+    [Fact]
+    public override Task DequeueAsync_WithTraceContext_RoundTripsTraceKeysAsync()
+    {
+        return base.DequeueAsync_WithTraceContext_RoundTripsTraceKeysAsync();
     }
 
     [Fact]
@@ -324,6 +336,18 @@ public class InMemoryQueueTests : QueueTestBase
     public override Task EnqueueAsync_WhenResolverReturnsNull_EnqueuesWithoutGroupAsync()
     {
         return base.EnqueueAsync_WhenResolverReturnsNull_EnqueuesWithoutGroupAsync();
+    }
+
+    [Fact]
+    public override Task EnqueueAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync()
+    {
+        return base.EnqueueAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync();
+    }
+
+    [Fact]
+    public override Task EnqueueAsync_WithActiveActivity_WritesTraceParentPropertyAsync()
+    {
+        return base.EnqueueAsync_WithActiveActivity_WritesTraceParentPropertyAsync();
     }
 
     [Fact]

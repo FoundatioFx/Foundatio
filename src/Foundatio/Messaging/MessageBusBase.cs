@@ -97,14 +97,14 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
         if (IsDisposed)
             throw new MessageBusException($"Cannot publish: message bus has been disposed (MessageBusId: {MessageBusId}).");
 
-        options ??= new MessageOptions();
+        options = options is null
+            ? new MessageOptions()
+            : options with { Properties = PropertyDictionary.Copy(options.Properties) };
 
         if (String.IsNullOrEmpty(options.CorrelationId))
-        {
             options.CorrelationId = Activity.Current?.Id;
-            if (!String.IsNullOrEmpty(Activity.Current?.TraceStateString))
-                options.Properties.Add("TraceState", Activity.Current.TraceStateString);
-        }
+
+        TraceContext.Inject(Activity.Current, options.Properties);
 
         try
         {
@@ -460,12 +460,9 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
 
     protected virtual Activity? StartHandleMessageActivity(IMessage message)
     {
-        var activity = FoundatioDiagnostics.ActivitySource.StartActivity("HandleMessage", ActivityKind.Internal, message.CorrelationId);
+        var activity = TraceContext.StartActivity("HandleMessage", ActivityKind.Internal, message.Properties, message.CorrelationId, _logger, message.UniqueId);
         if (activity is null)
             return null;
-
-        if (message.Properties is not null && message.Properties.TryGetValue("TraceState", out string? traceState))
-            activity.TraceStateString = traceState;
 
         activity.DisplayName = $"Message: {message.ClrType?.Name ?? message.Type}";
 
@@ -488,7 +485,7 @@ public abstract class MessageBusBase<TOptions> : IMessageBus, IHaveLogger, IHave
 
         foreach (var p in message.Properties)
         {
-            if (p.Key != "TraceState")
+            if (!TraceContext.IsTraceContextKey(p.Key))
                 activity.AddTag(p.Key, p.Value);
         }
     }

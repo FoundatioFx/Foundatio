@@ -214,7 +214,10 @@ public record QueueEntryOptions
     public string? UniqueId { get; set; }
 
     /// <summary>
-    /// A correlation identifier for distributed tracing across services.
+    /// A correlation identifier for distributed tracing across services. If not set, this is populated from
+    /// <see cref="System.Diagnostics.Activity.Current"/> when the message is enqueued. When the current activity
+    /// uses the W3C id format, the <c>traceparent</c>, <c>tracestate</c> and <c>baggage</c> values are also added
+    /// to <see cref="Properties"/>, unless the caller already set them.
     /// </summary>
     public string? CorrelationId { get; set; }
 
