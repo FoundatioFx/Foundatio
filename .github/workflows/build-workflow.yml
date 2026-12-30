@@ -32,6 +32,11 @@ on:
         default: ''
         required: false
         type: string
+      timeout-minutes:
+        description: 'Minutes the build job may run before it is cancelled'
+        default: 30
+        required: false
+        type: number
     secrets:
       FEEDZ_KEY:
         required: false
@@ -39,6 +44,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
 
     steps:
     - name: Checkout
