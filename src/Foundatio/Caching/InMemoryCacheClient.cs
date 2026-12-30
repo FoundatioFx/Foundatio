@@ -7,7 +7,6 @@ using System.Linq;
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.AsyncEx;
@@ -277,23 +276,19 @@ public class InMemoryCacheClient : IMemoryCacheClient, IHaveTimeProvider, IHaveL
         if (String.IsNullOrEmpty(prefix))
             return RemoveAllAsync();
 
-        var keys = _memory.Keys.ToList();
-        var keysToRemove = new List<string>(keys.Count);
+        int removed = 0;
+        foreach (var kvp in _memory)
+        {
+            if (!kvp.Key.StartsWith(prefix, StringComparison.Ordinal))
+                continue;
 
-        try
-        {
-            var regex = new Regex(String.Concat("^", Regex.Escape(prefix), ".*?$"), RegexOptions.Singleline);
-            foreach (string key in keys)
-                if (regex.IsMatch(key))
-                    keysToRemove.Add(key);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error removing items from cache prefix: {Prefix}", prefix);
-            throw new CacheException($"Error removing items from cache prefix: {prefix}", ex);
+            if (_logger.IsEnabled(LogLevel.Trace))
+                _logger.LogTrace("RemoveByPrefixAsync: Removing key: {Key}", kvp.Key);
+            if (RemoveEntry(kvp.Key) is not null)
+                removed++;
         }
 
-        return RemoveAllAsync(keysToRemove);
+        return Task.FromResult(removed);
     }
 
     /// <summary>
@@ -446,18 +441,23 @@ public class InMemoryCacheClient : IMemoryCacheClient, IHaveTimeProvider, IHaveL
 
     public Task<CacheValue<T>> GetAsync<T>(string key)
     {
+        return Task.FromResult(GetCacheValue<T>(key));
+    }
+
+    private CacheValue<T> GetCacheValue<T>(string key)
+    {
         ArgumentException.ThrowIfNullOrEmpty(key);
 
         if (!_memory.TryGetValue(key, out var existingEntry))
         {
             Interlocked.Increment(ref _misses);
-            return Task.FromResult(CacheValue<T>.NoValue);
+            return CacheValue<T>.NoValue;
         }
 
         if (existingEntry.IsExpired)
         {
             Interlocked.Increment(ref _misses);
-            return Task.FromResult(CacheValue<T>.NoValue);
+            return CacheValue<T>.NoValue;
         }
 
         Interlocked.Increment(ref _hits);
@@ -465,7 +465,7 @@ public class InMemoryCacheClient : IMemoryCacheClient, IHaveTimeProvider, IHaveL
         try
         {
             var value = existingEntry.GetValue<T>();
-            return Task.FromResult(new CacheValue<T>(value, true));
+            return new CacheValue<T>(value, true);
         }
         catch (Exception ex)
         {
@@ -474,19 +474,19 @@ public class InMemoryCacheClient : IMemoryCacheClient, IHaveTimeProvider, IHaveL
             if (_shouldThrowOnSerializationErrors)
                 throw;
 
-            return Task.FromResult(CacheValue<T>.NoValue);
+            return CacheValue<T>.NoValue;
         }
     }
 
-    public async Task<IDictionary<string, CacheValue<T>>> GetAllAsync<T>(IEnumerable<string> keys)
+    public Task<IDictionary<string, CacheValue<T>>> GetAllAsync<T>(IEnumerable<string> keys)
     {
         ArgumentNullException.ThrowIfNull(keys);
 
-        var map = new Dictionary<string, CacheValue<T>>();
+        var map = new Dictionary<string, CacheValue<T>>(keys is ICollection<string> collection ? collection.Count : 0);
         foreach (string key in keys)
-            map[key] = await GetAsync<T>(key);
+            map[key] = GetCacheValue<T>(key);
 
-        return map;
+        return Task.FromResult<IDictionary<string, CacheValue<T>>>(map);
     }
 
     public Task<bool> AddAsync<T>(string key, T value, TimeSpan? expiresIn = null)
