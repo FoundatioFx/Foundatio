@@ -160,6 +160,7 @@ public class CacheLockProvider : ILockProvider, IHaveLogger, IHaveLoggerFactory,
 
         bool gotLock = false;
         AsyncAutoResetEvent? autoResetEvent = null;
+        bool hasUnusedSignal = false;
         var sw = Stopwatch.StartNew();
         try
         {
@@ -168,6 +169,7 @@ public class CacheLockProvider : ILockProvider, IHaveLogger, IHaveLoggerFactory,
                 try
                 {
                     gotLock = await TryAddLeaseAsync(resource, lockId, duration).AnyContext();
+                    hasUnusedSignal = false;
                 }
                 catch (Exception ex)
                 {
@@ -209,6 +211,7 @@ public class CacheLockProvider : ILockProvider, IHaveLogger, IHaveLoggerFactory,
                 try
                 {
                     await autoResetEvent.WaitAsync(linkedCancellationTokenSource.Token).AnyContext();
+                    hasUnusedSignal = true;
                 }
                 catch (OperationCanceledException) { }
 
@@ -219,7 +222,13 @@ public class CacheLockProvider : ILockProvider, IHaveLogger, IHaveLoggerFactory,
         {
             // Only a call that waited holds a registration. Removing another caller's would make it miss the release message
             if (autoResetEvent is not null)
+            {
+                // A release wakes one waiter. If this call was woken but leaves without a completed retry, wake the next one
+                if (hasUnusedSignal)
+                    autoResetEvent.Set();
+
                 UnregisterWaiter(resource);
+            }
         }
 
         sw.Stop();
