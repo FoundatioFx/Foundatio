@@ -135,6 +135,7 @@ public sealed class AsyncLazy<T>
                 {
                     _instance = new Lazy<Task<T>>(_factory);
                 }
+
                 throw;
             }
         };

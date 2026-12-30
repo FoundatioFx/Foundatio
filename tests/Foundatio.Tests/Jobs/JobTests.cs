@@ -71,6 +71,7 @@ public class JobTests : TestWithLoggingBase
         {
             await job.RunContinuousAsync(cancellationToken: timeoutCancellationTokenSource.Token);
         }
+
         sw.Stop();
         Assert.InRange(sw.Elapsed, TimeSpan.FromMilliseconds(95), TimeSpan.FromMilliseconds(800));
 

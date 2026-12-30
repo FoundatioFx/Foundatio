@@ -594,6 +594,7 @@ public abstract class QueueTestBase : TestWithLoggingBase
                     await Task.Delay(RandomData.GetInt(10, 30));
                     await queue.EnqueueAsync(new SimpleWorkItem { Data = "Hello" });
                 }
+
                 _logger.LogTrace("Finished enqueuing");
             });
 
@@ -604,6 +605,7 @@ public abstract class QueueTestBase : TestWithLoggingBase
                 Assert.NotNull(item);
                 await item.CompleteAsync();
             }
+
             _logger.LogTrace("Finished dequeuing");
 
             Assert.InRange(metrics.Avg<double>("foundatio.simpleworkitem.queuetime"), 0, 100);
@@ -674,6 +676,7 @@ public abstract class QueueTestBase : TestWithLoggingBase
                     Data = "Hello"
                 });
             }
+
             metrics.RecordObservableInstruments();
             Assert.Equal(workItemCount, metrics.Value<long>("foundatio.simpleworkitem.count"));
             Assert.Equal(workItemCount, (await queue.GetQueueStatsAsync()).Queued);
@@ -686,6 +689,7 @@ public abstract class QueueTestBase : TestWithLoggingBase
                 Assert.Equal("Hello", workItem.Value.Data);
                 await workItem.CompleteAsync();
             }
+
             sw.Stop();
             _logger.LogTrace("Time {Elapsed:g}", sw.Elapsed);
             Assert.InRange(sw.Elapsed.TotalSeconds, 0, 5);

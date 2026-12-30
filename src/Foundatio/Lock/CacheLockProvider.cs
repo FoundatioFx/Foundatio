@@ -197,6 +197,7 @@ public class CacheLockProvider : ILockProvider, IHaveLogger, IHaveLoggerFactory,
             if (shouldRemove)
                 _autoResetEvents.TryRemove(resource, out var _);
         }
+
         sw.Stop();
 
         _lockWaitTimeHistogram.Record(sw.Elapsed.TotalMilliseconds);

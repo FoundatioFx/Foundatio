@@ -306,6 +306,7 @@ public class SizeCalculator : IDisposable
                     if (stringElement is not null)
                         size += StringOverhead + (long)stringElement.Length * 2;
                 }
+
                 return size;
             }
         }
@@ -329,6 +330,7 @@ public class SizeCalculator : IDisposable
                         long avgItemSize = itemSizeSum / count;
                         return size + collection.Count * avgItemSize + collection.Count * ReferenceSize;
                     }
+
                     break;
                 }
             }

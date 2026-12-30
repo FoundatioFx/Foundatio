@@ -488,6 +488,7 @@ internal sealed class CacheList<T> : ICacheList where T : notnull
             if (result.IsFull)
                 break;
         }
+
         return result.ToCacheValue();
     }
 
@@ -555,6 +556,7 @@ internal sealed class CacheList<T> : ICacheList where T : notnull
             dictionary.Keys.CopyTo(result, 0);
             count = result.Length;
         }
+
         if (count != result.Length)
             Array.Resize(ref result, count);
         return result;

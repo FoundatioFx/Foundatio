@@ -181,6 +181,7 @@ public sealed class Deque<T> : IList<T>, IReadOnlyList<T>, System.Collections.IL
             if (comparer.Equals(item, entry))
                 return true;
         }
+
         return false;
     }
 

@@ -203,8 +203,10 @@ public class TestLogger : ILoggerFactory
                     child = new Node();
                     current.Children[part] = child;
                 }
+
                 current = child;
             }
+
             current.Level = minLogLevel;
         }
         finally

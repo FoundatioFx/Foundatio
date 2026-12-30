@@ -133,6 +133,7 @@ internal sealed class DefaultAsyncWaitQueue<T> : IAsyncWaitQueue<T>
                 return true;
             }
         }
+
         return false;
     }
 

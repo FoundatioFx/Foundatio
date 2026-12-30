@@ -141,6 +141,7 @@ public abstract class JobQueueTestsBase : TestWithLoggingBase
                 await q.DeleteQueueAsync();
                 queues.Add(q);
             }
+
             _logger.LogInformation("Done setting up queues");
 
             var enqueueTask = Parallel.ForEachAsync(Enumerable.Range(1, workItemCount), async (_, _) =>
@@ -173,6 +174,7 @@ public abstract class JobQueueTestsBase : TestWithLoggingBase
                 _logger.LogInformation("Queue#{Id}: Working: {Working} Completed: {Completed} Abandoned: {Abandoned} Error: {Errors} Deadletter: {Deadletter}", i, stats.Working, stats.Completed, stats.Abandoned, stats.Errors, stats.Deadletter);
                 queueStats.Add(stats);
             }
+
             _logger.LogInformation("Done getting queue stats");
 
             Assert.InRange(queueStats.Sum(s => s.Completed), 0, workItemCount);

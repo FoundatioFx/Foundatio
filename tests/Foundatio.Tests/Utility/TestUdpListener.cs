@@ -129,6 +129,7 @@ public class TestUdpListener : IDisposable
                 _logger.LogInformation("Stopped listening due to CancellationToken.IsCancellationRequested");
                 break;
             }
+
             if (_cancellationTokenSource is { Token.IsCancellationRequested: true })
             {
                 _logger.LogInformation("Stopped listening due to CancellationTokenSource.IsCancellationRequested");

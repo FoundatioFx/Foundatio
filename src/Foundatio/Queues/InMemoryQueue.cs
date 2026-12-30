@@ -241,6 +241,7 @@ public class InMemoryQueue<T> : QueueBase<T, InMemoryQueueOptions<T>> where T : 
                 if (kvp.Id == queueEntry.Id)
                     throw new Exception("Unable to remove item from the dequeued list (item is in queue)");
             }
+
             foreach (var kvp in _deadletterQueue)
             {
                 if (kvp.Id == queueEntry.Id)

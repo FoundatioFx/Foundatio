@@ -624,6 +624,7 @@ public abstract class LockTestBase : TestWithLoggingBase
             var l = await locker.TryAcquireAsync(lockName);
             Assert.NotNull(l);
         }
+
         sw.Stop();
 
         _logger.LogInformation("Time to acquire {AllowedLocks} locks: {Elapsed:g}", allowedLocks, sw.Elapsed);
