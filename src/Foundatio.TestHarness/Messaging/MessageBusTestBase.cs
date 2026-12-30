@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -321,7 +322,7 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
         if (messageBus == null)
             return;
 
-        var messageBuses = new List<IMessageBus>(10);
+        var messageBuses = new ConcurrentBag<IMessageBus>();
         try
         {
             var countdown = new AsyncCountdownEvent(iterations * 10);
@@ -329,14 +330,14 @@ public abstract class MessageBusTestBase : TestWithLoggingBase
             {
                 var bus = GetMessageBus();
                 Assert.NotNull(bus);
+                messageBuses.Add(bus);
                 await bus.SubscribeAsync<SimpleMessageA>(msg =>
                 {
                     Assert.Equal("Hello", msg.Data);
                     countdown.Signal();
                 }, cancellationToken: ct);
-
-                messageBuses.Add(bus);
             });
+            Assert.Equal(10, messageBuses.Count);
 
             var subscribe = Parallel.ForEachAsync(Enumerable.Range(1, iterations), async (i, ct) =>
             {
