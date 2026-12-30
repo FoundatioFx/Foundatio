@@ -63,6 +63,15 @@ var storage = new FolderFileStorage(o => o.Folder = "/data/files");
 await storage.SaveFileAsync("documents/report.pdf", pdfStream);
 ```
 
+`SaveFileAsync` writes to a staging file in the destination directory and then renames it over the destination, so readers see either the previous file or the complete new one. A failed or canceled save leaves the previous file unchanged.
+
+- An overwrite replaces the file instead of rewriting it. The Unix file mode is kept and a symbolic link is followed to its target, but the owner, explicit ACLs, hard links and creation time of the previous file are not carried over.
+- An existing file that cannot be opened for writing, such as a read-only file, is not replaced.
+- A save needs write access to the destination directory and enough space for both copies. A file that is itself a mount point, such as a single file mounted into a container, cannot be replaced, so the save fails.
+- On Windows, a save fails while another handle has the destination open without delete sharing.
+- Staging files are named `.foundatio-<32 hex characters>.tmp`. That name is reserved: matching files are hidden from file listings and skipped by pattern deletes. One left behind by a crashed process is safe to delete.
+- Streams from `GetFileStreamAsync` with `StreamMode.Write` write to the destination directly and are not atomic.
+
 ### ScopedFileStorage
 
 Prefix all paths with a scope:

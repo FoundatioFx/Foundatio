@@ -119,20 +119,97 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
             throw new ArgumentNullException(nameof(path));
         ArgumentNullException.ThrowIfNull(stream);
 
+        string? stagingPath = null;
         try
         {
-            using var fileStream = await GetFileStreamAsync(path, StreamMode.Write, cancellationToken);
-            if (fileStream is null)
-                throw new StorageException($"Failed to create write stream for: {path}");
+            string fullPath = Path.Combine(Folder, path.NormalizePath());
+            EnsureDirectory(fullPath);
+            fullPath = ResolveSaveDestination(fullPath, out var existingMode);
 
-            await stream.CopyToAsync(fileStream).AnyContext();
+            // Stage in the destination directory so the final move is a rename on the same volume.
+            string candidate = Path.Combine(Path.GetDirectoryName(fullPath)!, $".foundatio-{Guid.NewGuid():N}.tmp");
+            using (var fileStream = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write))
+            {
+                stagingPath = candidate;
+                if (existingMode is not null && !OperatingSystem.IsWindows())
+                    File.SetUnixFileMode(fileStream.SafeFileHandle, existingMode.Value);
+
+                await stream.CopyToAsync(fileStream, cancellationToken).AnyContext();
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(stagingPath, fullPath, overwrite: true);
+            stagingPath = null;
             return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return false;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error saving {Path}: {Message}", path, ex.Message);
             return false;
         }
+        finally
+        {
+            if (stagingPath is not null)
+            {
+                try
+                {
+                    File.Delete(stagingPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Best effort: cleanup must not change the save result.
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns the file a save should replace and, on Unix, the mode of the file that is there now.
+    /// Replacing a file by rename needs no write access to it and would swap a symbolic link for a
+    /// regular file, so an existing destination is opened for writing, as an in-place overwrite
+    /// would, and a link is followed to its target.
+    /// </summary>
+    private static string ResolveSaveDestination(string fullPath, out UnixFileMode? existingMode)
+    {
+        existingMode = null;
+        try
+        {
+            using var handle = File.OpenHandle(fullPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            if (!OperatingSystem.IsWindows())
+                existingMode = File.GetUnixFileMode(handle);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Nothing to replace, but the path can still be a link to a file that does not exist yet.
+        }
+
+        if (new FileInfo(fullPath).LinkTarget is null)
+            return fullPath;
+
+        return OperatingSystem.IsWindows()
+            ? File.ResolveLinkTarget(fullPath, returnFinalTarget: true)!.FullName
+            : ResolveUnixLinks(Path.GetFullPath(fullPath));
+    }
+
+    /// <summary>
+    /// Resolves every link in a path the way the operating system does. On Unix,
+    /// <see cref="File.ResolveLinkTarget"/> removes ".." segments from the path text, which names a different file
+    /// when a relative link is reached through a linked directory.
+    /// </summary>
+    private static string ResolveUnixLinks(string path)
+    {
+        string? directory = Path.GetDirectoryName(path);
+        if (directory is null)
+            return path;
+
+        directory = ResolveUnixLinks(directory);
+        path = Path.Combine(directory, Path.GetFileName(path));
+        string? target = new FileInfo(path).LinkTarget;
+        return target is null ? path : ResolveUnixLinks(Path.Combine(directory, target));
     }
 
     private void EnsureDirectory(string normalizedPath)
@@ -293,6 +370,9 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
         _logger.LogInformation("Deleting files matching {SearchPattern}", searchPattern);
         foreach (string file in Directory.EnumerateFiles(Folder, searchPattern, SearchOption.AllDirectories))
         {
+            if (IsSaveStagingPath(file))
+                continue;
+
             _logger.LogTrace("Deleting {Path}", file);
             File.Delete(file);
             count++;
@@ -332,7 +412,8 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
             pagingLimit++;
 
         _logger.LogTrace(s => s.Property("Limit", pagingLimit).Property("Skip", skip), "Getting file list matching {SearchPattern}...", searchPattern);
-        foreach (string path in Directory.EnumerateFiles(Folder, searchPattern, SearchOption.AllDirectories).Skip(skip).Take(pagingLimit))
+        var files = Directory.EnumerateFiles(Folder, searchPattern, SearchOption.AllDirectories);
+        foreach (string path in files.Where(static path => !IsSaveStagingPath(path)).Skip(skip).Take(pagingLimit))
         {
             var info = new FileInfo(path);
             if (!info.Exists)
@@ -362,6 +443,17 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
             Files = list,
             NextPageFunc = hasMore ? _ => Task.FromResult(GetFiles(searchPattern, page + 1, pageSize)) : null
         };
+    }
+
+    private static bool IsSaveStagingPath(string path)
+    {
+        const string prefix = ".foundatio-";
+        const string suffix = ".tmp";
+        var name = Path.GetFileName(path.AsSpan());
+        return name.Length == prefix.Length + 32 + suffix.Length
+            && name.StartsWith(prefix, StringComparison.Ordinal)
+            && name.EndsWith(suffix, StringComparison.Ordinal)
+            && Guid.TryParseExact(name.Slice(prefix.Length, 32), "N", out _);
     }
 
     public void Dispose()
