@@ -37,4 +37,12 @@ _NCrunch_*
 # Rider
 .idea
 
+# Local environment & private keys (note: build/Foundatio.snk is intentionally tracked)
+.env
+.env.*
+*.pem
+*.p12
+*.p8
+*.key
+
 .cursor/rules/
