@@ -95,6 +95,78 @@ public class InMemoryLockTests : LockTestBase, IDisposable
         Assert.Equal(lease.LockId, owner.Value);
     }
 
+    [Fact]
+    public async Task AcquireAsync_WhenCacheThrows_RetriesUntilAcquired()
+    {
+        // Arrange
+        using var cache = CreateDelayedWriteCache();
+        var provider = new CacheLockProvider(cache, _messageBus, Log);
+        int attempts = 0;
+        cache.BeforeAddAsync = _ => Interlocked.Increment(ref attempts) is 1
+            ? throw new TimeoutException("cache unavailable")
+            : Task.CompletedTask;
+
+        // Act
+        await using var lease = await provider.AcquireAsync("resource", TimeSpan.FromMinutes(1), cancellationToken: TestCancellationToken);
+
+        // Assert
+        Assert.Equal(2, attempts);
+        var owner = await cache.GetAsync<string>("lock:resource");
+        Assert.Equal(lease.LockId, owner.Value);
+    }
+
+    [Fact]
+    public async Task AcquireAsync_WhenExpiredLeaseCleanupThrows_ThrowsLockAcquisitionTimeoutException()
+    {
+        // Arrange
+        var clock = new FakeTimeProvider();
+        var resiliencePolicyProvider = new ResiliencePolicyProvider().WithDefaultPolicy(p => p.WithMaxAttempts(1));
+        using var cache = CreateDelayedWriteCache(clock, resiliencePolicyProvider);
+        var provider = new CacheLockProvider(cache, _messageBus, Log);
+        var duration = TimeSpan.FromMinutes(1);
+        int removals = 0;
+        cache.AfterWriteAsync = _ =>
+        {
+            clock.Advance(duration + TimeSpan.FromSeconds(1));
+            return Task.CompletedTask;
+        };
+        cache.BeforeRemoveAsync = _ =>
+        {
+            Interlocked.Increment(ref removals);
+            throw new TimeoutException("cache unavailable");
+        };
+
+        // Act
+        await Assert.ThrowsAsync<LockAcquisitionTimeoutException>(() => provider.AcquireAsync("resource", duration, cancellationToken: new CancellationToken(true)));
+
+        // Assert
+        Assert.Equal(1, removals);
+    }
+
+    [Fact]
+    public async Task AcquireAsync_WhenLockReleased_WakesWaiter()
+    {
+        // Arrange
+        using var cache = CreateDelayedWriteCache();
+        var provider = new CacheLockProvider(cache, _messageBus, Log);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cache.AfterGetExpirationAsync = _ =>
+        {
+            waiting.TrySetResult();
+            return Task.CompletedTask;
+        };
+        await using var owner = await provider.AcquireAsync("resource", TimeSpan.FromMinutes(1), cancellationToken: TestCancellationToken);
+        var waiter = provider.AcquireAsync("resource", TimeSpan.FromMinutes(1), cancellationToken: TestCancellationToken);
+        await waiting.Task.WaitAsync(TestCancellationToken);
+
+        // Act
+        await owner.ReleaseAsync();
+        await using var lease = await waiter;
+
+        // Assert
+        AssertWokenByRelease(lease);
+    }
+
     [Theory]
     [InlineData(-1, false)]
     [InlineData(-1, true)]
@@ -105,6 +177,34 @@ public class InMemoryLockTests : LockTestBase, IDisposable
     public override Task AcquireAsync_WithInvalidDuration_PreservesCurrentOwner(int milliseconds, bool tryAcquire)
     {
         return base.AcquireAsync_WithInvalidDuration_PreservesCurrentOwner(milliseconds, tryAcquire);
+    }
+
+    [Fact]
+    public async Task AcquireAsync_WithoutMessageBus_AcquiresAfterRelease()
+    {
+        // Arrange
+        using var cache = CreateDelayedWriteCache();
+        var provider = new CacheLockProvider(cache, null, Log);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cache.AfterGetExpirationAsync = _ =>
+        {
+            waiting.TrySetResult();
+            return Task.CompletedTask;
+        };
+        // A lock without an expiration is polled at the minimum delay, so the test stays fast.
+        await using var owner = await provider.AcquireAsync("resource", TimeSpan.Zero, cancellationToken: TestCancellationToken);
+        var waiter = provider.AcquireAsync("resource", TimeSpan.FromMinutes(1), cancellationToken: TestCancellationToken);
+        await waiting.Task.WaitAsync(TestCancellationToken);
+
+        // Act
+        bool waitedForRelease = !waiter.IsCompleted;
+        await owner.ReleaseAsync();
+        await using var lease = await waiter;
+
+        // Assert
+        Assert.True(waitedForRelease);
+        var current = await cache.GetAsync<string>("lock:resource");
+        Assert.Equal(lease.LockId, current.Value);
     }
 
     [Theory]
@@ -454,19 +554,47 @@ public class InMemoryLockTests : LockTestBase, IDisposable
         _messageBus.Dispose();
     }
 
-    // The cache commits normally. Only delivery of the successful write response is delayed.
-    private sealed class DelayedWriteCache(TimeProvider clock, ILoggerFactory loggerFactory)
-        : InMemoryCacheClient(o => o.TimeProvider(clock).LoggerFactory(loggerFactory)), ICacheClient
+    // A waiter that misses the release message sleeps for 3 seconds before it tries again.
+    private static void AssertWokenByRelease(ILock lease)
+    {
+        Assert.InRange(lease.TimeWaitedForLock, TimeSpan.Zero, TimeSpan.FromSeconds(2));
+    }
+
+    private DelayedWriteCache CreateDelayedWriteCache(TimeProvider? timeProvider = null, IResiliencePolicyProvider? resiliencePolicyProvider = null)
+    {
+        return new DelayedWriteCache(timeProvider ?? TimeProvider.System, Log, resiliencePolicyProvider);
+    }
+
+    // The cache commits normally. The hooks control when a call starts or when its response is delivered.
+    private sealed class DelayedWriteCache(TimeProvider clock, ILoggerFactory loggerFactory, IResiliencePolicyProvider? resiliencePolicyProvider = null)
+        : InMemoryCacheClient(o => o.TimeProvider(clock).ResiliencePolicyProvider(resiliencePolicyProvider ?? DefaultResiliencePolicyProvider.Instance).LoggerFactory(loggerFactory)), ICacheClient
     {
         public Func<string, Task> AfterWriteAsync { get; set; } = _ => Task.CompletedTask;
+        public Func<string, Task> AfterGetExpirationAsync { get; set; } = _ => Task.CompletedTask;
+        public Func<string, Task> BeforeAddAsync { get; set; } = _ => Task.CompletedTask;
+        public Func<string, Task> BeforeRemoveAsync { get; set; } = _ => Task.CompletedTask;
 
         async Task<bool> ICacheClient.AddAsync<T>(string key, T value, TimeSpan? expiresIn)
         {
+            await BeforeAddAsync(key);
             bool added = await AddAsync(key, value, expiresIn);
             if (added)
                 await AfterWriteAsync(key);
 
             return added;
+        }
+
+        async Task<TimeSpan?> ICacheClient.GetExpirationAsync(string key)
+        {
+            var expiration = await GetExpirationAsync(key);
+            await AfterGetExpirationAsync(key);
+            return expiration;
+        }
+
+        async Task<bool> ICacheClient.RemoveIfEqualAsync<T>(string key, T expected)
+        {
+            await BeforeRemoveAsync(key);
+            return await RemoveIfEqualAsync(key, expected);
         }
 
         async Task<bool> ICacheClient.ReplaceIfEqualAsync<T>(string key, T value, T expected, TimeSpan? expiresIn)
