@@ -20,15 +20,19 @@ Classic queues are single-node: if that node goes down, the queue is unavailable
 var messageBus = new RabbitMQMessageBus(o => o
     .ConnectionString("amqp://guest:guest@localhost:5672")
     .Topic("my-events")
+    .SubscriptionQueueName("my-events-worker") // quorum queues must be named
+    .AcknowledgementStrategy(AcknowledgementStrategy.Automatic)
     .UseQuorumQueues()       // sets x-queue-type=quorum
-    .DeliveryLimit(5));      // max redelivery attempts before dead-lettering
+    .DeliveryLimit(5));      // redeliveries after the first attempt
 ```
 
 `UseQuorumQueues()` automatically:
 
 - Sets `x-queue-type = "quorum"` in queue arguments
 - Disables `autoDelete` and `exclusive` (incompatible with quorum queues)
-- Uses `reject` (not republish) for messages exceeding the delivery limit
+- Sets `x-delivery-limit` from `DeliveryLimit`; without a dead letter exchange the broker drops messages past the limit
+
+Quorum queues cannot be server-named, so always set `SubscriptionQueueName`. Failed messages are only redelivered with `AcknowledgementStrategy.Automatic`.
 
 ## Migration Challenge
 
@@ -50,14 +54,16 @@ rabbitmqctl delete_queue my-queue
 
 ### 2. New Queue Name
 
-Best when you can coordinate a deployment that changes the queue name.
+Best when you can coordinate a deployment that changes the subscription queue name. The topic (exchange) stays the same.
 
 ```csharp
 // Before
-o.Topic("process-events");
+o.Topic("process-events")
+ .SubscriptionQueueName("process-events-worker");
 
-// After - new name, quorum type
-o.Topic("process-events-v2")
+// After - new queue name, quorum type
+o.Topic("process-events")
+ .SubscriptionQueueName("process-events-worker-v2")
  .UseQuorumQueues();
 ```
 
@@ -65,16 +71,14 @@ Use the [Shovel plugin](https://www.rabbitmq.com/docs/shovel) to drain remaining
 
 ### 3. Server-Side Default Queue Type
 
-Set the default queue type at the vhost level so all new queues are quorum without code changes:
+Set the default queue type for a virtual host so queues declared without a type are quorum:
 
 ```bash
-rabbitmqctl set_policy quorum-default ".*" \
-  '{"x-queue-type": "quorum"}' \
-  --apply-to queues
+rabbitmqctl update_vhost_metadata my-vhost --default-queue-type quorum
 ```
 
 ::: warning
-This only affects **new** queues. Existing classic queues are unchanged.
+This only affects **new** queues. Existing classic queues are unchanged. Foundatio.RabbitMQ only applies its quorum queue handling when `UseQuorumQueues()` is set, so still call it.
 :::
 
 ### 4. Relaxed Property Equivalence
@@ -86,7 +90,7 @@ RabbitMQ 4.x supports suppressing type-mismatch errors during migration:
 quorum_queue.property_equivalence.relaxed_checks_on_redeclaration = true
 ```
 
-This allows declaring an existing classic queue with `x-queue-type=quorum` without error - but it does **not** convert the queue. It only suppresses the error to allow gradual rollout.
+This allows a client that still declares `x-queue-type=classic` to redeclare a queue that is already quorum without error - but it does **not** convert the queue. It only suppresses the error to allow gradual rollout.
 
 ### 5. Blue-Green Deployment
 
@@ -107,15 +111,18 @@ These classic queue features are **not available** on quorum queues:
 | `exclusive = true` | Not supported; use unique queue names + TTL |
 | `autoDelete = true` | Not supported; use `x-expires` for idle cleanup |
 | `x-queue-mode: lazy` | Quorum queues are always lazy (memory-optimized) by default |
-| `x-max-priority` (classic) | Supported on RabbitMQ 4.3+ with 32 strict priority levels |
+| `x-max-priority` (classic) | Not supported; do not combine `UseMessagePriority()` with `UseQuorumQueues()`. Quorum queues have built-in priorities (2 levels before RabbitMQ 4.3, 32 on 4.3+) |
 | Global QoS | Use per-consumer QoS only |
 
 ## Recommended Configuration
 
 ```csharp
 var messageBus = new RabbitMQMessageBus(o => o
-    .ConnectionString("amqp://guest:guest@node1:5672,node2:5672,node3:5672")
+    .ConnectionString("amqp://guest:guest@node1:5672")
+    .Hosts("node1", "node2", "node3")
     .Topic("my-events")
+    .SubscriptionQueueName("my-events-worker")
+    .AcknowledgementStrategy(AcknowledgementStrategy.Automatic)
     .UseQuorumQueues()
     .DeliveryLimit(5)
     .PrefetchCount(20)
@@ -126,8 +133,7 @@ var messageBus = new RabbitMQMessageBus(o => o
 
 Key points:
 
-- **Multiple hosts**: Always provide all cluster nodes for failover
-- **PrefetchCount**: Use 10-50 for quorum queues (higher than classic due to Raft consensus latency)
+- **Multiple hosts**: Always provide all cluster nodes via `Hosts` for failover
 - **Publisher confirms**: Essential for guaranteed delivery with quorum queues
 - **Heartbeat**: Tune for your network (too low = false positives, too high = slow detection)
 - **Dead letter exchange**: Route poison messages instead of dropping them
