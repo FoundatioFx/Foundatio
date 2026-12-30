@@ -1,27 +1,24 @@
 ---
 name: foundatio
 description: >
-  Use when working with Foundatio infrastructure abstractions for .NET -- caching,
-  queuing, messaging, file storage, distributed locking, or background jobs. Apply
-  when using ICacheClient, IQueue, IMessageBus, IFileStorage, ILockProvider, IJob,
-  or resilience patterns like retry and circuit breakers. Covers in-memory and
-  production implementations (Redis, Azure, AWS, Kafka, RabbitMQ). Use context7
-  MCP to fetch current API docs and examples.
+  Guide for applications consuming Foundatio infrastructure abstractions for .NET --
+  caching, queuing, messaging, file storage, distributed locking, background jobs, and
+  resilience (in-memory, Redis, Azure, AWS, Kafka, RabbitMQ). Intended for external
+  consumers; contributors working inside the Foundatio repo can read src/ and docs/
+  directly. Full docs live at https://foundatio.dev (or via context7 MCP if installed).
 ---
 
 # Foundatio
 
 Pluggable infrastructure abstractions for distributed .NET apps. Interface-first, testable, swappable between in-memory (dev/test) and production providers (Redis, Azure, AWS) with zero application code changes.
 
-## Documentation via context7
+## Full Documentation
 
-Use context7 MCP for complete, up-to-date API docs and examples. The main library ID covers all abstractions and implementations:
+Complete, up-to-date API docs and provider guides live at [https://foundatio.dev](https://foundatio.dev) (or under `docs/` if you are working in the Foundatio repository). If the `context7` MCP server is available, you can optionally query it with specific questions:
 
 ```text
 query-docs(libraryId="/foundatiofx/foundatio", query="How to configure queue retry policies and dead letter handling")
 ```
-
-Query with specific questions, not single keywords. All provider docs (Redis, Azure, AWS, Kafka, etc.) are included in the main library.
 
 ## Core Interfaces
 
@@ -184,7 +181,7 @@ public class CleanupJob : JobBase
     public CleanupJob(
         TimeProvider timeProvider,
         IResiliencePolicyProvider resiliencePolicyProvider,
-        ILoggerFactory loggerFactory = null)
+        ILoggerFactory? loggerFactory = null)
         : base(timeProvider, resiliencePolicyProvider, loggerFactory) { }
 
     protected override async Task<JobResult> RunInternalAsync(JobContext context)
@@ -235,7 +232,7 @@ public class OrderProcessorJob : QueueJobBase<OrderWorkItem>
         IQueue<OrderWorkItem> queue,
         TimeProvider timeProvider,
         IResiliencePolicyProvider resiliencePolicyProvider,
-        ILoggerFactory loggerFactory = null)
+        ILoggerFactory? loggerFactory = null)
         : base(queue, timeProvider, resiliencePolicyProvider, loggerFactory) { }
 
     protected override async Task<JobResult> ProcessQueueEntryAsync(
@@ -313,15 +310,15 @@ public class OrderServiceTests : TestLoggerBase
 - **Hybrid cache consistency**: A read can return a snapshot taken before a concurrent write. A local write or a delivered peer invalidation prevents that read from repopulating the cache with its stale result. An unacknowledged write evicts affected local entries and attempts peer invalidation before rethrowing, so later reads go to L2 even during an outage. Use a finite TTL to bound staleness after a missed notification or a late commit. If the provider cannot confirm the key still exists, a cold read can return its L2 result and a cold list add can commit while L1 stays empty.
 - **Hybrid batch writes**: Batch writes snapshot the supplied entries for the provider and peer invalidation.
 - **Hybrid keys ending in `*`.** Updated peers evict the literal key. Older writers and older readers can evict a broader prefix, and older readers flush on a prefix removal. Either way the entries reload on the next read.
-- **Cache stampede (thundering herd)**: The cache-aside pattern (`Get` -> miss -> load -> `Set`) is vulnerable to stampedes when a popular key expires and many callers regenerate simultaneously. Use `CacheLockProvider` to serialize regeneration: acquire a lock keyed on the cache key, double-check the cache after acquiring, and only then call the backing store. See the [Cache Stampede Protection](https://foundatio.readthedocs.io/guide/caching.html#cache-stampede-protection) docs for the full pattern.
+- **Cache stampede (thundering herd)**: The cache-aside pattern (`Get` -> miss -> load -> `Set`) is vulnerable to stampedes when a popular key expires and many callers regenerate simultaneously. Use `CacheLockProvider` to serialize regeneration: acquire a lock keyed on the cache key, double-check the cache after acquiring, and only then call the backing store. See [Cache Stampede Protection](https://foundatio.dev/guide/caching#cache-stampede-protection).
 - **Queue auto-complete**: `QueueJobBase<T>` auto-completes entries based on `JobResult` by default. Set `AutoComplete = false` only when you need manual `CompleteAsync()`/`AbandonAsync()` control. Manual `DequeueAsync` does NOT auto-complete.
 - **GetQueueEntryLockAsync error handling**: If `GetQueueEntryLockAsync` returns `null`, the queue entry is abandoned. If it throws, the entry is also abandoned and a `JobResult.FromException` is returned. Use `TryAcquireAsync` (not `AcquireAsync`) in your override since the return type is `Task<ILock?>`.
 - **Failure semantics depend on job type**: `JobResult` only has `IsSuccess` -- there is no separate "failed but don't retry" status. For **queue-processed jobs** (`QueueJobBase<T>.ProcessQueueEntryAsync`, or setting `context.Result` in a `WorkItemJob` handler), a non-success result triggers `AbandonAsync`, which re-queues the entry and eventually dead-letters it after `Retries` is exhausted -- reserve `FailedWithMessage`/`FromException` for transient errors you want retried, and log + return `JobResult.Success`/`SuccessWithMessage(...)` for permanent errors to avoid a pointless retry loop. For **standalone/manual jobs** (`JobBase`, a one-off `RunAsync()`/`RunInConsoleAsync()` run, or scheduled/cron jobs via `Foundatio.Extensions.Hosting`), there is no built-in retry or dead letter queue -- a failed result just produces an error-level log, a non-zero exit code from `RunInConsoleAsync`, or a failed entry in the job run history. Returning `FailedWithMessage`/`FromException` there is correct even for permanent errors, since nothing inside Foundatio will retry it.
 - **JobWithLockBase vs manual locking**: Use `JobWithLockBase` when the entire run must be single-instance (leader election). Use manual `ILockProvider.AcquireAsync` inside `JobBase` for finer-grained locking within a job.
 - **JobContext.RenewLockAsync**: Call in long-running jobs to extend the lease.
-- **Work-item leases.** Return an exclusive lock from `GetWorkItemLockAsync` when side effects require ownership. A failed context renewal cancels the handler and causes the job to attempt abandonment even if the handler returns success. The job drains outstanding renewals before settlement. The Error log's `RenewalTarget` scope distinguishes application-lock loss from a queue-entry renewal error. A caller-constructed `WorkItemContext` forwards to its supplied lock and progress callback. Automatic terminal progress requires this worker's completion or abandonment call to return successfully. Retries can report out of order. Make retry side effects idempotent. [Renewal and progress reporting](https://foundatio.readthedocs.io/guide/jobs.html#workitemcontext)
+- **Work-item leases.** Return an exclusive lock from `GetWorkItemLockAsync` when side effects require ownership. A failed context renewal cancels the handler and causes the job to attempt abandonment even if the handler returns success. The job drains outstanding renewals before settlement. The Error log's `RenewalTarget` scope distinguishes application-lock loss from a queue-entry renewal error. A caller-constructed `WorkItemContext` forwards to its supplied lock and progress callback. Automatic terminal progress requires this worker's completion or abandonment call to return successfully. Retries can report out of order. Make retry side effects idempotent. [Renewal and progress reporting](https://foundatio.dev/guide/jobs#workitemcontext)
 - **In-memory behavior changes**: `RemoveIfEqualAsync` now removes a matching value immediately without raising `ItemExpired`; a write that finds an expired entry (before maintenance sweeps it) treats it as missing, reclaims it, and raises `ItemExpired` once. `ReplaceAsync` on an expired key returns `false`. `SetIfHigherAsync`/`SetIfLowerAsync` leave the TTL unchanged when the condition fails, matching Redis; use `SetExpirationAsync` to extend a TTL unconditionally. A size-rejected write leaves the previous value, TTL, and tracked size in place. `Items` returns payloads (cloned when `CloneValues` is set) without affecting LRU.
-- **In-memory lists**: Concurrent `ListAddAsync`/`ListRemoveAsync` on the same key no longer lose values. With string, enum, `Guid`, `TimeSpan`, or primitive (not `float`/`double`) members and the default comparer, each update costs only the values it touches; other member types and custom comparers copy the list once per update so a failing or partial comparer cannot corrupt it. A dictionary returned by an uncloned `GetAsync` or stored with `SetAsync` is copied once on the next list update. Custom and dynamic calculators receive the whole list dictionary on every changing update. Treat the argument as read-only and compute the estimate without waiting on another cache operation. Batch those updates. Fixed sizing skips the sizing copy. Read members with `GetListAsync`; raw `GetAsync<Dictionary<T, DateTime?>>` with `CloneValues` copies the whole list. `CurrentMemorySize` is the calculator's estimate, not live heap. See the [caching guide](https://foundatio.readthedocs.io/guide/caching.html#in-memory-update-behavior).
+- **In-memory lists**: Concurrent `ListAddAsync`/`ListRemoveAsync` on the same key no longer lose values. With string, enum, `Guid`, `TimeSpan`, or primitive (not `float`/`double`) members and the default comparer, each update costs only the values it touches; other member types and custom comparers copy the list once per update so a failing or partial comparer cannot corrupt it. A dictionary returned by an uncloned `GetAsync` or stored with `SetAsync` is copied once on the next list update. Custom and dynamic calculators receive the whole list dictionary on every changing update. Treat the argument as read-only and compute the estimate without waiting on another cache operation. Batch those updates. Fixed sizing skips the sizing copy. Read members with `GetListAsync`; raw `GetAsync<Dictionary<T, DateTime?>>` with `CloneValues` copies the whole list. `CurrentMemorySize` is the calculator's estimate, not live heap. See the [caching guide](https://foundatio.dev/guide/caching#in-memory-update-behavior).
 - **Register as singletons**: All infrastructure services (`ICacheClient`, `IMessageBus`, `IQueue<T>`, `IFileStorage`, `ILockProvider`) maintain internal state and connections -- always register as singletons.
 - **CacheLockProvider + IMessageBus**: `IMessageBus` is optional but recommended. Without it, lock release falls back to polling. With it, locks are released instantly via pub/sub notification.
 - **In-memory for tests**: In-memory implementations follow the same interfaces as production providers, but some behaviors differ (delivery delay limits, ordering, deduplication, group ids). Swap via DI for fast, isolated unit tests, and check [provider behavioral gaps](https://foundatio.dev/guide/provider-behavioral-gaps) before relying on provider-specific behavior.
@@ -368,5 +365,5 @@ public class OrderServiceTests : TestLoggerBase
 | ------- | -------- |
 | `Foundatio.TestHarness` | Shared test base classes for validating custom implementations |
 | `Foundatio.Xunit` | xUnit v2 test logging, retry attributes |
-| `Foundatio.Xunit.v3` | xUnit v3 test logging, retry attributes |
+| `Foundatio.Xunit.v3` | xUnit v3/v4 test logging, retry attributes |
 | `Foundatio.DataProtection` | ASP.NET Core Data Protection key storage via `IFileStorage` |

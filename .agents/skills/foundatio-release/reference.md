@@ -47,8 +47,8 @@ Past releases: tags are lightweight (`git cat-file -t` -> `commit`), releases ta
 |---|---|
 | Restore fails `NU1902/NU1903 ... Warning As Error` | Vulnerable transitive package (seen: `System.Security.Cryptography.Pkcs`). Pin a patched version in the affected csproj(s). Not caused by the Foundatio bump; confirm by checking the previous commit also failed. |
 | `NU1605` package downgrade | A project overrides a package (`VersionOverride`) below what a project reference requires. Remove the override or align versions. |
-| Restore `NU1102` unable to find version after bump | Version not yet listed on nuget.org. Only matters when a downstream restore needs it (core, Parsers). Run `wait-nuget.ps1` before committing the bump. |
-| ApiCompat prints "Could not resolve reference" | You used the standalone tool; use `api-compat.ps1` (SDK package validation). |
+| Restore `NU1102` unable to find version after bump | Version not yet listed on nuget.org. Only matters when a downstream restore needs it (core, Parsers). Run `scripts/release/wait-nuget.ps1` before committing the bump. |
+| ApiCompat prints "Could not resolve reference" | You used the standalone tool; use `scripts/release/api-compat.ps1` (SDK package validation). |
 | `CP0002` member removed | Methods with optional params added to a signature count as removals for binary compat. Check who overrides/calls it; test harness only matters out of lockstep. Flag to the user. |
 | Test total drops or skipped jumps vs previous run | Do not accept a green check on its own. Find out why before tagging. (RabbitMQ skips ~111 of 249 baseline; unexplained as of 13.0.5.) |
 | Tag build green but a downstream bump cannot restore | nuget.org indexing lag on core or Parsers. Wait; a package page returning 200 does not mean restorable. Not applicable to leaf providers. |

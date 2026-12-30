@@ -1,13 +1,13 @@
 ---
 name: foundatio-release
-description: Orchestrates a coordinated, staggered release of the Foundatio core library and its dependent repos (Redis, RabbitMQ, AzureStorage, AzureServiceBus, AWS, Aliyun, Storage.SshNet, Kafka, plus Parsers/Repositories when they need a tag). Verifies every step (CI on exact commits, API/binary compat, nuget.org restorability, version pins) before promoting. Use when cutting a Foundatio release, bumping repos from a preview/nightly to a stable Foundatio version, tagging provider repos, checking release readiness, or when the user says "cut 13.x.y", "release foundatio", or "check CI for all repos".
+description: Cut or verify a coordinated Foundatio release across core and dependent repos (CI on exact commits, API compat gate, nuget.org restorability, stable bumps, tagging). Use when cutting a release ("cut 13.x.y", "release foundatio"), bumping preview pins to stable, tagging providers, or checking CI across all repos.
 ---
 
 # Foundatio Release
 
-Coordinated release across the Foundatio repos under `~/code`. **Verification at every step is the point of this skill.** Never advance a phase on an assumption; every "go" is backed by a command output you can quote. A CI status or release-readiness request stops after the read-only preflight. A green run is not authorization to push, tag, or publish.
+Coordinated release across the sibling Foundatio repos (resolved automatically from the parent directory of this repo, overridable via `-Root`). **Verification at every step is the point of this skill.** Never advance a phase on an assumption; every "go" is backed by a command output you can quote. A CI status or release-readiness request stops after the read-only preflight. A green run is not authorization to push, tag, or publish.
 
-Scripts live in [scripts/](scripts/) (PowerShell 7, run from any directory). Detailed templates and failure playbook: [reference.md](reference.md). Pre-merge validation of core changes against providers (local source builds, emulators) is the separate `cross-repo-validation` skill; this skill starts once those changes are merged to `main`.
+Scripts live in [scripts/release/](../../../scripts/release/) (PowerShell 7, run from any directory). Detailed templates and failure playbook: [reference.md](reference.md). Pre-merge validation of core changes against providers (local source builds, emulators) is the separate `cross-repo-validation` skill; this skill starts once those changes are merged to `main`.
 
 ## Repo roles
 
@@ -24,7 +24,7 @@ Scripts live in [scripts/](scripts/) (PowerShell 7, run from any directory). Det
 - Push tag `vX.Y.Z`: CI computes stable `X.Y.Z`, publishes to GitHub, Feedz and **nuget.org** ("Publish Release Packages").
 - Branch pushes also publish nightlies. Releases come only from tags.
 - "Publish Release Packages: success" means nuget.org accepted the push (`Created`). For a **leaf** release that nothing else restores (all providers) that is the end of verification; do **not** poll nuget.org.
-- Only wait for nuget.org indexing when a **downstream commit or tag must restore the package first**: core `Foundatio` before bumping any dependent, and Parsers before Repositories (staggered flow). The flat container can lag >5 min (seen for `Foundatio` in 13.0.5), so there gate on [scripts/wait-nuget.ps1](scripts/wait-nuget.ps1) before committing the bump. Restoring from a pinned stable that is not yet listed fails with NU1102.
+- Only wait for nuget.org indexing when a **downstream commit or tag must restore the package first**: core `Foundatio` before bumping any dependent, and Parsers before Repositories (staggered flow). The flat container can lag >5 min (seen for `Foundatio` in 13.0.5), so there gate on [scripts/release/wait-nuget.ps1](../../../scripts/release/wait-nuget.ps1) before committing the bump. Restoring from a pinned stable that is not yet listed fails with NU1102.
 
 ## Workflow
 
@@ -46,7 +46,7 @@ Release <X.Y.Z>
 
 ### 0. Preflight (read-only)
 
-Run `scripts/ci-status.ps1`. Require for every repo that will be bumped or tagged:
+Run `scripts/release/ci-status.ps1`. Require for every repo that will be bumped or tagged:
 - local branch `main`, `inSyncWithMain=True`, `dirtyFiles=0` (uncommitted work, e.g. a WIP file, must be flagged to the user, never committed silently)
 - a `Build` run exists **on the exact HEAD commit** and is `success`
 - test summary present with `failed: 0` and a total that matches the previous run (compare skipped counts; a sudden jump means tests were silently skipped)
@@ -55,7 +55,7 @@ Any repo failing CI at preflight: STOP and report root cause (`gh run view <id> 
 
 ### 2. Compat gate
 
-`scripts/api-compat.ps1 -Ref <tag-or-main> -Baseline <previous stable> -Version <new>` uses SDK package validation (CP#### errors). Do **not** use the standalone `apicompat` tool on extracted nupkgs; it cannot resolve references and prints noise.
+`scripts/release/api-compat.ps1 -Ref <tag-or-main> -Baseline <previous stable> -Version <new>` uses SDK package validation (CP#### errors). Do **not** use the standalone `apicompat` tool on extracted nupkgs; it cannot resolve references and prints noise.
 
 Triage any `CPxxxx` before proceeding and **always tell the user, even if you conclude it is harmless**:
 - Does an untagged/previously-released dependent (Parsers, Repositories, or any provider already published against an older core) call or override the changed member?
@@ -64,11 +64,11 @@ Triage any `CPxxxx` before proceeding and **always tell the user, even if you co
 
 ### 3-4. Tag core and wait
 
-Core tags are lightweight commit tags on `main` HEAD (`git tag vX.Y.Z && git push origin vX.Y.Z`), or created by `gh release create`. Verify the tag build: version `MinVer: Calculated version X.Y.Z`, Run Tests success, Package success, Publish Release Packages success and nuget.org lines say `Created` with zero `already exists`. Core is the one release that **does** need `scripts/wait-nuget.ps1 -Version X.Y.Z` (exit 0) before bumping dependents, because their restore needs it.
+Core tags are lightweight commit tags on `main` HEAD (`git tag vX.Y.Z && git push origin vX.Y.Z`), or created by `gh release create`. Verify the tag build: version `MinVer: Calculated version X.Y.Z`, Run Tests success, Package success, Publish Release Packages success and nuget.org lines say `Created` with zero `already exists`. Core is the one release that **does** need `scripts/release/wait-nuget.ps1 -Version X.Y.Z` (exit 0) before bumping dependents, because their restore needs it.
 
 ### 5-6. Bump dependents
 
-1. Dry run: `scripts/bump-version.ps1 -From <preview> -To <stable> -Repos ...` (call in-process with `&` and an array; `pwsh -File` with a comma list passes one string).
+1. Dry run: `scripts/release/bump-version.ps1 -From <preview> -To <stable> -Repos ...` (call in-process with `&` and an array; `pwsh -File` with a comma list passes one string).
 2. Read the dry run. Every hit must be a Foundatio-family PackageReference. Review "SKIPPED OCCURRENCES". Also check pins that are *not* the preview (for example `Foundatio.TestHarness` stuck on an old stable): the stable promotion must leave **no** Foundatio package on an older version unless intentional and stated.
 3. `-Apply`, then verify: `git diff` lines are pure version swaps; `dotnet restore <repo>.slnx --force-evaluate` exits 0 for every repo and `project.assets.json` contains `Foundatio*/X.Y.Z` and no `-preview`. Capture `$LASTEXITCODE` immediately after the restore (other commands overwrite it). `rg` skips git-ignored `obj/`; use PowerShell `Get-ChildItem` or `rg --no-ignore`.
 4. Commit message `Upgraded Foundatio to X.Y.Z`, push to `main`, record SHAs.

@@ -1,6 +1,6 @@
 ---
 name: cross-repo-validation
-description: Validate a Foundatio core change across the provider repos (Redis, AWS, Azure Storage, Azure Service Bus, RabbitMQ, Kafka, Aliyun, SshNet). Use when changing core abstractions, QueueBase/CacheClient/MessageBus behavior, Foundatio.TestHarness base classes, or shared docs, or when the user asks to build, test, push or update PRs across repos.
+description: Validate shared Foundatio core changes across provider repos (Redis, AWS, Azure Storage, Azure Service Bus, RabbitMQ, Kafka, Aliyun, SshNet). Use only when changing public abstractions, shared base classes (QueueBase, MessageBusBase, HybridCacheClient, CacheLockProvider), Foundatio.TestHarness, or provider-facing docs — not in-memory-only fixes — or when asked to build, test, push, or update provider PRs.
 ---
 
 # Cross-repo validation
@@ -29,13 +29,13 @@ Provider builds compile core into the same `obj` folders, so never build two pro
 - After editing `ServiceBus-Emulator/Config/Config.json`, run `docker compose down` and then `docker compose up -d`. The emulator only reads its config at startup.
 - If nearly every test in a repo fails after the same ~5 seconds, the service isn't reachable. Fix the environment before you touch any code.
 - Redis cluster on macOS: start it with `$env:HOST_IP = (ipconfig getifaddr en0); docker compose up -d`. Without `HOST_IP`, the nodes advertise `172.17.0.1`, which a Mac can't reach. `start-services.ps1` can't work out the IP on macOS.
-- These test projects use xUnit v3 on Microsoft.Testing.Platform, where `--filter "FullyQualifiedName~X"` matches nothing. Use `--filter-method "*X*"` instead.
+- These test projects use xUnit v3/v4 on Microsoft.Testing.Platform, where `--filter "FullyQualifiedName~X"` matches nothing. Use `dotnet test --project <test csproj> --no-build --filter-method "*X*"` instead.
 
 ## 4. Run the provider tests in parallel
 
 Give each repo (or pair of small repos) its own subagent so they run at the same time. Tell every subagent to:
 
-- Set `$env:ReferenceFoundatioSource='true'` and run `dotnet test <test csproj> --no-build`.
+- Set `$env:ReferenceFoundatioSource='true'` and run `dotnet test --project <test csproj> --no-build`.
 - After an edit, rebuild only the projects it changed, with `dotnet build <csproj> --no-dependencies`. It must never rebuild core or a whole `.slnx`.
 - Edit only its own repo, and report core issues back instead of fixing them.
 - Leave git alone: no commit, push, stash, checkout or reset.

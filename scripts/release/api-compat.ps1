@@ -16,7 +16,7 @@ param(
   [Parameter(Mandatory)][string]$Ref,
   [Parameter(Mandatory)][string]$Baseline,
   [Parameter(Mandatory)][string]$Version,
-  [string]$Repo = "$HOME/code/Foundatio"
+  [string]$Repo = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 )
 
 $ErrorActionPreference = "Stop"

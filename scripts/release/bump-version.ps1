@@ -17,7 +17,7 @@ param(
   [Parameter(Mandatory)][string]$From,
   [Parameter(Mandatory)][string]$To,
   [Parameter(Mandatory)][string[]]$Repos,
-  [string]$Root = "$HOME/code",
+  [string]$Root = (Split-Path (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path -Parent),
   [switch]$Apply
 )
 

@@ -13,7 +13,7 @@
 #>
 param(
   [string[]]$Repos = @("Foundatio","Foundatio.Repositories","Foundatio.Redis","Foundatio.RabbitMQ","Foundatio.Parsers","Foundatio.AzureStorage","Foundatio.AzureServiceBus","Foundatio.AWS","Foundatio.Aliyun","Foundatio.Storage.SshNet","Foundatio.Kafka","Foundatio.Mediator","Foundatio.CommandQuery","Foundatio.Lucene"),
-  [string]$Root = "$HOME/code",
+  [string]$Root = (Split-Path (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path -Parent),
   [string]$Org = "FoundatioFx",
   [switch]$SkipTests
 )
