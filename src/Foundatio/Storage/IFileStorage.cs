@@ -46,6 +46,7 @@ public interface IFileStorage : IHaveSerializer, IDisposable
     /// <param name="stream">The content to save. The stream is read from its current position.</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <returns>True if the file was saved successfully.</returns>
+    /// <exception cref="StorageException">The file could not be saved due to an infrastructure failure.</exception>
     Task<bool> SaveFileAsync(string path, Stream stream, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -54,7 +55,8 @@ public interface IFileStorage : IHaveSerializer, IDisposable
     /// <param name="path">The current file path.</param>
     /// <param name="newPath">The new file path.</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
-    /// <returns>True if the file was renamed successfully.</returns>
+    /// <returns>True if the file was renamed successfully; false if the source file does not exist.</returns>
+    /// <exception cref="StorageException">The file could not be renamed due to an infrastructure failure.</exception>
     Task<bool> RenameFileAsync(string path, string newPath, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -63,7 +65,8 @@ public interface IFileStorage : IHaveSerializer, IDisposable
     /// <param name="path">The source file path.</param>
     /// <param name="targetPath">The destination file path.</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
-    /// <returns>True if the file was copied successfully.</returns>
+    /// <returns>True if the file was copied successfully; false if the source file does not exist.</returns>
+    /// <exception cref="StorageException">The file could not be copied due to an infrastructure failure.</exception>
     Task<bool> CopyFileAsync(string path, string targetPath, CancellationToken cancellationToken = default);
 
     /// <summary>
