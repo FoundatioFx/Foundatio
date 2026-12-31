@@ -1,4 +1,6 @@
-﻿using System.IO;
+﻿using System;
+using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Foundatio.Storage;
 using Xunit;
@@ -141,6 +143,81 @@ public class FolderFileStorageTests : FileStorageTestsBase
     }
 
     [Fact]
+    public override Task CopyFileAsync_WithExistingFile_CreatesIdenticalCopy()
+    {
+        return base.CopyFileAsync_WithExistingFile_CreatesIdenticalCopy();
+    }
+
+    [Fact]
+    public override Task CopyFileAsync_WithNonExistentSource_ReturnsFalse()
+    {
+        return base.CopyFileAsync_WithNonExistentSource_ReturnsFalse();
+    }
+
+    [Fact]
+    public async Task CopyFileAsync_WhenTargetAlreadyExists_ThrowsStorageException()
+    {
+        // Arrange
+        using var storage = GetStorage();
+        await ResetAsync(storage);
+        await storage.SaveFileAsync("source.txt", "source");
+        await storage.SaveFileAsync("target.txt", "target");
+
+        // Act & Assert
+        await Assert.ThrowsAsync<StorageException>(() => storage.CopyFileAsync("source.txt", "target.txt", TestCancellationToken));
+    }
+
+    [Fact]
+    public override Task RenameFileAsync_WhenSourceDoesNotExist_ReturnsFalse()
+    {
+        return base.RenameFileAsync_WhenSourceDoesNotExist_ReturnsFalse();
+    }
+
+    [Fact]
+    public async Task RenameFileAsync_WhenDestinationIsDirectory_ThrowsStorageException()
+    {
+        // Arrange
+        using var storage = GetStorage();
+        await ResetAsync(storage);
+        await storage.SaveFileAsync("source.txt", "source");
+        var folderStorage = Assert.IsType<FolderFileStorage>(storage);
+        Directory.CreateDirectory(Path.Combine(folderStorage.Folder, "destination"));
+
+        // Act & Assert
+        await Assert.ThrowsAsync<StorageException>(() => storage.RenameFileAsync("source.txt", "destination", TestCancellationToken));
+        Assert.True(await storage.ExistsAsync("source.txt"));
+    }
+
+    [Fact]
+    public async Task RenameFileAsync_WhenSourceDoesNotExist_PreservesDestination()
+    {
+        // Arrange
+        using var storage = GetStorage();
+        await ResetAsync(storage);
+        await storage.SaveFileAsync("destination.txt", "keep me");
+
+        // Act
+        bool result = await storage.RenameFileAsync("missing.txt", "destination.txt", TestCancellationToken);
+
+        // Assert
+        Assert.False(result);
+        Assert.Equal("keep me", await storage.GetFileContentsAsync("destination.txt"));
+    }
+
+    [Fact]
+    public async Task SaveFileAsync_WhenStreamReadFails_ThrowsStorageException()
+    {
+        // Arrange
+        using var storage = GetStorage();
+        await ResetAsync(storage);
+        using var stream = new ThrowingStream();
+
+        // Act & Assert
+        var exception = await Assert.ThrowsAsync<StorageException>(() => storage.SaveFileAsync("failed.txt", stream, TestCancellationToken));
+        Assert.IsType<IOException>(exception.InnerException);
+    }
+
+    [Fact]
     public async Task WillNotReturnDirectoryInGetPagedFileListAsync()
     {
         var storage = GetStorage();
@@ -183,5 +260,34 @@ public class FolderFileStorageTests : FileStorageTestsBase
             info = await storage.GetFileInfoAsync(directory);
             Assert.Null(info);
         }
+    }
+
+    private sealed class ThrowingStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() { }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            throw new IOException("Simulated read failure");
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            throw new IOException("Simulated read failure");
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

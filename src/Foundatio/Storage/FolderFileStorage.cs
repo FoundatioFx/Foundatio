@@ -125,13 +125,12 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
             if (fileStream is null)
                 throw new StorageException($"Failed to create write stream for: {path}");
 
-            await stream.CopyToAsync(fileStream).AnyContext();
+            await stream.CopyToAsync(fileStream, cancellationToken).AnyContext();
             return true;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogError(ex, "Error saving {Path}: {Message}", path, ex.Message);
-            return false;
+            throw new StorageException($"Error saving file: {path}", ex);
         }
     }
 
@@ -169,11 +168,14 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
 
                 string oldFullPath = Path.Combine(Folder, normalizedPath);
                 string newFullPath = Path.Combine(Folder, normalizedNewPath);
+                if (!File.Exists(oldFullPath))
+                    return false;
+
                 try
                 {
                     File.Move(oldFullPath, newFullPath);
                 }
-                catch (IOException ex)
+                catch (IOException ex) when (File.Exists(newFullPath))
                 {
                     _logger.LogDebug(ex, "Error renaming {Path} to {NewPath}: Deleting {NewFullPath}", normalizedPath, normalizedNewPath, newFullPath);
                     File.Delete(newFullPath);
@@ -183,10 +185,13 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
                 }
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            _logger.LogError(ex, "Error renaming {Path} to {NewPath}", normalizedPath, normalizedNewPath);
             return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new StorageException($"Error renaming file: {normalizedPath} to {normalizedNewPath}", ex);
         }
 
         return true;
@@ -214,13 +219,20 @@ public class FolderFileStorage : IFileStorage, IHaveLogger, IHaveLoggerFactory, 
                     Directory.CreateDirectory(Path.Combine(Folder, directory));
                 }
 
-                File.Copy(Path.Combine(Folder, normalizedPath), Path.Combine(Folder, normalizedTargetPath));
+                string sourceFullPath = Path.Combine(Folder, normalizedPath);
+                if (!File.Exists(sourceFullPath))
+                    return false;
+
+                File.Copy(sourceFullPath, Path.Combine(Folder, normalizedTargetPath));
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            _logger.LogError(ex, "Error copying {Path} to {TargetPath}: {Message}", normalizedPath, normalizedTargetPath, ex.Message);
             return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new StorageException($"Error copying file: {normalizedPath} to {normalizedTargetPath}", ex);
         }
 
         return true;
